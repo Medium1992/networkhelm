@@ -19,21 +19,28 @@ jobs:
   web:
     name: Web app and page
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      APP_VERSION_NAME: ${{ inputs.version_name }}
+      APP_VERSION_CODE: ${{ inputs.version_code }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build
 
-      # the bundle the desktop app and the gateway carry, and from it the page that says it has no gateway behind it, with
-      # the demo routers and a manifest to install it
-      - name: Build the bundle and the page
+      # release the compiler heap before webpack minifies the JS fallback
+      - name: Build WebAssembly
         env:
-          APP_VERSION_NAME: ${{ inputs.version_name }}
-          APP_VERSION_CODE: ${{ inputs.version_code }}
-          # the minifier of the JavaScript bundle of 1.4.0 ran out of the default heap of node on the runner
+          BINARYEN_CORES: '2'
+        run: sh tools/release/gradle.sh --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process :app:webApp:wasmJsBrowserDistribution
+
+      - name: Compile JavaScript
+        run: sh tools/release/gradle.sh --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process :app:webApp:jsProductionExecutableCompileSync
+
+      - name: Bundle JavaScript and assemble the page
+        env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: sh tools/release/gradle.sh :app:webApp:pagesBundle
+        run: sh tools/release/gradle.sh --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process :app:webApp:pagesBundle
 
       # the privacy policy and the terms of the repository, for the links the consent screens and the stores ask for
       - name: Add the privacy policy and the terms

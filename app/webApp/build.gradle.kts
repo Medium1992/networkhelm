@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpack
 import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenExec
 
 plugins {
@@ -26,6 +27,10 @@ kotlin {
             implementation(libs.compose.ui)
         }
     }
+}
+
+tasks.withType<KotlinWebpack>().configureEach {
+    if (name.endsWith("ProductionWebpack")) sourceMaps = false
 }
 
 // Binaryen 133 on Windows can crash with the default optimization passes on the full application
