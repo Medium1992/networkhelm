@@ -41,6 +41,8 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
@@ -48,10 +50,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Network
 import com.composables.icons.lucide.Package
 import com.composeunstyled.Text
+import com.composeunstyled.UnstyledIcon
 import com.vasmarfas.networkhelm.app.BackgroundTabs
 import com.vasmarfas.networkhelm.app.LocalAppSettings
 import com.vasmarfas.networkhelm.app.LocalSettings
@@ -85,6 +90,7 @@ import com.vasmarfas.networkhelm.ui.kit.LocalTouchScreen
 import com.vasmarfas.networkhelm.ui.kit.LocalUiDensity
 import com.vasmarfas.networkhelm.ui.kit.SizedBox
 import com.vasmarfas.networkhelm.ui.kit.TabStrip
+import com.vasmarfas.networkhelm.ui.kit.ToolbarButton
 import com.vasmarfas.networkhelm.ui.kit.UiDensity
 import com.vasmarfas.networkhelm.ui.kit.deviceDensity
 import com.vasmarfas.networkhelm.ui.kit.hand
@@ -124,10 +130,13 @@ import networkhelm.app.shared.generated.resources.versions_title
 import networkhelm.app.shared.generated.resources.fleet_title
 import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
+import networkhelm.app.shared.generated.resources.files_download
 import networkhelm.app.shared.generated.resources.main_connect_another
 import networkhelm.app.shared.generated.resources.main_connect_another_short
+import networkhelm.app.shared.generated.resources.main_download_client
 import networkhelm.app.shared.generated.resources.main_tab_apart
 import networkhelm.app.shared.generated.resources.main_tab_rejoin
+import networkhelm.app.shared.generated.resources.main_web_version
 import networkhelm.app.shared.generated.resources.nardy_title
 import kotlin.time.Duration.Companion.seconds
 
@@ -268,8 +277,25 @@ private fun Routers(shell: Shell, tabsInTitle: Boolean) {
         shell.syncQuestions.question != null || shell.guideShown
     Box(Modifier.fillMaxSize()) {
         ToolArea(shell) {
-            if (shell.routers.isNotEmpty() && !tabsInTitle) {
-                Row(Modifier.fillMaxWidth().background(Theme.palette.raised)) { RouterTabs(shell) }
+            val standalone = shell.services.standalone
+            if (!tabsInTitle && (standalone || shell.routers.isNotEmpty())) {
+                Row(Modifier.fillMaxWidth().background(Theme.palette.raised), verticalAlignment = Alignment.CenterVertically) {
+                    if (shell.routers.isEmpty()) {
+                        UnstyledIcon(Lucide.Globe, null, Modifier.padding(horizontal = 10.dp).size(16.dp), tint = Theme.palette.muted)
+                        Text(stringResource(Res.string.main_web_version), Modifier.weight(1f), style = Theme.type.strong, color = Theme.palette.text, maxLines = 1)
+                    } else RouterTabs(shell, if (standalone) Modifier.weight(1f) else Modifier)
+                    if (standalone) {
+                        val browser = LocalUriHandler.current
+                        val language = LocalLocale.current.language
+                        ToolbarButton(
+                            stringResource(if (LocalCompact.current) Res.string.files_download else Res.string.main_download_client),
+                            Lucide.Download,
+                            { browser.openUri("download.html?lang=$language") },
+                            Modifier.padding(horizontal = 6.dp, vertical = 3.dp).testTag("download-client"),
+                            lit = Theme.palette.accent,
+                        )
+                    }
+                }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 // the routers stay composed under the connection screen, so the tabs kept read on

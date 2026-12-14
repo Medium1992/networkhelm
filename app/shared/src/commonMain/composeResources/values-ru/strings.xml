@@ -381,6 +381,8 @@
     <string name="main_search">Поиск по меню</string>
     <string name="main_connect_another">Подключиться к другому устройству</string>
     <string name="main_connect_another_short">+ Подключение</string>
+    <string name="main_download_client">Скачать клиент</string>
+    <string name="main_web_version">Веб-версия</string>
     <string name="main_tab_apart">Открыть в отдельном окне</string>
     <string name="main_tab_rejoin">Вернуть в главное окно</string>
     <string name="search_title">Поиск по роутерам</string>

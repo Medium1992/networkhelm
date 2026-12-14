@@ -1,6 +1,9 @@
 package com.vasmarfas.networkhelm.ui.connect
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.hasText
@@ -23,6 +26,7 @@ import java.io.File
 import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -64,14 +68,27 @@ class DemoWebTest {
         waitUntil(timeoutMillis = 15_000) { onAllNodes(hasText("Interfaces")).fetchSemanticsNodes().isNotEmpty() }
         onAllNodes(hasText("Interfaces")).onFirst().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodes(hasText(firstRow)).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("download-client").assertExists()
         picture("demo-$name")
     }
 
     @Test
     fun thePageStartsOnRestAndRefusesWhatIsNotHttp() = runDesktopComposeUiTest(1440, 900) {
         Locale.setDefault(Locale.ENGLISH)
-        setContent { App(Services(MemoryStorage(), BrowserTrust(), neighbors = null, scan = null, standalone = true).withDemo()) }
+        var link = ""
+        val browser = object : UriHandler {
+            override fun openUri(uri: String) {
+                link = uri
+            }
+        }
+        setContent {
+            CompositionLocalProvider(LocalUriHandler provides browser) {
+                App(Services(MemoryStorage(), BrowserTrust(), neighbors = null, scan = null, standalone = true).withDemo())
+            }
+        }
         onNodeWithTag("guide-skip").performClick()
+        onNodeWithTag("download-client").performClick()
+        assertEquals("download.html?lang=en", link)
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("REST over HTTPS (443)")).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("Grey: a page in a browser cannot speak this protocol, only HTTP").assertExists()
         onNodeWithTag("address").performTextInput("192.0.2.1")

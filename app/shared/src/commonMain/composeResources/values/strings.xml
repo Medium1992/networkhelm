@@ -381,6 +381,8 @@
     <string name="main_search">Search the menu</string>
     <string name="main_connect_another">Connect to another device</string>
     <string name="main_connect_another_short">+ Connection</string>
+    <string name="main_download_client">Download app</string>
+    <string name="main_web_version">Web version</string>
     <string name="main_tab_apart">Open in a separate window</string>
     <string name="main_tab_rejoin">Return to the main window</string>
     <string name="search_title">Search the routers</string>

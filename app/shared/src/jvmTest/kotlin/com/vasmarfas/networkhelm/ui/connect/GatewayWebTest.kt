@@ -167,6 +167,7 @@ class GatewayWebTest {
             setContent { App(gatewayServices(gateway)) }
             waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("guide-skip")).fetchSemanticsNodes().isNotEmpty() }
             onNodeWithTag("guide-skip").performClick()
+            onNodeWithTag("download-client").assertDoesNotExist()
             onNodeWithTag("address").performTextInput("192.0.2.1")
             onNodeWithTag("password").performTextInput("secret")
             onNodeWithText("Remember the password").performClick()
@@ -174,6 +175,7 @@ class GatewayWebTest {
             waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("trust")).fetchSemanticsNodes().isNotEmpty() }
             onNodeWithText("Trust").performClick()
             waitUntil(timeoutMillis = 10_000) { onAllNodes(hasText("rd-test")).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("download-client").assertDoesNotExist()
             picture("gateway-main")
             assertEquals("4f".repeat(32), runBlocking { trust.get("192.0.2.1", 8729, TrustKind.Tls) })
             waitUntil(timeoutMillis = 5_000) { store.secrets[passwordKey("192.0.2.1", "admin")] == "secret" }
