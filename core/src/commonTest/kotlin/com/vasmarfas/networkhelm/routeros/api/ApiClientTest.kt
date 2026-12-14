@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -39,6 +40,22 @@ class ApiClientTest {
         assertEquals("/ip/address/listen", listen.first())
         second.reply("!re", "=address=10.0.1.1/24", ".tag=${tagOf(listen)}")
         assertEquals("10.0.1.1/24", seen.receive())
+    }
+
+    @Test
+    fun aPreparedWriteCannotFollowAReconnect() = runTest {
+        val first = FakeRouterStream()
+        val second = FakeRouterStream()
+        val reopened = ApiConnection(second, ApiEncoding.Utf8, backgroundScope)
+        val client = ApiClient(ApiConnection(first, ApiEncoding.Utf8, backgroundScope), backgroundScope) { reopened }
+        val pinned = assertIs<ApiLink.Up>(client.state.value)
+        first.close()
+        client.state.first { it is ApiLink.Up && it.connection === reopened }
+        assertFailsWith<ApiConnectionClosedException> {
+            withContext(pinned) { client.call("/system/identity/set", "=name=lab") }
+        }
+        assertTrue(second.sent.tryReceive().isFailure)
+        client.close()
     }
 
     @Test

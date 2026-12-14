@@ -517,7 +517,15 @@ class OpnsenseSessionTest {
         assertNull(item["boottime"])
         val firmware = session.get(MenuPath.parse("system/firmware"), null)
         assertEquals(listOf("26.7", "", "none"), listOf("product_version", "product_check", "status").map { firmware?.get(it) })
-        val bar = (session.watch(MenuPath.parse("system/resource")).first() as ListEvent.Snapshot).items.single()
+        val path = MenuPath.parse("system/resource")
+        val bar = (session.watch(path).first() as ListEvent.Snapshot).items.single()
+        assertTrue(session.has(path))
+        assertEquals(bar, session.get(path, null))
+        val description = session.describe(path)
+        assertEquals(NodeKind.Settings, description.kind)
+        assertEquals(listOf("print"), description.commands)
+        assertTrue(description.arguments.all { it.readOnly })
+        assertEquals(bar.values.keys, description.arguments.map { it.name }.toSet())
         assertEquals(
             mapOf("uptime" to "00:02:28", "load" to "0.24, 0.09, 0.03", "total-memory" to "2102894592", "free-memory" to "1594357642"),
             bar.values,

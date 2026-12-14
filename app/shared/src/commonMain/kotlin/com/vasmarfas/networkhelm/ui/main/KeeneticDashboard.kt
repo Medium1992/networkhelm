@@ -41,6 +41,7 @@ import com.vasmarfas.networkhelm.ui.chart.Series
 import com.vasmarfas.networkhelm.ui.chart.bits
 import com.vasmarfas.networkhelm.ui.chart.byteSize
 import com.vasmarfas.networkhelm.ui.kit.ScrollArea
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import kotlinx.coroutines.flow.catch
 import networkhelm.app.shared.generated.resources.Res
@@ -68,8 +69,8 @@ internal fun KeeneticDashboardView(tab: RouterTab) {
         }
     }
     val state = status.firstOrNull()
-    val receiving = remember(tab) { Series(word("Receiving"), palette.accent, Ring(KEENETIC_SAMPLES)) }
-    val sending = remember(tab) { Series(word("Sending"), palette.success, Ring(KEENETIC_SAMPLES)) }
+    val receiving = remember(tab) { Series(word("Receiving"), Palette::accent, Ring(KEENETIC_SAMPLES)) }
+    val sending = remember(tab) { Series(word("Sending"), Palette::success, Ring(KEENETIC_SAMPLES)) }
     val connection = state?.get("connection-id")?.ifEmpty { null }
     LaunchedEffect(connection) {
         if (connection == null) return@LaunchedEffect

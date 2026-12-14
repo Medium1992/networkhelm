@@ -231,7 +231,7 @@ private val SWAP = setOf("none", "swap")
 private val LIFE = listOf("231", "233", "177", "202")
 
 // /proc/mounts and fstab write a space, a tab, a newline and a backslash in octal
-private fun unescape(text: String) = OCTAL.replace(text) { it.groupValues[1].toInt(8).toChar().toString() }
+internal fun unescape(text: String) = OCTAL.replace(text) { it.groupValues[1].toInt(8).toChar().toString() }
 
 private fun escape(text: String) = text.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
 

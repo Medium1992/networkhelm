@@ -9,19 +9,25 @@ import com.vasmarfas.networkhelm.openwrt.LIST
 import com.vasmarfas.networkhelm.openwrt.UciSection
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 
-fun uciConfig(configs: Map<String, List<UciSection>>): Config = Config(
-    configs.flatMap { (config, sections) ->
+fun uciConfig(configs: Map<String, List<UciSection>>): Config {
+    fun itemOf(section: UciSection, extra: Map<String, String> = emptyMap()): Item {
+        val values = section.options + section.lists.mapValues { it.value.joinToString(LIST) } + extra
+        return Item(section.name, if (section.anonymous) values else values + (NAME to section.name))
+    }
+    val menus = configs.flatMap { (config, sections) ->
         sections.groupBy { it.type }.map { (type, ofType) ->
-            MenuPath(listOf(config, type)) to ConfigMenu(
-                NodeKind.List,
-                ofType.map { section ->
-                    val values = section.options + section.lists.mapValues { it.value.joinToString(LIST) }
-                    Item(section.name, if (section.anonymous) values else values + (NAME to section.name))
-                },
-            )
+            MenuPath(listOf(config, type)) to ConfigMenu(NodeKind.List, ofType.map(::itemOf))
         }
-    }.toMap(),
-)
+    }.toMap()
+    val peers = configs["network"].orEmpty().filter { it.type.startsWith(WIREGUARD_PREFIX) }
+    val withPeers = if (peers.isEmpty()) menus else menus + (
+        MenuPath(listOf("network", "wireguard_*")) to ConfigMenu(
+            NodeKind.List,
+            peers.map { itemOf(it, mapOf(".type" to it.type, "interface" to it.type.removePrefix(WIREGUARD_PREFIX))) },
+        )
+    )
+    return Config(withPeers)
+}
 
 // the rest of the archive, passwords included, is not read
 fun backupExport(bytes: ByteArray): String =
@@ -39,3 +45,4 @@ fun openWrtDevice(config: Config, file: String) = DeviceInfo(
 )
 
 private const val NAME = ".name"
+private const val WIREGUARD_PREFIX = "wireguard_"

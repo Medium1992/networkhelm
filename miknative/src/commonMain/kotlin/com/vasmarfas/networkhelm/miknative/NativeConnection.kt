@@ -19,6 +19,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal const val DEFAULT_PORT = 8291
 private const val FIRST_SOURCE = 16
@@ -68,6 +71,8 @@ class NativeConnection private constructor(
 ) {
     private val writeLock = Mutex()
     private val registry = MutableStateFlow(Registry())
+    private val infoLock = Mutex()
+    private var loginInfo: Pair<TimeMark, M2Message>? = null
 
     @Volatile
     internal var route: List<Long> = emptyList()
@@ -77,17 +82,30 @@ class NativeConnection private constructor(
 
     internal val alive: Boolean get() = registry.value.failure == null
 
+    // a login always checks current rights. Only the next menu of the same connection can take that reply.
+    internal suspend fun systemInfo(menu: Boolean, time: TimeSource, read: suspend () -> M2Message?): M2Message? = infoLock.withLock {
+        val saved = loginInfo
+        loginInfo = null
+        if (menu && saved != null && saved.first.elapsedNow() < 1.seconds) return@withLock saved.second
+        val info = read()
+        if (!menu && info != null) loginInfo = time.markNow() to info
+        info
+    }
+
     internal fun newSource(): NativeSource {
         val source = NativeSource(this, registry.updateAndGet { it.reserved() }.last)
         registry.updateAndGet { if (it.failure == null) it.with(source.id, source.inbox) else it }.failure?.let { source.inbox.close(it) }
         return source
     }
 
-    internal suspend fun send(message: M2Message) {
+    internal suspend fun send(message: M2Message, waitForAck: Boolean = true) {
         val bytes = channel.seal(message.encode())
-        writeLock.withLock {
+        val ack = writeLock.withLock {
+            registry.value.failure?.let { throw it }
             try {
+                if (stream is MacTelnetSession) return@withLock stream.enqueueNative(bytes)
                 stream.write(bytes)
+                null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: DeviceException) {
@@ -96,6 +114,7 @@ class NativeConnection private constructor(
                 throw DeviceException(ErrorCategory.ConnectionLost, "connection closed", e)
             }
         }
+        if (waitForAck) ack?.await()
     }
 
     suspend fun relay(target: RomonTarget) {
@@ -119,7 +138,10 @@ class NativeConnection private constructor(
                 else -> throw reply.refusal() ?: DeviceException(ErrorCategory.General, "the agent opened no link to ${target.id}")
             }
             val link = reply.number(M2Key.SessionId) ?: throw DeviceException(ErrorCategory.General, "the agent opened no link to ${target.id}")
-            route = listOf(PROXY, link)
+            infoLock.withLock {
+                loginInfo = null
+                route = listOf(PROXY, link)
+            }
         } finally {
             source.close()
         }
@@ -130,9 +152,11 @@ class NativeConnection private constructor(
     }
 
     fun close() {
+        val ended = DeviceException(ErrorCategory.ConnectionLost, "connection closed")
+        val closed = registry.updateAndGet { it.failed(ended) }
         stream.close()
         reader.cancel()
-        registry.value.sources.values.forEach { it.close() }
+        closed.sources.values.forEach { it.close() }
     }
 
     private suspend fun readLoop() {
@@ -280,25 +304,35 @@ internal class NativeSource(private val connection: NativeConnection, val id: In
 
     val inbox = Channel<M2Message>(Channel.UNLIMITED) { returned.trySend(it) }
 
-    suspend fun send(to: List<Long>, vararg fields: Pair<Int, M2Value>) {
-        val head = arrayOf(
+    private fun message(to: List<Long>, vararg fields: Pair<Int, M2Value>) =
+        M2Message.of(
             M2Key.To to M2Value.U32s((connection.route + to).toLongArray()),
             M2Key.From to M2Value.U32s(longArrayOf(0, id.toLong())),
+            *fields,
         )
-        connection.send(M2Message.of(*head, *fields))
-    }
+
+    suspend fun send(to: List<Long>, vararg fields: Pair<Int, M2Value>) = connection.send(message(to, *fields))
 
     fun nextRequestId() = requests++ and 0xFF
 
-    suspend fun exchange(to: List<Long>, command: M2Value, vararg fields: Pair<Int, M2Value>): M2Message {
+    suspend fun ask(to: List<Long>, command: M2Value, vararg fields: Pair<Int, M2Value>): Int {
         val id = nextRequestId()
-        send(to, M2Key.Request to M2Value.Bool(true), M2Key.RequestId to M2Value.U8(id), M2Key.Command to command, *fields)
+        // the reply can precede the transport ack. The MAC window keeps the packet until acknowledged.
+        val request = message(to, M2Key.Request to M2Value.Bool(true), M2Key.RequestId to M2Value.U8(id), M2Key.Command to command, *fields)
+        connection.send(request, waitForAck = false)
+        return id
+    }
+
+    suspend fun reply(id: Int): M2Message {
         return withTimeoutOrNull(REPLY_TIMEOUT_MILLIS) {
             var message = next()
             while (message != null && message.number(M2Key.RequestId) != id.toLong()) message = next()
             message
         } ?: throw DeviceException(ErrorCategory.ConnectionLost, "the router did not answer")
     }
+
+    suspend fun exchange(to: List<Long>, command: M2Value, vararg fields: Pair<Int, M2Value>): M2Message =
+        reply(ask(to, command, *fields))
 
     suspend fun request(to: List<Long>, command: M2Value, vararg fields: Pair<Int, M2Value>): M2Message =
         exchange(to, command, *fields).also { reply -> reply.refusal()?.let { throw it } }

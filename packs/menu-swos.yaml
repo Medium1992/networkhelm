@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=./menu.schema.json
+platform: swos
+items:
+  - { title: Ports, path: interface }
+  - { title: Hosts, path: interface/bridge/host }
+  - { title: System, path: system/resource }

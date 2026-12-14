@@ -55,6 +55,7 @@ class DemoWebTest {
         val saved = SavedRouters(storage)
         runBlocking { demoRouters().forEach { saved.save(it) } }
         setContent { App(Services(storage, BrowserTrust(), neighbors = null, scan = null, standalone = true).withDemo()) }
+        onNodeWithTag("guide-skip").performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText(host)).fetchSemanticsNodes().isNotEmpty() }
         if (name == "routeros") picture("demo-connect")
         onNodeWithText(host).performClick()
@@ -70,6 +71,7 @@ class DemoWebTest {
     fun thePageStartsOnRestAndRefusesWhatIsNotHttp() = runDesktopComposeUiTest(1440, 900) {
         Locale.setDefault(Locale.ENGLISH)
         setContent { App(Services(MemoryStorage(), BrowserTrust(), neighbors = null, scan = null, standalone = true).withDemo()) }
+        onNodeWithTag("guide-skip").performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("REST over HTTPS (443)")).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("Grey: a page in a browser cannot speak this protocol, only HTTP").assertExists()
         onNodeWithTag("address").performTextInput("192.0.2.1")

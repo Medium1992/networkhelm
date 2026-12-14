@@ -116,8 +116,7 @@ class ConnectRomonTest {
         onNodeWithTag("address").performTextInput("02:00:00:00:00:01")
         waitUntil { onAllNodes(hasText("MAC-Telnet (UDP 20561)")).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("via").performClick()
-        // a Linux host is a hop of ProxyJump only
-        onNodeWithText("192.0.2.40, ProxyJump (ssh -J)").assertExists()
+        onNodeWithText("192.0.2.40, ProxyJump (ssh -J)").assertDoesNotExist()
         assertTrue(onAllNodes(hasText("192.0.2.40, RoMON agent")).fetchSemanticsNodes().isEmpty())
         onNodeWithText("192.0.2.31:8292, RoMON agent").performClick()
         val tcp8291 = hasText("TCP 8291 (WinBox port)") and hasAnyAncestor(hasTestTag("protocol"))

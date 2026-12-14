@@ -54,5 +54,7 @@ class PairsTest {
         assertNull(total(queues + Item("*5", mapOf("name" to "d")), "queued-bytes"))
         assertEquals("3", total(listOf(Item("", mapOf("tx" to "1")), Item("", mapOf("tx" to "2"))), "tx"))
         assertNull(total(emptyList(), "tx"))
+        assertNull(total(listOf(Item("a", mapOf("tx" to "1/2")), Item("b", mapOf("tx" to "3"))), "tx"))
+        assertNull(total(listOf(Item("a", mapOf("tx" to "1/invalid"))), "tx"))
     }
 }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -15,14 +16,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.composeunstyled.Text
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
@@ -46,21 +51,40 @@ class Ring(val capacity: Int) {
 
     fun last(): Double? {
         val array = data
-        return if (size == 0) null else array[(start + size - 1) % capacity]
+        return if (size == 0) null else array[(start + size - 1) % capacity].takeIf { it.isFinite() }
     }
 
     fun max(): Double {
         val array = data
-        return (0 until size).maxOfOrNull { array[(start + it) % capacity] } ?: 0.0
+        var maximum = Double.NEGATIVE_INFINITY
+        for (index in 0 until size) {
+            val value = array[(start + index) % capacity]
+            if (value.isFinite() && value > maximum) maximum = value
+        }
+        return if (maximum.isFinite()) maximum else 0.0
     }
 
     fun average(): Double {
         val array = data
-        return if (size == 0) 0.0 else (0 until size).sumOf { array[(start + it) % capacity] } / size
+        var total = 0.0
+        var count = 0
+        for (index in 0 until size) {
+            val value = array[(start + index) % capacity]
+            if (value.isFinite()) {
+                total += value
+                count++
+            }
+        }
+        return if (count == 0) 0.0 else total / count
     }
 }
 
-class Series(val name: String, val color: Color, val ring: Ring)
+class Series(val name: String, val color: (Palette) -> Color, val ring: Ring)
+
+internal fun DrawScope.sampleMark(color: Color, at: Offset, radius: Float, eva: Boolean) {
+    if (eva) drawCircle(color.copy(alpha = 0.22f), radius * 2, at)
+    drawCircle(color, radius, at)
+}
 
 @Composable
 fun Chart(
@@ -72,33 +96,53 @@ fun Chart(
 ) {
     val palette = Theme.palette
     val measurer = rememberTextMeasurer()
-    val style = Theme.type.small.copy(color = palette.muted)
+    val eva = evangelionActive()
+    val style = if (eva) Theme.type.mono.copy(color = palette.accent) else Theme.type.small.copy(color = palette.muted)
     Canvas(modifier) {
         val top = ceiling ?: axisTop(series.maxOfOrNull { it.ring.max() } ?: 0.0)
-        val known = ceiling != null || series.any { it.ring.size > 0 }
-        val labels = if (axis && known) (1..STEPS).map { measurer.measure(format(top * it / STEPS), style) } else emptyList()
+        if (size.height <= 0 || top <= 0 || !top.isFinite()) return@Canvas
+        val known = ceiling != null || series.any { it.ring.last() != null }
+        val levels = if (eva && axis) rulerLevels(size.height, measurer.measure("0", style).size.height, STEPS) else STEPS
+        val labels = if (axis && known) (1..levels).map { measurer.measure(format(top * it / levels), style) } else emptyList()
         // the labels get a column of their own on the right, so the newest values are not drawn under them
         val right = size.width - (labels.maxOfOrNull { it.size.width }?.let { it + 8.dp.toPx() } ?: 0f)
+        if (right <= 0) return@Canvas
+        val inset = if (eva && axis) minOf(4.dp.toPx(), size.height / 4) else 0f
+        val height = size.height - 2 * inset
+        fun y(value: Double) = inset + height * (1 - (value / top).toFloat().coerceIn(0f, 1f))
         if (axis) {
-            for (step in 0..STEPS) {
-                val y = (size.height - 1) * (1 - step.toFloat() / STEPS)
-                drawLine(palette.line, Offset(0f, y), Offset(size.width, y))
+            if (eva) telemetryGrid(palette, Rect(0f, inset, right, size.height - inset), levels)
+            for (step in 0..levels) {
+                val y = inset + (height - 1) * (1 - step.toFloat() / levels)
+                if (!eva) drawLine(palette.chartGrid, Offset(0f, y), Offset(size.width, y))
                 val text = labels.getOrNull(step - 1) ?: continue
-                drawText(text, topLeft = Offset(size.width - text.size.width - 4.dp.toPx(), y + 1.dp.toPx()))
+                val topOfLabel = if (eva) (y - text.size.height / 2f).coerceAtLeast(0f) else y + 1.dp.toPx()
+                drawText(text, topLeft = Offset(size.width - text.size.width - 4.dp.toPx(), topOfLabel))
             }
         }
         for (line in series) {
             val ring = line.ring
-            if (ring.size == 1) drawCircle(line.color, 2.dp.toPx(), Offset(right - 2.dp.toPx(), size.height * (1 - (ring[0] / top).toFloat())))
+            val color = line.color(palette)
+            if (ring.size == 1) ring.last()?.let { sampleMark(color, Offset(right - 2.dp.toPx(), y(it)), 2.dp.toPx(), eva) }
             if (ring.size < 2) continue
             val step = right / (ring.capacity - 1)
             val path = Path()
+            var open = false
             for (index in 0 until ring.size) {
+                val value = ring[index]
+                if (!value.isFinite()) {
+                    open = false
+                    continue
+                }
                 val x = right - (ring.size - 1 - index) * step
-                val y = size.height * (1 - (ring[index] / top).toFloat())
-                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                val y = y(value)
+                if (open) path.lineTo(x, y) else path.moveTo(x, y)
+                open = true
             }
-            drawPath(path, line.color, style = Stroke(1.5.dp.toPx()))
+            if (eva && axis) {
+                litTrace(path, color)
+                ring.last()?.let { sampleMark(color, Offset(right - 2.dp.toPx(), y(it)), 2.dp.toPx(), true) }
+            } else drawPath(path, color, style = Stroke(1.5.dp.toPx()))
         }
     }
 }
@@ -116,11 +160,17 @@ internal fun axisTop(max: Double): Double = maxOf(roundTop(max), STEPS.toDouble(
 
 @Composable
 fun Legend(series: List<Series>, format: (Double) -> String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+    val eva = evangelionActive()
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         for (line in series) {
+            val color = line.color(Theme.palette)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).background(line.color))
-                Text("${line.name}: ${line.ring.last()?.let(format) ?: "—"}", style = Theme.type.small)
+                Box(Modifier.size(8.dp).background(color))
+                val value = line.ring.last()?.let(format) ?: "\u2014"
+                if (eva) {
+                    Text(line.name, style = Theme.type.mono, color = Theme.palette.accent)
+                    Text(value, style = Theme.type.mono, color = color)
+                } else Text("${line.name}: $value", style = Theme.type.small)
             }
         }
     }

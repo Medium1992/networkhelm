@@ -97,8 +97,8 @@ suspend fun connectRouterOs(
     }
 }
 
-internal suspend fun readDevice(client: RouterOsClient, user: String): DeviceInfo = coroutineScope {
-    val resource = async { client.call("/system/resource/print").rows.first() }
+internal suspend fun readDevice(client: RouterOsClient, user: String, probed: Map<String, String>? = null): DeviceInfo = coroutineScope {
+    val resource = async { probed ?: client.call("/system/resource/print").rows.first() }
     val packages = async {
         client.call("/system/package/print", "=.proplist=name,disabled,available").rows
             // 7.x lists packages that could be installed too, with available=true

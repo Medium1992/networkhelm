@@ -21,7 +21,7 @@ forms:
     title: Interface
     tabs:
       - title: General
-        fields: [name, type, mtu, mac-address, master, parent, comment, persist]
+        fields: [name, type, running, mtu, mac-address, master, parent, comment, persist]
       - title: Traffic
         readonly: true
         fields: [tx-bits-per-second, rx-bits-per-second, tx-packets-per-second, rx-packets-per-second]
@@ -34,7 +34,7 @@ forms:
     title: "Interface <{name}>"
     tabs:
       - title: General
-        fields: [type, name, parent, vlan-id, local, remote, tunnel-id, port, persist]
+        fields: [type, name, parent, vlan-id, local, remote, tunnel-id, port, persist, "-", running, mtu, mac-address, comment]
 labels:
   mtu: MTU
   vlan-id: VLAN ID

@@ -33,7 +33,10 @@ import com.vasmarfas.networkhelm.packs.PackFill
 import com.vasmarfas.networkhelm.packs.PackForm
 import com.vasmarfas.networkhelm.packs.PackFormTab
 import com.vasmarfas.networkhelm.packs.PackLink
+import com.vasmarfas.networkhelm.packs.PackNative
+import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackPath
+import com.vasmarfas.networkhelm.packs.PackQuery
 import com.vasmarfas.networkhelm.packs.PackTab
 import com.vasmarfas.networkhelm.packs.PackWindow
 import com.vasmarfas.networkhelm.packs.bundledPacks
@@ -212,6 +215,26 @@ class ContextLinksTest {
         onNodeWithText("gad2").performMouseInput { rightClick() }
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Copy as command")).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(listOf(0, 0), counts("Probe", "Make Copy"))
+    }
+
+    @Test
+    fun aLinkFillsOnlyRequestFieldsAndNeedsAllItsValuesToStart() {
+        val request = listOf(PackNativeField("id", 0xfe0001, "number"), PackNativeField("cpu", 1, "enm"))
+        val query = PackQuery(false, request, 1, 2, 3)
+        val path = "native/49/q1"
+        val shown = PackPath(columns = listOf("cpu-2"), labels = mapOf("cpu" to "CPU", "cpu-2" to "CPU"), native = PackNative(listOf(49), emptyList(), query = query))
+        val pack = Pack(menu = listOf("Profile"), window = PackWindow("Profile", listOf(PackTab("Profile", path))), paths = mapOf(path to shown))
+        val storage = MemoryStorage()
+        val tab = RouterTab(FakeRouter(), "192.0.2.1", listOf(pack), storage, TableLayouts(storage))
+        val link = PackLink("Profile", path, fill = listOf(PackFill("id", ".id"), PackFill("CPU", "Processor")), autostart = true)
+        val values = mapOf("id" to "*1A", "CPU" to "cpu0")
+        tab.open(link.entry(null, values))
+        val opened = tab.specs.values.single().tabs.single()
+        assertEquals(mapOf("id" to "*1A", "cpu" to "cpu0"), opened.prefill)
+        assertTrue(opened.start)
+        assertTrue(!link.entry(null, values - "CPU").start)
+        tab.open(MenuEntry("Profile", path, fill = values + ("Missing" to "x"), start = true))
+        assertTrue(!tab.specs.values.last().tabs.single().start)
     }
 
     @Test

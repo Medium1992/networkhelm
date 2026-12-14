@@ -3,6 +3,7 @@ package com.vasmarfas.networkhelm.ui.main
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,6 +24,7 @@ import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.ValueType
 import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.Pack
+import com.vasmarfas.networkhelm.packs.PackAction
 import com.vasmarfas.networkhelm.packs.PackForm
 import com.vasmarfas.networkhelm.packs.PackFormTab
 import com.vasmarfas.networkhelm.packs.PackNative
@@ -38,6 +40,7 @@ import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -67,6 +70,99 @@ class NativeFormTest {
     private fun SkikoComposeUiTest.picture(name: String) {
         val directory = File("build/screenshots").also { it.mkdirs() }
         ImageIO.write(captureToImage().toAwtImage(), "png", File(directory, "$name.png"))
+    }
+
+    @Test
+    fun aNewRowWithOnlyStatusTabsHasNoActiveTab() = runDesktopComposeUiTest(900, 600) {
+        Locale.setDefault(Locale.ENGLISH)
+        val schema = MenuSchema(MenuPath.parse(path), NodeKind.List, emptyList(), listOf("add"), emptyList())
+        val form = PackForm(tabs = listOf(PackFormTab("Status", listOf("name"), readonly = true)))
+        val spec = ItemSpec("New", schema.path, null, null, form, emptyMap())
+        val router = FakeRouter(rows = emptyMap(), schemas = mapOf(path to schema))
+        setContent { NetworkHelmTheme { ItemForm(router, spec, {}, {}, {}, {}, described = schema) } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("OK")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Status").assertDoesNotExist()
+    }
+
+    @Test
+    fun aReadOnlyConditionReplacesTheEditorAndKeepsTheNotesAndValue() = runDesktopComposeUiTest(900, 600) {
+        Locale.setDefault(Locale.ENGLISH)
+        val schema = MenuSchema(MenuPath.parse(path), NodeKind.List, emptyList(), listOf("set"), listOf(Argument("name", ValueType.Text())))
+        val tab = PackFormTab("General", listOf("name"), notes = mapOf("name" to listOf("First note"), "" to listOf("Last note")))
+        val form = PackForm(tabs = listOf(tab), editWhen = mapOf("name" to listOf(mapOf(".caps" to "&4=4"))))
+        val row = Item("*A", mapOf(".caps" to "0", "name" to "first"))
+        val spec = ItemSpec("Row", schema.path, row.id, PackPath(form = path), form, emptyMap(), listed = row.values)
+        val router = FakeRouter(rows = mapOf(path to listOf(row)), schemas = mapOf(path to schema))
+        setContent { NetworkHelmTheme { ItemForm(router, spec, {}, {}, {}, {}, described = schema) } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("First note")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Last note").assertExists()
+        onNodeWithText("first").assertExists()
+        onNodeWithTag("field-name").assertDoesNotExist()
+        runOnIdle { checkNotNull(spec.edits).edit(".caps", "4") }
+        onNodeWithTag("field-name").assertExists()
+    }
+
+    @Test
+    fun onlyTheAddressOfTheSelectedModeIsSentWhenAddingAndEditing() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val fields = listOf(
+            Argument("mode", ValueType.Enumeration(), listOf("Router", "Bridge"), default = "Router"),
+            Argument("ip-address", ValueType.Ip4, depends = listOf(mapOf("mode" to "Router"))),
+            Argument("ip-address-2", ValueType.Ip4, depends = listOf(mapOf("mode" to "Bridge"))),
+        )
+        val schema = MenuSchema(MenuPath.parse(path), NodeKind.List, emptyList(), listOf("add", "set"), fields)
+        val form = PackForm(tabs = listOf(PackFormTab("General", fields.map { it.name })))
+        val spec = ItemSpec("Row", schema.path, null, PackPath(form = path), form, emptyMap())
+        val bridge = mapOf("mode" to "Bridge", "ip-address-2" to "192.0.2.1")
+        val router = FakeRouter(rows = mapOf(path to listOf(Item("*99", bridge))), schemas = mapOf(path to schema))
+        setContent { NetworkHelmTheme { ItemForm(router, spec, {}, {}, {}, {}, described = schema) } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("field-ip-address")).fetchSemanticsNodes().isNotEmpty() }
+        val edits = checkNotNull(spec.edits)
+        runOnIdle { edits.edit("ip-address", "invalid") }
+        onNodeWithText("Apply").assertIsNotEnabled()
+        runOnIdle { edits.edit("mode", "Bridge") }
+        onNodeWithTag("field-ip-address").assertDoesNotExist()
+        runOnIdle { edits.edit("ip-address-2", "192.0.2.1") }
+        onNodeWithText("Apply").performClick()
+        waitUntil(timeoutMillis = 5_000) { router.added.isNotEmpty() }
+        assertEquals(bridge, router.added.single())
+        runOnIdle {
+            edits.edit("ip-address-2", "192.0.2.2")
+            edits.edit("mode", "Router")
+        }
+        onNodeWithText("invalid").assertExists()
+        onNodeWithText("Apply").assertIsNotEnabled()
+        runOnIdle { edits.edit("ip-address", "192.0.2.3") }
+        onNodeWithText("Apply").performClick()
+        waitUntil(timeoutMillis = 5_000) { router.changed.isNotEmpty() }
+        assertEquals("*99", router.changed.single().first)
+        assertEquals(mapOf("mode" to "Router", "ip-address" to "192.0.2.3"), router.changed.single().second)
+    }
+
+    @Test
+    fun hidingTheFirstTabKeepsTheSelectedFieldsAndTheActionOfTheRow() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val fields = listOf("first", "second", "third")
+        val schema = MenuSchema(
+            MenuPath.parse(path), NodeKind.List, emptyList(), listOf("set", "refresh"),
+            fields.map { Argument(it, ValueType.Text(), readOnly = true, depends = if (it == "first") listOf(mapOf("mode" to "show")) else emptyList()) },
+        )
+        val form = PackForm(tabs = fields.map { PackFormTab("Tab $it", listOf(it)) })
+        val row = Item("*A", mapOf("mode" to "show", "first" to "one", "second" to "two", "third" to "three"))
+        val action = PackAction("Refresh", "refresh", selection = true, depends = listOf(mapOf(".id" to "10")))
+        val spec = ItemSpec("Row", schema.path, row.id, PackPath(actions = listOf(action)), form, emptyMap(), listed = row.values)
+        val router = FakeRouter(rows = mapOf(path to listOf(row)), schemas = mapOf(path to schema))
+        setContent { NetworkHelmTheme { ItemForm(router, spec, {}, {}, {}, {}, described = schema) } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Tab second")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Tab second").performClick()
+        onNodeWithText("two").assertExists()
+        runOnIdle { checkNotNull(spec.edits).edit("mode", "hide") }
+        onNodeWithText("Tab first").assertDoesNotExist()
+        onNodeWithText("two").assertExists()
+        onNodeWithText("three").assertDoesNotExist()
+        onNodeWithTag("action-refresh").assertExists()
+        assertFalse(action.depends.matchesRow("*0", row::get))
+        assertTrue(action.depends.matchesRow("10", row::get))
     }
 
     @Test

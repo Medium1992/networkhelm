@@ -21,6 +21,19 @@ class RouterOsCliTest {
     }
 
     @Test
+    fun removingAnInterfaceAndDisablingTheRuleIsOneCommand() {
+        val changes = mapOf("disabled" to "yes", "in-interface" to null, "comment" to "")
+        assertEquals(
+            "/ip firewall mangle set *6 disabled=yes !in-interface comment=\"\"",
+            record(EditKind.Set, listOf("*6"), changes, "ip/firewall/mangle").toCli(),
+        )
+        assertEquals(
+            "/ipv6 firewall filter set *2 !out-interface-list",
+            record(EditKind.Set, listOf("*2"), mapOf("out-interface-list" to ""), "ipv6/firewall/filter").toCli(),
+        )
+    }
+
+    @Test
     fun setWritesAndUnsetsSeparately() {
         assertEquals(
             "/ip firewall filter set *1A action=drop\n/ip firewall filter unset *1A value-name=comment",

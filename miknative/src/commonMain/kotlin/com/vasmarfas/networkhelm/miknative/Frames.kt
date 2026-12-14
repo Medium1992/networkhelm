@@ -32,33 +32,42 @@ internal fun encodeFrame(tag: Int, payload: ByteArray): ByteArray {
 }
 
 internal class FrameReader(private val stream: ByteStream) {
-    private val header = ByteArray(2)
+    private val buffer = ByteArray(16 * 1024)
+    private var start = 0
+    private var end = 0
 
     suspend fun next(): Frame? {
+        if (start == end && !refill()) return null
         val payload = ByteSink()
         var tag = -1
         while (true) {
-            if (!readFully(header, 2, tag < 0)) return null
-            val length = header[0].toInt() and 0xFF
-            if (tag < 0) tag = header[1].toInt() and 0xFF
+            var length = byte()
+            val part = byte()
+            if (tag < 0) tag = part
             if (payload.size + length > FRAME_MOST) throw DeviceException(ErrorCategory.ConnectionLost, "a frame of the router is longer than $FRAME_MOST bytes")
-            val chunk = ByteArray(length)
-            readFully(chunk, length, false)
-            payload.write(chunk)
-            if (length < CHUNK) return Frame(tag, payload.toByteArray())
+            val last = length < CHUNK
+            while (length > 0) {
+                if (start == end && !refill()) throw FrameEndedException("the router closed the connection inside a frame")
+                val count = minOf(end - start, length)
+                payload.write(buffer, start, count)
+                start += count
+                length -= count
+            }
+            if (last) return Frame(tag, payload.toByteArray())
         }
     }
 
-    private suspend fun readFully(target: ByteArray, length: Int, endAllowed: Boolean): Boolean {
-        var done = 0
-        while (done < length) {
-            val count = stream.read(target, done, length - done)
-            if (count < 0) {
-                if (done == 0 && endAllowed) return false
-                throw FrameEndedException("the router closed the connection inside a frame")
-            }
-            done += count
-        }
-        return true
+    private suspend fun byte(): Int {
+        if (start == end && !refill()) throw FrameEndedException("the router closed the connection inside a frame")
+        return buffer[start++].toInt() and 0xFF
+    }
+
+    private suspend fun refill(): Boolean {
+        start = 0
+        do {
+            end = stream.read(buffer, 0, buffer.size)
+        } while (end == 0)
+        if (end < 0) end = 0
+        return end > 0
     }
 }

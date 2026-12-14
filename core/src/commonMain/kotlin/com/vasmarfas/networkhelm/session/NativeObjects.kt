@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.session
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.model.Filter
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeRef
@@ -22,10 +23,12 @@ data class RouterMark(val build: String, val identity: String)
 interface NativeObjects {
     suspend fun read(spec: PackNative, limit: Int? = null): List<Item>?
 
+    suspend fun readTable(spec: PackNative, typeFilter: Filter? = null, page: suspend (List<Item>) -> Unit): List<Item>? = read(spec)
+
     suspend fun mark(): RouterMark? = null
 
     // the table as the router sends it to a subscription, a page at a time as the pages come; null where the router does not send it that way
-    suspend fun dump(spec: PackNative, expected: Int, page: suspend (List<Item>) -> Unit): List<Item>? = null
+    suspend fun dump(spec: PackNative, expected: Int?, page: suspend (List<Item>) -> Unit): List<Item>? = null
 
     suspend fun facts(): RouterFacts? = null
 
@@ -96,4 +99,6 @@ fun interface NativeSide {
 
     // a side over the WinBox connection of the session itself has its port, and the router is not asked for the service
     val sessionPort: Int? get() = null
+
+    val directTcp: Boolean get() = false
 }

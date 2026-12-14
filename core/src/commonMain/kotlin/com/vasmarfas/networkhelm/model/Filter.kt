@@ -38,18 +38,23 @@ sealed interface Filter {
     data class Or(val filters: List<Filter>) : Filter
 }
 
-fun Filter.matches(values: Map<String, String>): Boolean = when (this) {
-    is Filter.Equals -> values[property] == value
-    is Filter.Has -> property in values
-    is Filter.Lacks -> property !in values
-    is Filter.Less -> values[property]?.let { compare(it, value) < 0 } == true
-    is Filter.Greater -> values[property]?.let { compare(it, value) > 0 } == true
-    is Filter.Not -> !filter.matches(values)
-    is Filter.And -> filters.all { it.matches(values) }
-    is Filter.Or -> filters.any { it.matches(values) }
-}
+fun Filter.matches(values: Map<String, String>): Boolean = matches(values, null)
 
-fun Filter.matches(item: Item): Boolean = matches(item.values + (".id" to item.id))
+fun Filter.matches(item: Item): Boolean = matches(item.values, item.id)
+
+private fun Filter.matches(values: Map<String, String>, id: String?): Boolean {
+    fun field(name: String) = if (name == ".id" && id != null) id else values[name]
+    return when (this) {
+        is Filter.Equals -> field(property) == value
+        is Filter.Has -> field(property) != null
+        is Filter.Lacks -> field(property) == null
+        is Filter.Less -> field(property)?.let { compare(it, value) < 0 } == true
+        is Filter.Greater -> field(property)?.let { compare(it, value) > 0 } == true
+        is Filter.Not -> !filter.matches(values, id)
+        is Filter.And -> filters.all { it.matches(values, id) }
+        is Filter.Or -> filters.any { it.matches(values, id) }
+    }
+}
 
 private fun compare(a: String, b: String): Int {
     val x = a.toDoubleOrNull()

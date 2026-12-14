@@ -193,7 +193,7 @@ private fun DemoBuilder.linuxNetworkDemo() {
         row(".id=14", "name=veth101i0", "type=veth", "mtu=1500", "mac-address=00:00:5E:00:53:A1", "running=true", "disabled=false", "comment=", "master=vmbr0", "rx-byte=1803348710", "tx-byte=7120433211", "rx-packet=2902877", "tx-packet=6233104", "rx-drop=0", "tx-drop=0", "rx-error=0", "tx-error=0")
         row(".id=15", "name=veth3a91c2e", "type=veth", "mtu=1500", "mac-address=00:00:5E:00:53:C2", "running=true", "disabled=false", "comment=", "master=br-7c1e0a9f3b42", "rx-byte=9120334871", "tx-byte=210448871022", "rx-packet=12002334", "tx-packet=150440871", "rx-drop=0", "tx-drop=0", "rx-error=0", "tx-error=0")
     }
-    command("interface/monitor-traffic", text("interface"), run = { monitorTraffic(it, "vmbr0") })
+    trafficMonitor("vmbr0")
     list("interface/virtual") {
         row(".id=4", "name=vmbr0", "type=bridge", "parent=", "vlan-id=", "mtu=1500", "mac-address=00:00:5E:00:53:20", "running=true", "disabled=false", "comment=LAN")
         row(".id=5", "name=vmbr1", "type=bridge", "parent=", "vlan-id=", "mtu=1500", "mac-address=00:00:5E:00:53:22", "running=true", "disabled=false", "comment=guests behind NAT")

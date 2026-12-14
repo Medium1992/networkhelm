@@ -14,9 +14,13 @@ import com.vasmarfas.networkhelm.packs.bundledMenu
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.packs.packName
 import com.vasmarfas.networkhelm.routeros.RouterOsVersion
+import com.vasmarfas.networkhelm.session.rounds
 import com.vasmarfas.networkhelm.session.DeviceSession
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -65,8 +69,34 @@ class DemoRoutersTest {
     @Test
     fun everyPlatformHasItsRouterAndNothingElseDoes() {
         for ((platform, host) in demoHosts) assertEquals(platform, router(host).device.platform)
-        assertEquals(7, demoHosts.size)
+        assertEquals(8, demoHosts.size)
         assertNull(demoRouter("router.example.com"))
+    }
+
+    @Test
+    fun demoTrafficUsesTheLinkStateFromTheInterfacesTable() = runTest {
+        for ((host, name) in listOf("routeros.demo" to "ether4", "linux.demo" to "enp2s0", "swos.demo" to "sfp1")) {
+            val session = router(host)
+            val sample = session.run(MenuPath.parse("interface"), "monitor-traffic", mapOf("interface" to name)).first()
+            assertEquals("0", sample["rx-bits-per-second"], "$host $name")
+            assertEquals("0", sample["tx-bits-per-second"], "$host $name")
+        }
+    }
+
+    @Test
+    fun swOsUpdatesAllPortsTogetherAndIdlePortsHaveNoTraffic() = runTest {
+        val session = router("swos.demo")
+        val ports = rows(session, "interface")
+        val names = ports.joinToString(",") { it["name"].orEmpty() }
+        val rates = session.run(MenuPath.parse("interface"), "monitor-traffic", mapOf("interface" to names))
+            .rounds { it["name"] }.first()
+        assertEquals(6, rates.size)
+        for (port in ports) {
+            val speed = rates.getValue(port["name"].orEmpty())
+            for (key in listOf("rx-bits-per-second", "tx-bits-per-second")) {
+                assertEquals(port["running"] == "true", speed.getValue(key).toLong() > 0)
+            }
+        }
     }
 
     @Test
@@ -82,7 +112,8 @@ class DemoRoutersTest {
                     false
                 }
             }
-            assertTrue(shown >= 7, "$platform shows $shown of ${paths.size} entries of its menu")
+            if (platform == Platform.SwOs) assertEquals(3, shown)
+            else assertTrue(shown >= 7, "$platform shows $shown of ${paths.size} entries of its menu")
         }
     }
 
@@ -91,7 +122,7 @@ class DemoRoutersTest {
         for ((platform, host) in demoHosts) {
             val packed = packsOf(platform, router(host)).flatMap { pack ->
                 pack.paths.keys + pack.window.tabs.map { it.path } + pack.paths.flatMap { (path, shown) ->
-                    listOfNotNull(shown.monitor?.command?.trimStart('/'), shown.owner?.path) + (shown.links + shown.menu).map { it.path } +
+                    listOfNotNull(shown.monitor?.command?.trimStart('/'), shown.owner?.path, shown.join) + (shown.links + shown.menu).map { it.path } +
                         shown.actions.map { "$path/${it.command}" } + shown.open?.paths?.values.orEmpty()
                 } + pack.forms.values.flatMap { form -> form.tabs.flatMap { listOfNotNull(it.path, it.monitor?.command?.trimStart('/')) } }
             }.toSet() + readDirectly
@@ -143,6 +174,78 @@ class DemoRoutersTest {
         safe.rollback()
         assertEquals(before.size + 1, rows(session, "ip/dns/static").size)
         assertEquals(false, safe.active.first())
+    }
+
+    @Test
+    fun mangleUndoesAndRedoesOneEditWithoutExposingTheValuesInHistory() = runTest {
+        val session = router("routeros.demo")
+        val path = MenuPath.parse("ip/firewall/mangle")
+        val voip = rows(session, "ip/firewall/mangle").single { it["comment"] == "VoIP packets" }
+        val changes = mapOf("limit" to "10/2m,5:packet", "dst-limit" to "10/30s,5,dst-address/10s")
+        suspend fun history() = rows(session, "system/history")
+        suspend fun read() = assertNotNull(session.get(path, voip.id))
+        assertTrue(history().none { it["undoable"] == "true" || it["redoable"] == "true" })
+        session.set(path, voip.id, changes)
+        val entry = history().single { it["undoable"] == "true" }
+        assertTrue(entry.values.values.none { it in changes.values })
+        val undo = session.run(MenuPath.Root, "undo", emptyMap())
+        assertEquals(changes, read().values.filterKeys { it in changes })
+        undo.toList()
+        val previous = read()
+        assertNull(previous["limit"])
+        assertNull(previous["dst-limit"])
+        assertEquals("LAN", previous["in-interface-list"])
+        assertEquals(entry.id, history().single { it["redoable"] == "true" }.id)
+        session.run(MenuPath.Root, "redo", emptyMap()).toList()
+        assertEquals(changes, read().values.filterKeys { it in changes })
+        assertEquals(entry.id, history().single { it["undoable"] == "true" }.id)
+        undo.toList()
+        session.set(path, voip.id, mapOf("comment" to "Different"))
+        session.run(MenuPath.Root, "redo", emptyMap()).toList()
+        assertEquals("Different", read()["comment"])
+        assertNull(read()["limit"])
+        assertTrue(history().none { it["redoable"] == "true" })
+    }
+
+    @Test
+    fun safeModeRestoresTheHistoryAndTheOrderOfRulesTogether() = runTest {
+        val session = router("routeros.demo")
+        val path = MenuPath.parse("ip/firewall/filter")
+        suspend fun ids() = rows(session, "ip/firewall/filter").map { it.id }
+        suspend fun step(command: String) = session.run(MenuPath.Root, command, emptyMap()).toList()
+        val initial = ids()
+        val id = session.add(path, mapOf("chain" to "input", "action" to "accept"))
+        session.move(path, listOf(id), initial.first())
+        session.remove(path, listOf(id))
+        step("undo")
+        assertEquals(listOf(id) + initial, ids())
+        step("undo")
+        assertEquals(initial + id, ids())
+        val history = rows(session, "system/history")
+        val safe = assertNotNull(session.safeMode)
+        assertTrue(safe.enter())
+        session.remove(path, initial)
+        assertEquals(listOf(id), ids())
+        safe.rollback()
+        assertEquals(initial + id, ids())
+        assertEquals(history, rows(session, "system/history"))
+        step("redo")
+        assertEquals(listOf(id) + initial, ids())
+        step("redo")
+        assertEquals(initial, ids())
+    }
+
+    @Test
+    fun historyKeepsOnlyTheLastHundredChangesOfThisDemoSession() = runTest {
+        val session = router("routeros.demo")
+        val path = MenuPath.parse("system/identity")
+        repeat(102) { session.set(path, null, mapOf("name" to "router-$it")) }
+        session.set(path, null, mapOf("name" to "router-101"))
+        assertEquals(100, rows(session, "system/history").distinctBy { it.id }.size)
+        repeat(101) { session.run(MenuPath.Root, "undo", emptyMap()).toList() }
+        assertEquals("router-1", session.get(path, null)?.get("name"))
+        val fresh = router("routeros.demo")
+        assertTrue(rows(fresh, "system/history").none { it["redoable"] == "true" })
     }
 
     @Test
@@ -217,7 +320,8 @@ class DemoRoutersTest {
         for ((platform, host) in demoHosts) {
             val resource = assertNotNull(router(host).get(MenuPath.parse(if (platform == Platform.OpenWrt) "status/resource" else "system/resource"), null), host)
             assertNotNull(resource["uptime"], host)
-            assertTrue(resource["memory-usage"] != null || resource["free-memory"] != null, "$host: $resource")
+            if (platform == Platform.SwOs) assertEquals("CSS106", resource["description"])
+            else assertTrue(resource["memory-usage"] != null || resource["free-memory"] != null, "$host: $resource")
         }
     }
 
@@ -240,8 +344,37 @@ class DemoRoutersTest {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun pingWaitsOnlyBetweenPackets() = runTest {
+        val session = router("routeros.demo")
+        val destination = mapOf("address" to "127.0.0.1", "size" to "64")
+        val tool = MenuPath.parse("tool")
+        val replies = session.run(tool, "ping", destination + mapOf("count" to "2", "interval" to "200ms")).toList()
+        assertEquals(200L, currentTime)
+        assertEquals(listOf("127.0.0.1", "127.0.0.1"), replies.map { it["host"] })
+        assertEquals("64", replies.last()["size"])
+        session.run(tool, "ping", destination + ("interval" to "1")).take(2).toList()
+        assertEquals(1_200L, currentTime)
+    }
+
+    @Test
+    fun pingRejectsInvalidArgumentsBeforeTheFirstPacket() = runTest {
+        val session = router("routeros.demo")
+        val destination = mapOf("address" to "127.0.0.1")
+        for (invalid in listOf("interval" to "0ms", "interval" to "-1", "count" to "0", "count" to "abc", "address" to " ")) {
+            val error = assertFailsWith<DeviceException> { session.run(MenuPath.parse("tool"), "ping", destination + invalid).first() }
+            assertEquals(ErrorCategory.ArgumentValue, error.category)
+        }
+    }
+
+    @Test
     fun commandsAnswerWithRows() = runTest {
         val session = router("routeros.demo")
+        val form = session.describe(MenuPath.parse("tool/ping"))
+        assertEquals(ValueType.YesNo, form.argument("arp-ping")?.type)
+        assertEquals(ValueType.YesNo, form.argument("nd-ping")?.type)
+        assertEquals(ValueType.Switch, form.argument("do-not-fragment")?.type)
+        assertEquals(ValueType.Time, form.argument("interval")?.type)
         val replies = session.run(MenuPath.parse("tool"), "ping", mapOf("address" to "1.1.1.1", "count" to "3", "interval" to "1ms")).toList()
         assertEquals(listOf("0", "1", "2"), replies.map { it["seq"] })
         assertEquals("3", replies.last()["sent"])

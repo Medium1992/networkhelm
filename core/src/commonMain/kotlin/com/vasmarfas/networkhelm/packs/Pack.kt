@@ -5,6 +5,7 @@ import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.ValueType
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 @Serializable
@@ -150,7 +151,15 @@ data class PackNative(
     val only: Map<String, String> = emptyMap(),
     // the most rows the window shows before it asks to load them all, maxobjs of its description; a bigger table the console reads
     val most: Int? = null,
+    val autostart: Boolean = false,
+    val monitor: Boolean = false,
+    val filter: Map<String, List<String>> = emptyMap(),
+    val lookups: List<PackLookup> = emptyList(),
+    val arrayCommands: List<Int> = emptyList(),
 )
+
+@Serializable
+data class PackLookup(val name: String, val handler: List<Long>, val source: String, val key: String, val value: String)
 
 // a query or an action window of the router: the commands that start, read and end it, and the fields of its request; the fields of the result are those of the PackNative
 @Serializable
@@ -171,7 +180,16 @@ data class PackQuery(
     val notes: Map<String, String> = emptyMap(),
     val close: Boolean = false,
     val fallback: PackFallback? = null,
-)
+    val risky: Boolean = false,
+) {
+    val selectedRows: Boolean get() = request.any { it.name == "id" && it.key == 0xFE0001 && it.letter == "U" }
+
+    val confirmStart: Boolean get() = risky || confirm != null || selectedRows || request.any { it.kind == "tags" && it.name in required }
+
+    fun missingTarget(values: Map<String, String>): String? = request.firstOrNull {
+        (it.key == 0xFE0001 || it.kind == "tags") && it.name in required && values[it.name].isNullOrBlank()
+    }?.name
+}
 
 // the console window that a query took the place of, for the one time the router refuses the query
 @Serializable
@@ -221,7 +239,7 @@ const val NATIVE_NO_KEY = -1
 val NATIVE_WRITABLE_KINDS = setOf(
     "string", "script", "bool", "flag", "number", "integer", "bignumber", "enm", "set", "interval", "clocktime", "clockdate", "dateandtime", "timezone", "ipaddr", "netmask",
     "macaddr", "ip6addr", "bytes", "bigbytes", "kbytes", "bitrate", "bigbitrate", "fixedpoint", "decimal", "bigdecimal", "multistring", "multinumber", "multiipaddr", "multiip6addr",
-    "network", "network6", "macnetwork", "numberrange", "numberrangelist", "multinumberrange", "group", "addr", "unit", "bigunit", "multi", "multitristate", "multibits",
+    "network", "network6", "macnetwork", "numberrange", "numberrangelist", "multinumberrange", "group", "addr", "unit", "bigunit", "multi", "multitristate", "multibits", "tags",
 )
 
 @Serializable
@@ -257,15 +275,18 @@ class PackLink(
     val item: Boolean = false,
     val row: Int = 0,
     val at: Int = 0,
+    val mergeRows: Boolean = false,
 )
 
 val PackLink.opensTable: Boolean get() = window == null && argument == null && fill.isEmpty() && !item && !autostart && depends.isEmpty()
 
+private val PackPath.table: Boolean get() = native?.let { !it.single && it.query == null } ?: columns.isNotEmpty()
+
 // the buttons of a settings tab that open a table the pack describes
 fun Pack.tablesOf(tab: PackTab): List<PackLink> {
-    val shown = paths[tab.path]
-    if (shown == null || shown.columns.isNotEmpty()) return emptyList()
-    return shown.links.filter { link -> link.opensTable && window.tabs.none { it.path == link.path } && paths[link.path]?.columns?.isNotEmpty() == true }
+    val shown = paths[tab.path] ?: return emptyList()
+    if (shown.table) return emptyList()
+    return shown.links.filter { link -> link.opensTable && window.tabs.none { it.path == link.path } && paths[link.path]?.table == true }
 }
 
 // the tables of a settings window as its own tabs, right after the settings
@@ -311,10 +332,12 @@ data class PackAction(
     val row: Int = 0,
     val at: Int = 0,
     val added: Boolean = false,
+    val arrayIds: Boolean = false,
 ) {
     fun runs(ids: List<String>): List<Map<String, String>> = when {
         !selection -> listOf(emptyMap())
-        argument == "numbers" -> listOf(mapOf(argument to ids.joinToString(",")))
+        ids.isEmpty() -> emptyList()
+        argument == "numbers" || arrayIds -> listOf(mapOf(argument to ids.joinToString(",")))
         else -> ids.map { mapOf(argument to it) }
     }
 }
@@ -326,6 +349,7 @@ class PackForm(
     val only: List<PackCondition> = emptyList(),
     val confirm: List<String> = emptyList(),
     val renamed: Map<String, String> = emptyMap(),
+    val editWhen: Map<String, List<Map<String, String>>> = emptyMap(),
 ) {
     fun gates(known: (String) -> Boolean) = only.filter { it.where.keys.all(known) }
 }
@@ -372,6 +396,8 @@ class PackFormTab(
     val graph: String? = null,
     val inline: Boolean = false,
     val graphs: List<PackGraph> = emptyList(),
+    // a line before the named field, or at the end of the tab under the empty name
+    val notes: Map<String, List<String>> = emptyMap(),
 ) {
     val properties: List<String> get() = fields.filter { it != GROUP_LINE }
 }
@@ -406,6 +432,7 @@ class MenuEntry(
     val start: Boolean = false,
     val item: Boolean = false,
     val icon: String? = null,
+    @Transient val targetNames: Map<String, String> = emptyMap(),
 )
 
 @Serializable

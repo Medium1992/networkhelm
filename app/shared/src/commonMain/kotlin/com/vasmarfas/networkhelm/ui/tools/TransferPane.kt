@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.ui.tools
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
@@ -21,6 +22,7 @@ import com.vasmarfas.networkhelm.ui.kit.Labeled
 import com.vasmarfas.networkhelm.ui.kit.Segments
 import com.vasmarfas.networkhelm.ui.kit.Select
 import com.vasmarfas.networkhelm.ui.kit.TextField
+import com.vasmarfas.networkhelm.ui.main.Meter
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -34,6 +36,7 @@ import networkhelm.app.shared.generated.resources.tools_b_seconds
 import networkhelm.app.shared.generated.resources.tools_b_size
 import networkhelm.app.shared.generated.resources.tools_b_speed
 import networkhelm.app.shared.generated.resources.tools_b_time
+import networkhelm.app.shared.generated.resources.tools_payload
 import networkhelm.app.shared.generated.resources.unit_b
 import networkhelm.app.shared.generated.resources.unit_b_s
 import networkhelm.app.shared.generated.resources.unit_bit_s
@@ -126,6 +129,18 @@ internal fun TransferPane() {
     }
     Labeled(stringResource(Res.string.tools_b_overhead)) {
         TextField(overhead, Modifier.width(NumberWidth).testTag("transfer-overhead"), mono = true, error = overhead.text.isNotBlank() && (extra == null || extra >= 100))
+    }
+    if (extra != null && (timeResult ?: speedResult ?: sizeResult)?.isFinite() == true) {
+        val report = listOf(
+            "${stringResource(Res.string.tools_b_size)}\t${sizeResult ?: sizeValue} ${sizeUnit.symbol}",
+            "${stringResource(Res.string.tools_b_speed)}\t${speedResult ?: speedValue} ${speedUnit.symbol}",
+            "${stringResource(Res.string.tools_b_time)}\t${timeResult ?: timeValue} $second",
+            "${stringResource(Res.string.tools_b_overhead)}\t$extra",
+        ).joinToString("\n")
+        ResultView(report) {
+            Fact(stringResource(Res.string.tools_payload), "${Transfer.rounded(100 - extra)} %")
+            Meter((1 - extra / 100).toFloat(), Modifier.fillMaxWidth())
+        }
     }
     if (find == Wanted.Time && sizeValue != null && extra != null) {
         Text(stringResource(Res.string.tools_b_other_speeds), color = Theme.palette.muted, style = Theme.type.small)

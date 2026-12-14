@@ -3,15 +3,22 @@ package com.vasmarfas.networkhelm.ui.terminal
 import ai.rever.bossterm.compose.EmbeddableTerminal
 import ai.rever.bossterm.compose.EmbeddableTerminalState
 import ai.rever.bossterm.compose.PlatformServices
+import ai.rever.bossterm.compose.daemon.BossTermPaths
 import ai.rever.bossterm.compose.getPlatformServices
 import ai.rever.bossterm.compose.rememberEmbeddableTerminalState
+import ai.rever.bossterm.compose.settings.SettingsManager
+import ai.rever.bossterm.compose.settings.TerminalSettings
 import ai.rever.bossterm.compose.settings.TerminalSettingsOverride
+import ai.rever.bossterm.compose.settings.toSettingsHex
+import ai.rever.bossterm.compose.settings.withOverrides
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,16 +39,66 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import com.vasmarfas.networkhelm.app.LocalSettings
+import com.vasmarfas.networkhelm.app.applicationDirectory
 import com.vasmarfas.networkhelm.ssh.ShellChannel
+import com.vasmarfas.networkhelm.ui.theme.EvangelionDarkPalette
+import com.vasmarfas.networkhelm.ui.theme.EvangelionPalette
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 
+// ProperTerminal reads the process settings even with per-session overrides
+private val consoleSettings by lazy {
+    System.setProperty(BossTermPaths.SETTINGS_DIR_PROPERTY, applicationDirectory().resolve("terminal").absolutePath)
+    SettingsManager.instance
+}
+
+private val regularColors by lazy {
+    val initial = consoleSettings.settings.value
+    val eva = listOf(EvangelionPalette, EvangelionDarkPalette).any {
+        initial.defaultBackground == it.workspace.toSettingsHex() && initial.defaultForeground == it.accent.toSettingsHex()
+    }
+    if (eva) TerminalSettings.DEFAULT else initial
+}
+
+private val consoleLock = Mutex()
+
 @Composable
 fun BossTerminal(shell: ShellChannel, modifier: Modifier) {
+    val defaults = regularColors
+    val palette = if (evangelionActive()) terminalPalette() else null
+    val colors = remember(palette) {
+        TerminalSettingsOverride(
+            defaultForeground = palette?.text?.toSettingsHex() ?: defaults.defaultForeground,
+            defaultBackground = palette?.surface?.toSettingsHex() ?: defaults.defaultBackground,
+            selectionColor = palette?.selection?.toSettingsHex() ?: defaults.selectionColor,
+            selectionAlpha = if (palette != null) 1f else defaults.selectionAlpha,
+            scrollbarColor = palette?.raised?.toSettingsHex() ?: defaults.scrollbarColor,
+            scrollbarThumbColor = palette?.accent?.toSettingsHex() ?: defaults.scrollbarThumbColor,
+            hyperlinkColor = palette?.success?.toSettingsHex() ?: defaults.hyperlinkColor,
+            searchMarkerColor = palette?.warning?.toSettingsHex() ?: defaults.searchMarkerColor,
+            currentSearchMarkerColor = palette?.accent?.toSettingsHex() ?: defaults.currentSearchMarkerColor,
+        )
+    }
+    LaunchedEffect(colors) {
+        withContext(Dispatchers.IO) {
+            consoleLock.withLock {
+                val before = consoleSettings.settings.value
+                val after = before.withOverrides(colors)
+                if (before != after) consoleSettings.mergeChangedFields(before, after)
+            }
+        }
+    }
     val services = remember(shell) { SshPlatformServices(shell) }
     val lines = LocalSettings.current.terminalLines
     // the screen of a console its window keeps lives as long as the console, so the window comes back as it was left
@@ -87,13 +144,19 @@ fun BossTerminal(shell: ShellChannel, modifier: Modifier) {
                 true
             },
     ) {
-        EmbeddableTerminal(
-            state = state,
-            modifier = Modifier.fillMaxSize(),
-            autoFocus = true,
-            platformServices = services,
-            settingsOverride = remember(lines) { TerminalSettingsOverride(bufferMaxLines = lines) },
-        )
+        val applied by consoleSettings.settings.collectAsState()
+        val density = LocalDensity.current
+        // invalidate the text measurer's colored glyphs without recreating the focus and selection handlers
+        val metrics = remember(density, applied.defaultForeground, applied.defaultBackground) { object : Density by density {} }
+        CompositionLocalProvider(LocalDensity provides metrics) {
+            EmbeddableTerminal(
+                state = state,
+                modifier = Modifier.fillMaxSize(),
+                autoFocus = true,
+                platformServices = services,
+                settingsOverride = remember(lines, colors) { colors.copy(bufferMaxLines = lines) },
+            )
+        }
     }
 }
 

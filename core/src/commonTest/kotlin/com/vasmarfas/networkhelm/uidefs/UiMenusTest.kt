@@ -47,6 +47,27 @@ class UiMenusTest {
         uiPacks(entries(gadgets(items)), router, emptyMap(), bundled = bundled).single().paths.getValue("ip/gadget").menu
 
     @Test
+    fun duplicateEntryNamesKeepTheirGroupsAndTheFirstMatchingTabInPackOrder() {
+        fun table(group: String, entry: String, title: String, path: String) =
+            Pack(menu = listOf(group, entry), window = PackWindow(entry, listOf(PackTab(title, path))))
+        val packs = listOf(
+            table("IP", "Neighbors", "List", "ip/neighbor"),
+            table("IPv6", "Neighbors", "List", "ipv6/neighbor"),
+            table("IP", "Neighbors", "Discovery", "ip/discovery"),
+            table("ip", "Neighbors", "List", "ip/fallback"),
+            table("Neighbors", "Quick Check", "Check", "tool/check"),
+        )
+        val targets = UiTargets(emptyList(), packs, mapOf(listOf("neighbors", "setup") to "private/setup"))
+        fun open(group: String, tab: String) = UiMenu(tab, group, "Neighbors", tab, emptyList(), autostart = false, global = false)
+        val links = targets.links(listOf(open("IPv6", "List"), open("IP", "Discovery"), open("IP", "List")))
+        assertEquals(listOf("ipv6/neighbor", "ip/discovery", "ip/neighbor"), links.map { it.path })
+        assertEquals("ip/neighbor", targets.tab("Neighbors", "List"))
+        assertEquals("tool/check", targets.tab("neighbors", "Quick-Check"))
+        assertEquals("private/setup", targets.tab("Neighbors", "Setup"))
+        assertNull(targets.tab("Neighbors", "Unknown"))
+    }
+
+    @Test
     fun aFieldWithoutASourceTakesTheRowByTheLabelThatTheTableNamesItByUnlessThatIsName() = runTest {
         val others = ",{name:'Probe',type:'contextmenu',group:'Tools',link:[{dst:'Unit'},{dst:'Link',src:'Name'}],open:'Probe',tab:'Probe'}"
         val path = uiPacks(entries(gadgets("{type:'separator'}", others)), router, emptyMap(), bundled = listOf(probe)).single().paths.getValue("ip/bindings")

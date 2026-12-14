@@ -3,8 +3,10 @@ package com.vasmarfas.networkhelm.miknative
 import com.vasmarfas.networkhelm.discovery.formatIpv6
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.model.Filter
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.duration
+import com.vasmarfas.networkhelm.model.matches
 import com.vasmarfas.networkhelm.packs.NATIVE_NO_KEY
 import com.vasmarfas.networkhelm.packs.PRESENCE
 import com.vasmarfas.networkhelm.packs.PackNative
@@ -22,8 +24,13 @@ import com.vasmarfas.networkhelm.session.RouterMark
 import com.vasmarfas.networkhelm.session.keepsWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
@@ -60,8 +67,8 @@ private const val CREDIT = 0xFE0017L
 private const val GONE = 0xFE0013
 private const val CREDITS = 0xFF0012
 private const val FIRST_STATE = 0xFF0017
-// a router on a slow link closes the channel when it runs 20 000 records ahead of it; 4 000 keep a fast one as busy
-private const val DUMP_CREDITS = 4_000L
+private const val DUMP_CREDITS = 1_000L
+private const val WINDOW_CREDITS = 8_192L
 private const val QUIET_GAPS = 5
 private const val MAC_BYTES = 6
 internal const val ADDRESS_V4 = 0xFEFF20
@@ -76,6 +83,10 @@ private const val DAY_SECONDS = 86_400L
 private const val HOUR_SECONDS = 3_600L
 private const val KIBI = 1024
 private val NAMES_FRESH = 30.seconds
+private val START_FRESH = 1.seconds
+private val TABLE_PAGE = 120.milliseconds
+private const val START_ROWS = 256
+private const val START_TABLES = 16
 private val FACT_WAIT = 3.seconds
 private val PROBE_WAIT = 4.seconds
 // a query nobody started may leave its poll unanswered, while a handler the router lacks refuses at once
@@ -83,6 +94,8 @@ private val QUERY_PROBE_WAIT = 500.milliseconds
 private val LOG_WAIT = 300.milliseconds
 private val DUMP_FIRST = 2.seconds
 private val DUMP_QUIET = 200.milliseconds
+private val WINDOW_QUIET = 50.milliseconds
+private val WINDOW_WAIT = 400.milliseconds
 // the router groups the events of 200 ms, and the removals of a read come in the first group after its end
 private val DUMP_SETTLE = 600.milliseconds
 private const val ROW_COUNT = 0xFE0019
@@ -90,6 +103,7 @@ private const val STATE_END = 0xFF000B
 private const val NO_ELEMENT = 0xFFFFFFFFL
 private val SYSTEM_INFO = listOf(13L, 4L)
 private val QUICK_SET = listOf(120L)
+private val INTERFACES = listOf(20L, 0L)
 private const val INFO_COMMAND = 7
 private const val WORD_COMMAND = 5
 // the files of the web interface: the list of the descriptions and each description, which WinBox takes over this port
@@ -118,47 +132,153 @@ private val LICENSE_IDS = listOf(0x1, 0xC, 0xD)
 // the numbers of a reply that tell the request and not the router
 private val REQUEST_KEYS = setOf(0xFF0001, 0xFF0002, 0xFF0003, 0xFF0006)
 
-class NativeObjectModel(private val connection: NativeConnection, private val owned: Boolean = true, private val time: TimeSource = TimeSource.Monotonic) : NativeObjects {
+class NativeObjectModel(
+    private val connection: NativeConnection,
+    private val owned: Boolean = true,
+    private val time: TimeSource = TimeSource.Monotonic,
+    private val directTcp: Boolean = false,
+) : NativeObjects {
+
+    private class Names {
+        val lock = Mutex()
+        var read: TimeMark? = null
+        var names = emptyMap<Long, String>()
+        var asked = emptySet<Long>()
+    }
 
     private val lock = Mutex()
-    // the numbers a read was asked for and the table did not have, as the all and the nothing of a field, are not asked for again until the table is read anew
-    private val kept = HashMap<PackNativeRef, Triple<TimeMark, Map<Long, String>, Set<Long>>>()
+    private val kept = HashMap<PackNativeRef, Names>()
+    private val lookups = Semaphore(4)
+
+    private class Initial(val spec: PackNative, val at: TimeMark, val rows: List<M2Message>) {
+        val seen = ArrayList<PackNative>()
+
+        fun matches(tab: PackNative): Boolean = spec === tab || !spec.single && !tab.single && !tab.log && tab.query == null &&
+            spec.whole == tab.whole && (spec.mask ?: GET_ALL_FLAGS) == (tab.mask ?: GET_ALL_FLAGS)
+    }
+    private val initial = HashMap<List<Long>, Initial>()
+    private var revision = 0L
 
     override suspend fun read(spec: PackNative, limit: Int?): List<Item>? {
-        val records = alone(spec.handler) { if (spec.single) listOf(single(spec.handler)) else records(spec.handler, limit, spec.whole, mask = spec.mask ?: GET_ALL_FLAGS) } ?: return null
+        val records = alone(spec.handler) { if (spec.single) listOf(single(spec.handler, spec.monitor)) else records(spec.handler, limit, spec.whole, mask = spec.mask ?: GET_ALL_FLAGS) } ?: return null
         return items(spec, records)
+    }
+
+    override suspend fun readTable(spec: PackNative, typeFilter: Filter?, page: suspend (List<Item>) -> Unit): List<Item>? {
+        val share = spec.autostart && !spec.single && !spec.log && spec.query == null
+        var before = 0L
+        if (spec.autostart) {
+            var first = false
+            val saved = lock.withLock {
+                before = revision
+                val table = initial[spec.handler]
+                if (table != null && table.at.elapsedNow() < START_FRESH && table.matches(spec) && table.seen.none { it === spec }) {
+                    first = table.seen.isEmpty()
+                    table.seen.add(spec)
+                    table.rows
+                } else {
+                    initial.remove(spec.handler)
+                    null
+                }
+            }
+            if (saved != null) {
+                if (first && share && spec.handler == INTERFACES && typeFilter == null && saved.isNotEmpty() && spec.fields.any { it.hasReferences() }) {
+                    page(items(spec.copy(fields = spec.fields.filterNot { it.hasReferences() }), saved))
+                }
+                return items(spec, saved, typeFilter = typeFilter)
+            }
+        }
+        if (spec.single) return read(spec)
+        val mask = spec.mask ?: GET_ALL_FLAGS
+        var previewed = 0
+        // the base interface list can arrive well before the traffic counters
+        if (directTcp && share && spec.handler == INTERFACES && typeFilter == null && mask != GET_ALL_FLAGS) {
+            val base = try {
+                alone(spec.handler) { records(spec.handler, whole = spec.whole, preview = true) }
+            } catch (e: DeviceException) {
+                if (e.category != ErrorCategory.MissingItem && e.category != ErrorCategory.Unsupported) throw e
+                null
+            }
+            if (!base.isNullOrEmpty()) {
+                val quick = spec.copy(fields = spec.fields.filterNot { it.hasReferences() })
+                page(items(quick, base))
+                previewed = base.size
+            }
+        }
+        val rows = ArrayList<Item>()
+        var first = if (share) ArrayList<M2Message>() else null
+        var read = 0
+        val records = alone(spec.handler) {
+            records(spec.handler, whole = spec.whole, mask = mask) { part ->
+                if (read + part.size > START_ROWS) first = null else first?.addAll(part)
+                val batch = items(spec, part, read, typeFilter)
+                val skip = (previewed - read).coerceAtLeast(0)
+                read += part.size
+                rows.addAll(batch)
+                if (skip < batch.size) page(if (skip == 0) batch else batch.subList(skip, batch.size))
+            }
+        } ?: return null
+        if (read == 0 && previewed > 0) {
+            if (records.size <= START_ROWS) saveInitial(before, spec, records, shown = true)
+            return items(spec, records)
+        }
+        val result = if (read == 0) items(spec, records, typeFilter = typeFilter) else {
+            if (records.isNotEmpty()) rows.addAll(items(spec, records, read, typeFilter))
+            rows
+        }
+        // the tabs of Interfaces read the same records with different fields and filters
+        first?.let { parts ->
+            if (read + records.size <= START_ROWS) {
+                val all = if (parts.isEmpty()) records else parts.apply { addAll(records) }
+                saveInitial(before, spec, all, shown = true)
+            }
+        }
+        return result
+    }
+
+    private suspend fun saveInitial(before: Long, spec: PackNative, rows: List<M2Message>, shown: Boolean) = lock.withLock {
+        if (revision != before) return@withLock
+        if (initial.size >= START_TABLES) initial.entries.removeAll { it.value.at.elapsedNow() >= START_FRESH }
+        if (initial.size < START_TABLES || spec.handler in initial) {
+            val table = Initial(spec, time.markNow(), rows)
+            if (shown) table.seen.add(spec)
+            initial[spec.handler] = table
+        }
     }
 
     // the table as the router hands it to a subscription: page after page without a request for each, in the order of the ids, with the number of
     // the rows of the table and an empty message at the end; the rows that went during the read come as removals after that end. A router that
     // sends neither is read until it pauses, and getall from the last id then reads whatever the pause left out
-    override suspend fun dump(spec: PackNative, expected: Int, page: suspend (List<Item>) -> Unit): List<Item>? {
+    override suspend fun dump(spec: PackNative, expected: Int?, page: suspend (List<Item>) -> Unit): List<Item>? {
         if (spec.single) return null
         return alone(spec.handler) {
             val items = LinkedHashMap<Long, Item>()
             // a record that went may still come in a later page of the first state
             val gone = HashSet<Long>()
             val source = connection.newSource()
+            val window = if (expected == null) WINDOW_CREDITS else DUMP_CREDITS
             val subscription = arrayOf(
                 FIRST_STATE to M2Value.Bool(true),
                 M2Key.Command to M2Value.U32(SUBSCRIBE),
                 FLAGS to M2Value.U32(spec.mask ?: GET_ALL_FLAGS),
-                CREDITS to M2Value.U32(DUMP_CREDITS),
+                CREDITS to M2Value.U32(window),
             )
             var last: TimeMark? = null
             var counted = false
             var ended: TimeMark? = null
             // after the end the read waits out the group of removals; a router that marks nothing is read up to the number the console gave
-            fun done() = ended == null && !counted && items.size >= expected
+            fun done() = expected != null && ended == null && !counted && items.size >= expected
             try {
                 source.send(spec.handler, *subscription)
-                var credits = DUMP_CREDITS
+                var credits = window
                 var longest = Duration.ZERO
+                var refill = false
                 while (!done()) {
                     // the wait for the removals runs from the end itself: the events of a table that keeps changing do not put it off
                     val wait = when {
                         ended != null -> DUMP_SETTLE - ended.elapsedNow()
                         last == null -> DUMP_FIRST
+                        expected == null && !counted -> if (refill) WINDOW_WAIT else WINDOW_QUIET
                         else -> maxOf(DUMP_QUIET, longest * QUIET_GAPS)
                     }
                     val message = withTimeoutOrNull(wait) { source.next() ?: throw DeviceException(ErrorCategory.ConnectionLost, "the channel closed during the read") } ?: break
@@ -171,22 +291,24 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
                     last?.let { longest = maxOf(longest, it.elapsedNow()) }
                     last = time.markNow()
                     // an event about a record the read already has brings the change of a moment later, the next read sees it
-                    val fresh = ArrayList<M2Message>(objects.size)
+                    val fresh = LinkedHashMap<Long, M2Message>(objects.size)
                     for (record in objects) {
                         val id = record.number(ELEMENT_ID) ?: continue
                         if (record.number(GONE) == 1L) {
                             items.remove(id)
+                            fresh.remove(id)
                             gone += id
                         } else if (id !in items && id !in gone) {
-                            fresh += record
+                            fresh[id] = record
                         }
                     }
                     credits -= objects.size
-                    if (credits < DUMP_CREDITS / 2) {
-                        source.send(spec.handler, M2Key.Command to M2Value.U32(CREDIT), CREDITS to M2Value.U32(DUMP_CREDITS - credits))
-                        credits = DUMP_CREDITS
+                    if (credits < window / 2) {
+                        source.send(spec.handler, M2Key.Command to M2Value.U32(CREDIT), CREDITS to M2Value.U32(window - credits))
+                        credits = window
+                        refill = true
                     }
-                    if (fresh.isNotEmpty()) page(kept(spec, fresh, items))
+                    if (fresh.isNotEmpty()) page(kept(spec, fresh.values.toList(), items))
                 }
             } finally {
                 // the router matches a subscription by its content, so the same message with another command ends it
@@ -202,7 +324,9 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
             }
             if (ended != null) return@alone items.values.toList()
             val end = items.keys.maxOrNull() ?: return@alone null
-            val tail = records(spec.handler, null, spec.whole, end, spec.mask ?: GET_ALL_FLAGS).orEmpty().filter { (it.number(ELEMENT_ID) ?: end) > end }
+            val tail = records(spec.handler, null, spec.whole, end, spec.mask ?: GET_ALL_FLAGS).orEmpty().filter { record ->
+                record.number(ELEMENT_ID)?.let { it > end && it !in gone } == true
+            }
             if (tail.isNotEmpty()) page(kept(spec, tail, items))
             items.values.toList()
         }
@@ -211,12 +335,28 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
     private suspend fun kept(spec: PackNative, records: List<M2Message>, into: MutableMap<Long, Item>): List<Item> =
         items(spec, records).also { made -> records.forEachIndexed { at, record -> record.number(ELEMENT_ID)?.let { into[it] = made[at] } } }
 
-    private suspend fun items(spec: PackNative, records: List<M2Message>): List<Item> {
-        val names = spec.fields.flatMap { it.shapes() }.mapNotNull { it.refers }.distinct().associateWith { ref -> named(ref, wanted(records, spec.fields, ref)) }
-        return records.mapIndexed { at, record ->
+    private suspend fun items(spec: PackNative, records: List<M2Message>, offset: Int = 0, typeFilter: Filter? = null): List<Item> {
+        val type = if (typeFilter == null) null else spec.fields.singleOrNull { it.name == ".type" }
+        val included = if (typeFilter != null && type != null && !type.optional && !type.hasReferences()) {
+            BooleanArray(records.size) { at ->
+                val value = rendered(records[at], type, emptyMap())
+                typeFilter.matches(if (value == null) emptyMap() else mapOf(type.name to value))
+            }
+        } else null
+        val wanted = LinkedHashMap<PackNativeRef, MutableSet<Long>>()
+        val fields = spec.fields.filter { it.hasReferences() }
+        if (fields.isNotEmpty()) for ((at, record) in records.withIndex()) {
+            if (included?.get(at) == false) continue
+            for (field in fields) field.collectReferences(record, wanted)
+        }
+        val names = if (wanted.size < 2) wanted.mapValues { (ref, ids) -> named(ref, ids) } else coroutineScope {
+            wanted.map { (ref, ids) -> async { ref to named(ref, ids) } }.awaitAll().toMap()
+        }
+        return records.mapIndexedNotNullTo(ArrayList(records.size)) { at, record ->
+            if (included?.get(at) == false) return@mapIndexedNotNullTo null
             val values = LinkedHashMap<String, String>()
             for (field in spec.fields) rendered(record, field, names)?.let { values[field.name] = it }
-            Item(record.number(ELEMENT_ID)?.let { "*" + it.toString(16).uppercase() } ?: "#$at", values)
+            Item(record.number(ELEMENT_ID)?.let { "*" + it.toString(16).uppercase() } ?: "#${offset + at}", values)
         }
     }
 
@@ -227,12 +367,23 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
         var answered = false
         try {
             withTimeoutOrNull(if (query == null) PROBE_WAIT else QUERY_PROBE_WAIT) {
-                if (query == null) read(spec, 1) else probed(spec, query)
+                when {
+                    query != null -> probed(spec, query)
+                    spec.autostart && !spec.log -> {
+                        val before = lock.withLock { revision }
+                        val rows = if (spec.single) listOf(single(spec.handler, spec.monitor)) else records(
+                            spec.handler, START_ROWS, spec.whole, mask = spec.mask ?: GET_ALL_FLAGS, probe = { answered = true },
+                        )
+                        if (rows != null) saveInitial(before, spec, rows, shown = false)
+                    }
+                    spec.single -> single(spec.handler, spec.monitor)
+                    else -> records(spec.handler, limit = 0, mask = spec.mask ?: GET_ALL_FLAGS)
+                }
                 answered = true
             }
         } catch (e: DeviceException) {
             if (e.category == ErrorCategory.ConnectionLost) throw e
-            return e.keepsWindow()
+            return answered || e.keepsWindow()
         }
         if (!answered && query != null) return true
         if (!answered && asked(SYSTEM_INFO, M2Value.U8(INFO_COMMAND)) == null) throw DeviceException(ErrorCategory.ConnectionLost, "the router did not answer")
@@ -305,14 +456,25 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
 
     private fun idOf(id: String?): M2Value = id?.removePrefix("*")?.toLongOrNull(16)?.let(M2Value::U32) ?: throw DeviceException(ErrorCategory.MissingItem, "the element has no id on the router")
 
-    // the buttons of a window speak with a command of one byte, the rest of the writes with one of four
+    private fun selectedIds(text: String?): M2Value.U32s {
+        val ids = LinkedHashSet<Long>()
+        for (row in text.orEmpty().split(',')) {
+            val id = row.takeIf { it.startsWith('*') && it.length in 2..9 }?.drop(1)
+                ?.takeIf { it.all { c -> c.digitToIntOrNull(16) != null } }?.toLongOrNull(16)
+            if (id == null || !ids.add(id)) throw DeviceException(ErrorCategory.ArgumentValue, "invalid row selection")
+        }
+        return M2Value.U32s(ids.toLongArray())
+    }
+
     override suspend fun act(spec: PackNative, command: Int, id: String?) {
-        write(spec.handler, if (command in 0..0xFF) M2Value.U8(command) else M2Value.U32(command.toLong()), listOfNotNull(id?.let { ELEMENT_ID to idOf(it) }))
+        val target = if (command in spec.arrayCommands) selectedIds(id) else id?.let { idOf(it) }
+        write(spec.handler, commandOf(command.toLong()), listOfNotNull(target?.let { ELEMENT_ID to it }))
     }
 
     // a query or an action starts with the fields the user touched; the router answers with the number it keeps the run under, and every later request repeats it
     override suspend fun start(spec: PackNative, values: Map<String, String>): NativeRun {
         val query = spec.query ?: throw DeviceException(ErrorCategory.Unsupported, "this window starts nothing")
+        query.missingTarget(values)?.let { throw DeviceException(ErrorCategory.ArgumentValue, "$it is required") }
         val fields = values.flatMap { (name, text) -> requested(query, name, text) }
         // a run the router gives no number is known by the number of the object the request names
         val id = (if (query.start == QUERY_NO_COMMAND) null else alone(spec.handler) { write(spec.handler, commandOf(query.start), fields) }[ELEMENT_ID]) ?: fields.firstOrNull { it.first == ELEMENT_ID }?.second
@@ -322,6 +484,7 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
     private suspend fun requested(query: PackQuery, name: String, text: String): List<Pair<Int, M2Value>> {
         val field = query.request.firstOrNull { it.name == name } ?: throw DeviceException(ErrorCategory.ArgumentValue, "$name is no field of this window")
         // the row a command window works on is named by its id, *1A as the tables give it
+        if (field.key == ELEMENT_ID && field.letter == "U" && (name == "id" || text.startsWith("*"))) return listOf(ELEMENT_ID to selectedIds(text))
         if (field.key == ELEMENT_ID && text.startsWith("*")) return listOf(ELEMENT_ID to idOf(text))
         val tables = (listOf(field) + field.members + field.parts).mapNotNull { it.refers }.distinct()
         val names = text.isNotEmpty() && text.toLongOrNull() == null && (field.kind != "addr" || '%' in text)
@@ -418,9 +581,8 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
             val waiting = held?.takeIf { it.cursor == cursor } ?: run {
                 held?.source?.close()
                 val source = connection.newSource()
-                val id = source.nextRequestId()
-                try {
-                    source.send(spec.handler, M2Key.Request to M2Value.Bool(true), M2Key.RequestId to M2Value.U8(id), M2Key.Command to commandOf(query.poll), *fields.toTypedArray())
+                val id = try {
+                    source.ask(spec.handler, commandOf(query.poll), *fields.toTypedArray())
                 } catch (e: DeviceException) {
                     source.close()
                     throw e
@@ -476,6 +638,11 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
                 NOT_PERMITTED -> throw DeviceException(ErrorCategory.PermissionDenied, text ?: "the router does not let this user change it")
             }
             reply.refusal()?.let { throw it }
+            lock.withLock {
+                revision++
+                initial.clear()
+                kept.clear()
+            }
             return reply
         } finally {
             source.close()
@@ -525,44 +692,47 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
             val opened = source.exchange(RESOURCES, M2Value.U8(OPEN_RESOURCE), RESOURCE_NAME to M2Value.Text(name))
             if (opened.refusal() != null) return null
             val handle = opened.number(ELEMENT_ID) ?: return null
-            // a size of 64 bits may read as a negative number; the memory is taken as the parts come, not by the size the router names
-            val size = opened.number(RESOURCE_SIZE)?.takeIf { it in 0..RESOURCE_MOST }?.toInt() ?: return null
-            val data = ByteSink()
             var ended = false
             try {
+                val size = opened.number(RESOURCE_SIZE)?.takeIf { it in 0..RESOURCE_MOST }?.toInt() ?: return null
+                val data = ByteSink()
                 while (data.size < size && !ended) {
                     val part = source.request(RESOURCES, M2Value.U8(READ_RESOURCE), ELEMENT_ID to M2Value.U32(handle), RESOURCE_SIZE to M2Value.U32(minOf(RESOURCE_PART, size - data.size).toLong()))
                     val bytes = part.raw(RESOURCE_DATA)?.takeIf { it.size <= size - data.size } ?: return null
-                    data.write(bytes)
                     ended = (part[RESOURCE_END] as? M2Value.Bool)?.value == true || bytes.isEmpty()
+                    if (bytes.size == size) return bytes
+                    data.write(bytes)
                 }
+                return if (data.size == size) data.toByteArray() else null
             } finally {
                 if (!ended) withContext(NonCancellable) { source.exchange(RESOURCES, M2Value.U8(CLOSE_RESOURCE), ELEMENT_ID to M2Value.U32(handle)) }
             }
-            return if (data.size == size) data.toByteArray() else null
         } finally {
             source.close()
         }
     }
 
-    override suspend fun facts(): RouterFacts? {
-        val info = asked(SYSTEM_INFO, M2Value.U8(INFO_COMMAND)) ?: return null
+    override suspend fun facts(): RouterFacts? = coroutineScope {
+        val quick = async { asked(QUICK_SET, M2Value.U8(WORD_COMMAND))?.number(1) }
+        val info = connection.systemInfo(menu = true, time) { asked(SYSTEM_INFO, M2Value.U8(INFO_COMMAND)) } ?: return@coroutineScope null
         val capabilities = (info[INFO_CAPABILITIES] as? M2Value.Message)?.value?.numbers(CAPABILITY_MASK).orEmpty()
-        return RouterFacts(info.text(BOARD_NAME), info.text(BOARD_FAMILY), info.text(BOARD_ARCH), capabilities, asked(QUICK_SET, M2Value.U8(WORD_COMMAND))?.number(1))
+        RouterFacts(info.text(BOARD_NAME), info.text(BOARD_FAMILY), info.text(BOARD_ARCH), capabilities, quick.await())
     }
 
     // the system info carries the rights of the user and whether the router expired the password (0x26), beside the board and the build,
     // the packages give their versions and dates. A router that refuses one of them, or is slow to give them while the channel stays,
     // is not known by them
     override suspend fun mark(): RouterMark? {
-        val info = asked(SYSTEM_INFO, M2Value.U8(INFO_COMMAND)) ?: return null
+        val info = connection.systemInfo(menu = false, time) { asked(SYSTEM_INFO, M2Value.U8(INFO_COMMAND)) } ?: return null
         return try {
             withTimeoutOrNull(FACT_WAIT) {
-                val packages = records(PACKAGES) ?: return@withTimeoutOrNull null
-                val identity = single(IDENTITY).text(IDENTITY_NAME) ?: return@withTimeoutOrNull null
+                val packages = async { records(PACKAGES) }
+                val identity = async { single(IDENTITY).text(IDENTITY_NAME) }
                 val license = single(LICENSE)
                 val ids = LICENSE_IDS.joinToString(" ") { license.text(it).orEmpty() }
-                RouterMark((listOf(info) + packages).joinToString("\n", transform = ::marked) + "\n" + ids, identity)
+                val installed = packages.await() ?: return@withTimeoutOrNull null
+                val name = identity.await() ?: return@withTimeoutOrNull null
+                RouterMark((listOf(info) + installed).joinToString("\n", transform = ::marked) + "\n" + ids, name)
             }
         } catch (e: DeviceException) {
             if (e.category == ErrorCategory.ConnectionLost && !connection.alive) throw e
@@ -586,59 +756,109 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
     // a cursor names the record a page starts with, so a read from one gives that record first; one among the numbers the router gives the reads
     // it keeps, as that of Routes, names the read itself: it goes with every page, the pages after the first need not repeat it, and an empty
     // page or no more objects ends the read
-    internal suspend fun records(handler: List<Long>, limit: Int? = null, whole: Boolean = false, from: Long? = null, mask: Long = GET_ALL_FLAGS): List<M2Message>? {
+    internal suspend fun records(
+        handler: List<Long>,
+        limit: Int? = null,
+        whole: Boolean = false,
+        from: Long? = null,
+        mask: Long = GET_ALL_FLAGS,
+        preview: Boolean = false,
+        probe: (() -> Unit)? = null,
+        partial: (suspend (List<M2Message>) -> Unit)? = null,
+    ): List<M2Message>? {
         val source = connection.newSource()
+        var cursor: List<Pair<Int, M2Value>> = from?.let { listOf(CONTINUATION to M2Value.U32(it)) }.orEmpty()
+        var kept = false
         try {
             val records = ArrayList<M2Message>()
-            var cursor: List<Pair<Int, M2Value>> = from?.let { listOf(CONTINUATION to M2Value.U32(it)) }.orEmpty()
-            var kept = false
-            repeat(PAGES) {
-                val reply = source.exchange(handler, M2Value.U32(GET_ALL), FLAGS to M2Value.U32(mask), *cursor.toTypedArray())
+            var published: TimeMark? = null
+            suspend fun publish() {
+                if (partial == null || records.isEmpty()) return
+                partial(records)
+                records.clear()
+                published = time.markNow()
+            }
+            var read = 0
+            repeat(PAGES) { index ->
+                val request = source.ask(handler, M2Value.U32(GET_ALL), FLAGS to M2Value.U32(mask), *cursor.toTypedArray())
+                if (published?.let { it.elapsedNow() >= TABLE_PAGE } == true) publish()
+                val reply = source.reply(request)
                 val code = reply.number(M2Key.ErrorCode)?.takeIf { it != 0L }
                 if (code != null && code != NO_MORE) throw reply.refusal() ?: DeviceException(ErrorCategory.General, "the router refused the read (error 0x${code.toString(16)})")
                 val page = reply.messages(RECORDS).orEmpty()
-                if (kept && (code == NO_MORE || page.isEmpty())) return records
-                // no more objects after a cursor: the record it names went between two pages, and the pages before it are not the whole table
-                if (whole && code == NO_MORE && cursor.isNotEmpty()) throw DeviceException(ErrorCategory.MissingItem, "the table [${handler.joinToString(",")}] changed between two pages of the read")
-                records += page
-                if (limit != null && records.size > limit) {
-                    // the router keeps the rest of a read it keeps for the source until it is told to stop
-                    if (kept) source.send(handler, M2Key.Command to M2Value.U32(STOP_READ), *cursor.toTypedArray())
-                    return null
+                if (kept && (code == NO_MORE || page.isEmpty())) {
+                    kept = false
+                    return records
                 }
-                if (kept) return@repeat
-                cursor = reply.fields.filter { it.key == CONTINUATION || it.key == CONTINUATION_RAW }.map { it.key to it.value }
-                kept = cursor.any { (_, value) -> (value as? M2Value.U32)?.value in KEPT_READS }
+                // no more objects after a cursor: the record it names went between two pages, and the pages before it are not the whole table
+                if (code == NO_MORE && cursor.isNotEmpty()) {
+                    if (probe != null) return null
+                    if (whole) throw DeviceException(ErrorCategory.MissingItem, "the table [${handler.joinToString(",")}] changed between two pages of the read")
+                }
+                records += page
+                if (!kept) {
+                    cursor = reply.fields.filter { it.key == CONTINUATION || it.key == CONTINUATION_RAW }.map { it.key to it.value }
+                    kept = cursor.any { (_, value) -> (value as? M2Value.U32)?.value in KEPT_READS }
+                }
+                if (preview) return records.take(START_ROWS)
+                read += page.size
+                if (limit != null && read > limit) return null
                 if (code == NO_MORE || cursor.isEmpty()) return records
+                if (probe != null) {
+                    // a second page can complete Interfaces, but the first already proves the window is there
+                    if (index > 0 || kept || read == limit) return null
+                    probe()
+                }
+                if (partial != null && published == null) publish()
             }
             throw DeviceException(ErrorCategory.General, "the router did not end the list of [${handler.joinToString(",")}] in $PAGES pages")
         } finally {
-            source.close()
+            try {
+                if (kept && connection.alive) withContext(NonCancellable) {
+                    source.send(handler, M2Key.Command to M2Value.U32(STOP_READ), *cursor.toTypedArray())
+                }
+            } finally {
+                source.close()
+            }
         }
     }
 
     // a holder object answers with its fields in the reply itself
-    internal suspend fun single(handler: List<Long>): M2Message {
+    internal suspend fun single(handler: List<Long>, monitor: Boolean = false): M2Message {
         val source = connection.newSource()
         try {
-            return source.request(handler, M2Value.U32(GET_SINGLETON))
+            return source.request(handler, if (monitor) M2Value.U8(4) else M2Value.U32(GET_SINGLETON))
         } finally {
             source.close()
         }
     }
 
-    private fun wanted(records: List<M2Message>, fields: List<PackNativeField>, ref: PackNativeRef): Set<Long> =
-        records.flatMap { record -> fields.flatMap { it.numbers(record, ref) } }.toSet()
+    private fun PackNativeField.hasReferences(): Boolean = refers != null || members.any { it.hasReferences() } || parts.any { it.hasReferences() }
 
     // the numbers a record holds under the fields that name their value in a table of the router, the elements of a list included
-    private fun PackNativeField.numbers(record: M2Message, ref: PackNativeRef): List<Long> {
-        val own = when {
-            refers != ref -> emptyList()
-            key == NATIVE_NO_KEY -> listOfNotNull(record.number(ADDRESS_INTERFACE))
-            else -> listOfNotNull(record.numberOf(key), (record.fieldOf(key) as? M2Value.Message)?.value?.number(ADDRESS_INTERFACE)) + record.numbers(key).orEmpty()
+    private fun PackNativeField.collectReferences(record: M2Message, wanted: MutableMap<PackNativeRef, MutableSet<Long>>) {
+        if (flag?.let { record.raised(it) } == false) return
+        refers?.let { ref ->
+            fun add(id: Long) {
+                wanted.getOrPut(ref) { HashSet() } += id
+            }
+            if (key == NATIVE_NO_KEY) record.number(ADDRESS_INTERFACE)?.let(::add)
+            else when (val value = record.fieldOf(key, letter)) {
+                is M2Value.Message -> value.value.number(ADDRESS_INTERFACE)?.let(::add)
+                is M2Value.U32s -> {
+                    value.value.forEach(::add)
+                    if (kind == "multitristatearray") pair?.let { (record.fieldOf(it) as? M2Value.U32s)?.value?.forEach(::add) }
+                }
+                is M2Value.U64 -> add(value.value)
+                else -> value.number()?.let(::add)
+            }
         }
-        val elements = if (kind == "multi") (record.fieldOf(key) as? M2Value.Messages)?.value.orEmpty() else listOf(record)
-        return own + members.flatMap { it.numbers(record, ref) } + elements.flatMap { element -> parts.flatMap { it.numbers(element, ref) } }
+        for (member in members) member.collectReferences(record, wanted)
+        if (kind == "multi") {
+            for (element in (record.fieldOf(key) as? M2Value.Messages)?.value.orEmpty()) {
+                for (part in parts) part.collectReferences(element, wanted)
+            }
+        } else for (part in parts) part.collectReferences(record, wanted)
     }
 
     // the flag of an optional or negated field: down, up, or not in the record at all
@@ -654,15 +874,22 @@ class NativeObjectModel(private val connection: NativeConnection, private val ow
     private fun M2Message.holds(field: PackNativeField): Boolean = if (field.kind == "tuple") field.parts.any { holds(it) } else fieldOf(field.key, field.letter) != null
 
     private suspend fun named(ref: PackNativeRef, wanted: Set<Long>): Map<Long, String> {
-        lock.withLock {
-            kept[ref]?.takeIf { (read, names, asked) -> read.elapsedNow() < NAMES_FRESH && (names.keys + asked).containsAll(wanted) }?.let { return it.second }
+        val table = lock.withLock { kept.getOrPut(ref) { Names() } }
+        return table.lock.withLock {
+            if (table.read?.let { it.elapsedNow() < NAMES_FRESH } == true && wanted.all { it in table.names || it in table.asked }) return@withLock table.names
+            val saved = lock.withLock { initial[ref.handler] }?.takeIf { table ->
+                !table.spec.single && table.at.elapsedNow() < START_FRESH && table.rows.mapNotNull { it.number(ELEMENT_ID) }.toSet().containsAll(wanted)
+            }
+            val rows = saved?.rows ?: lookups.withPermit { records(ref.handler) }.orEmpty()
+            val fresh = rows.mapNotNull { record ->
+                val id = record.number(ELEMENT_ID) ?: return@mapNotNull null
+                id to ref.keys.mapNotNull { key -> record.text(key)?.takeIf { it.isNotEmpty() } }.joinToString(ref.separator)
+            }.toMap()
+            table.read = time.markNow()
+            table.asked = wanted - fresh.keys
+            table.names = fresh
+            fresh
         }
-        val fresh = records(ref.handler).orEmpty().mapNotNull { record ->
-            val id = record.number(ELEMENT_ID) ?: return@mapNotNull null
-            id to ref.keys.mapNotNull { key -> record.text(key)?.takeIf { it.isNotEmpty() } }.joinToString(ref.separator)
-        }.toMap()
-        lock.withLock { kept[ref] = Triple(time.markNow(), fresh, wanted) }
-        return fresh
     }
 }
 
@@ -706,6 +933,11 @@ internal fun written(field: PackNativeField, value: M2Value, named: Map<Long, St
     is M2Value.Text -> value.value
     is M2Value.Address6 -> (mapped(value.value)?.let(::dotted) ?: formatIpv6(value.value)) + if (field.kind == "network6") paired.number()?.let { "/$it" }.orEmpty() else ""
     is M2Value.U32s -> when (field.kind) {
+        "multitristatearray" -> {
+            fun title(id: Long) = named?.get(id) ?: field.names[id] ?: id.toString()
+            val excluded = (paired as? M2Value.U32s)?.value
+            (value.value.map(::title) + excluded?.map { "!" + title(it) }.orEmpty()).joinToString(",")
+        }
         "numberrangelist", "multinumberrange" -> ranges(value.value)
         "multicommunity" -> ranges(value.value, ::community)
         "multiintervalrange" -> value.value.toList().chunked(2).joinToString(", ") { pair -> pair.joinToString(field.separator ?: "-") { duration(it) } }
@@ -714,7 +946,14 @@ internal fun written(field: PackNativeField, value: M2Value, named: Map<Long, St
         // a list of frequencies of CAPsMAN counts kilohertz, and the scale of its element gives megahertz, as the console writes them
         else -> value.value.joinToString(",") { named?.get(it) ?: field.names[it] ?: scaled(it, field.scale?.takeIf { scale -> scale > 1 }) }
     }
-    is M2Value.Address6s -> value.value.takeIf { field.kind == "multiip6addr" }?.joinToString(",") { formatIpv6(it) }
+    is M2Value.Address6s -> when (field.kind) {
+        "multiip6addr" -> value.value.joinToString(",") { formatIpv6(it) }
+        "multinetwork6" -> {
+            val masks = (paired as? M2Value.U32s)?.value
+            value.value.mapIndexed { i, address -> formatIpv6(address) + masks?.getOrNull(i)?.let { "/$it" }.orEmpty() }.joinToString(",")
+        }
+        else -> null
+    }
     is M2Value.Bools -> value.value.joinToString(",")
     is M2Value.U64s -> if (field.kind in LATEST) number(field, value.value.lastOrNull() ?: 0, named, paired) else value.value.joinToString(",")
     is M2Value.Texts -> value.value.joinToString(",")
@@ -726,7 +965,17 @@ internal fun written(field: PackNativeField, value: M2Value, named: Map<Long, St
         else -> null
     }
     is M2Value.Message -> if (field.kind == "addr") address(value.value, named) else null
-    else -> null
+    is M2Value.Messages -> if (field.kind == "tags" && field.parts.isNotEmpty()) {
+        val label = field.parts.first()
+        val flags = field.parts.drop(1)
+        value.value.map { tag ->
+            val text = (tag.valueOf(label.key, "s") as? M2Value.Text)?.value ?: return null
+            val signs = flags.filter { (tag.valueOf(it.key, "b") as? M2Value.Bool)?.value == true }
+            if (signs.size > 1 || '\n' in text || '\r' in text) return null
+            val prefix = signs.firstOrNull()?.name ?: if (text.take(1) in listOf("+", "-", "=")) "=" else ""
+            prefix + text
+        }.joinToString("\n")
+    } else null
 }
 
 // an address of version 4 that a field of version 6 holds is ::ffff: and the four bytes
@@ -783,6 +1032,7 @@ private fun offset(number: Long): String {
 private fun M2Value?.number(): Long? = when (this) {
     is M2Value.U8 -> value.toLong()
     is M2Value.U32 -> value
+    is M2Value.U64 -> value
     else -> null
 }
 
@@ -813,8 +1063,6 @@ private fun between(separator: String?) = when {
     separator.any(Char::isLetter) -> " $separator "
     else -> separator
 }
-
-private fun PackNativeField.shapes(): List<PackNativeField> = listOf(this) + (members + parts).flatMap { it.shapes() }
 
 // a state of three: a bit up in the value is on, a bit up only in the mask is off, a bit in neither is not given
 private fun tristate(field: PackNativeField, value: Long, mask: Long?): String =
@@ -869,7 +1117,7 @@ private fun number(field: PackNativeField, number: Long, named: Map<Long, String
         "numflag" -> return field.names[number].orEmpty()
         "network" -> return network(field, number, paired)
         "multitristate" -> return tristate(field, number, paired.number())
-        "numberrange" -> return range(number, paired.number())
+        "numberrange", "bignumberrange" -> return range(number, paired.number())
         "ipaddrandport" -> return dotted(number) + paired.number()?.let { ":$it" }.orEmpty()
         "unit", "bigunit" -> return prefixed(number, field.postfix)
     }
@@ -884,8 +1132,8 @@ private fun number(field: PackNativeField, number: Long, named: Map<Long, String
         "clockdate" -> calendar(number)
         "dateandtime" -> calendar(number) + " " + clock(number, always = true)
         "timezone" -> offset(number)
-        "interval", "age" -> if (scale == null) duration(number) else interval(number, scale)
-        "fixedpoint", "decimal", "bigdecimal" -> scaled(number, scale)
+        "interval", "biginterval", "age" -> return if (scale == null) duration(number) else interval(number, scale)
+        "fixedpoint", "bigfixedpoint", "decimal", "bigdecimal" -> scaled(number, scale)
         "integer" -> (if (number > Int.MAX_VALUE) number - (1L shl 32) else number).toString()
         else -> number.toString()
     }
@@ -905,9 +1153,9 @@ private fun interval(number: Long, scale: Int): String {
 private fun scaled(number: Long, scale: Int?): String {
     if (scale == null) return number.toString()
     val digits = scale.toString().length - 1
-    val whole = (if (number < 0) -number else number)
-    val fraction = (whole % scale).toString().padStart(digits, '0').trimEnd('0')
-    return (if (number < 0) "-" else "") + (whole / scale) + if (fraction.isEmpty()) "" else ".$fraction"
+    val whole = (number / scale).toString().removePrefix("-")
+    val fraction = (number % scale).toString().removePrefix("-").padStart(digits, '0').trimEnd('0')
+    return (if (number < 0) "-" else "") + whole + if (fraction.isEmpty()) "" else ".$fraction"
 }
 
 suspend fun openNativeObjects(host: String, port: Int, user: String, password: String, scope: CoroutineScope): NativeObjects =

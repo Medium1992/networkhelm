@@ -3,6 +3,7 @@ package com.vasmarfas.networkhelm.miknative
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.LINK_LOST
+import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.ssh.ShellChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,12 +12,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
@@ -94,6 +98,15 @@ class NativeSessionTest {
         FakeRouter(this, server, "admin", "secret") {}
         val error = assertFailsWith<DeviceException> { NativeConnection.open(client, "admin", "guess", this) }
         assertEquals(ErrorCategory.PermissionDenied, error.category)
+    }
+
+    @Test
+    fun aClosedChannelRefusesNewSourcesBeforeTheReaderStops() = session({}) { connection, _ ->
+        connection.close()
+        assertFalse(connection.alive)
+        val source = connection.newSource()
+        assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { source.next() }.category)
+        assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { source.request(listOf(13, 4), M2Value.U8(7)) }.category)
     }
 
     @Test
@@ -326,6 +339,52 @@ class NativeSessionTest {
             assertEquals(11, tries)
             down = false
             assertEquals("banner> ", ssh.shell("xterm", 80, 24).readText(8))
+            assertEquals(2, routers.size)
+        } finally {
+            ssh.close()
+            routers.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun aPreparedChangeCannotReopenTheConsoleOrUseWindowsOfAnotherLogin() = runTest {
+        val routers = ArrayList<FakeRouter>()
+        val ssh = NativeSsh.open(
+            {
+                val (client, server) = pipe()
+                routers += FakeRouter(this, server, "admin", "secret", consoleRouter())
+                NativeConnection.open(client, "admin", "secret", this)
+            },
+            "secret",
+        )
+        try {
+            val side = ssh.side(8291)
+            val first = assertNotNull(ssh.writeContext)
+            val before = side.open(8291)
+            routers.single().close()
+            withTimeout(20_000) { until { !ssh.connected } }
+            assertNull(ssh.writeContext)
+            withContext(first) {
+                assertFailsWith<DeviceException> { ssh.shell("xterm", 80, 24) }
+                assertFailsWith<DeviceException> { side.open(8291) }
+            }
+            assertEquals(1, routers.size)
+            val after = side.open(8291)
+            val second = assertNotNull(ssh.writeContext)
+            assertTrue(first !== second)
+            val spec = PackNative(listOf(1L), emptyList(), single = true, edit = true)
+            withContext(first) {
+                assertFailsWith<DeviceException> { ssh.shell("xterm", 80, 24) }
+                val failure = assertFailsWith<DeviceException> { after.change(spec, null, mapOf("name" to "new")) }
+                assertEquals(ErrorCategory.ConnectionLost, failure.category)
+            }
+            withContext(second) {
+                val failure = assertFailsWith<DeviceException> { before.change(spec, null, mapOf("name" to "new")) }
+                assertEquals(ErrorCategory.ConnectionLost, failure.category)
+                assertEquals("banner> ", ssh.shell("xterm", 80, 24).readText(8))
+            }
+            before.close()
+            after.close()
             assertEquals(2, routers.size)
         } finally {
             ssh.close()

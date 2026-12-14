@@ -1,11 +1,17 @@
 package com.vasmarfas.networkhelm.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import com.vasmarfas.networkhelm.ui.chart.Ring
+import com.vasmarfas.networkhelm.ui.chart.Series
+import com.vasmarfas.networkhelm.ui.chart.chartGrid
+import com.vasmarfas.networkhelm.ui.chart.lineColor
 import com.vasmarfas.networkhelm.ui.kit.tabTextColor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PaletteTest {
@@ -13,6 +19,7 @@ class PaletteTest {
     private val looks = mapOf(
         "Modern light" to LightPalette, "Modern dark" to DarkPalette, "Legacy light" to LegacyPalette, "Legacy dark" to LegacyDarkPalette,
         "Material light" to MaterialPalette, "Material dark" to MaterialDarkPalette,
+        "Evangelion light" to EvangelionPalette, "Evangelion dark" to EvangelionDarkPalette,
     )
 
     @Test
@@ -52,6 +59,54 @@ class PaletteTest {
         assertEquals(LightPalette.onAccent, LightPalette.on(LightPalette.accent))
         assertEquals(Color.Black, DarkPalette.copy(accent = Color(0xFFFFD54F)).on(Color(0xFFFFD54F)))
         assertEquals(Color.White, DarkPalette.copy(onAccent = Color.Black).on(Color(0xFF1B3A56)))
+    }
+
+    @Test
+    fun evangelionKeepsFadedRowsAlertsAndChartsReadableInBothLooks() {
+        readable(Evangelion, EvangelionPalette, EvangelionDarkPalette)
+        for (p in listOf(EvangelionPalette, EvangelionDarkPalette)) {
+            for (background in listOf(p.surface, p.raised, p.selection, p.badge, p.workspace)) {
+                assertTrue(contrast(p.line, background) >= 3f)
+                assertTrue(contrast(assertNotNull(p.frame), background) >= 3f)
+                val pressed = p.accent.copy(alpha = 0.12f).compositeOver(background)
+                for (foreground in listOf(p.faint, p.accent, p.danger, p.warning, p.success)) {
+                    assertTrue(contrast(foreground, pressed) >= 4.5f, "${foreground.hex()} on ${pressed.hex()}")
+                }
+            }
+            assertEquals(p.accent, p.lineColor(0))
+            assertEquals(p.success, p.lineColor(1))
+            assertEquals(p.danger, p.lineColor(3))
+        }
+    }
+
+    private fun readable(theme: ThemeFile, light: Palette, night: Palette) {
+        val rx = Series("Rx", Palette::accent, Ring(60))
+        rx.ring.add(12.0)
+        for (dark in listOf(false, true)) {
+            val p = theme.palette(theme.isDark(null, system = dark))
+            assertEquals(if (dark) night else light, p)
+            assertEquals(p.accent, rx.color(p))
+            assertEquals(12.0, rx.ring.last())
+            val texts = listOf(p.text, p.muted, p.faint, p.accent, p.danger, p.success, p.warning)
+            for (background in listOf(p.surface, p.raised, p.selection, p.badge, p.panel, p.workspace)) {
+                for (foreground in texts) {
+                    assertTrue(contrast(foreground, background) >= 4.5f, "${foreground.hex()} on ${background.hex()}")
+                }
+                assertTrue(contrast(p.text, background) >= 7f)
+                assertTrue(contrast(assertNotNull(p.selectionEdge), background) >= 3f)
+            }
+            val colors = (0..7).map { p.lineColor(it) }
+            assertEquals(8, colors.distinct().size)
+            assertEquals(colors.first(), p.lineColor(8))
+            for (color in colors + listOf(p.accent, p.danger, p.warning, p.success)) {
+                for (background in listOf(p.surface, p.raised, p.chartGrid)) {
+                    assertTrue(contrast(color, background) >= 3f, "${color.hex()} on ${background.hex()}")
+                }
+            }
+            assertTrue(contrast(p.line, p.surface) >= 3f)
+            assertTrue(contrast(p.line, p.raised) >= 3f)
+            assertTrue(contrast(p.onSnack, p.snack) >= 4.5f)
+        }
     }
 
     @Test

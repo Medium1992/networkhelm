@@ -2,14 +2,39 @@ package com.vasmarfas.networkhelm.routeros.console
 
 import com.vasmarfas.networkhelm.model.duration
 
-internal const val PRELUDE = ":global rdrow do={ :foreach k,v in=\$1 do={ :put (\"\\01\" . \$k . \"\\02\" . [:typeof \$v] . \"\\02\" . [:tostr \$v]) }; :put \"\\03\" }"
+internal fun recordLine(source: String) =
+    ":foreach k,v in=[$source] do={:put (\"\\01\".\$k.\"\\02\".[:typeof \$v].\"\\02\".[:tostr \$v])};:put \"\\03\""
 
 private const val PROPERTY = '\u0001'
 private const val TYPE = '\u0002'
 private const val END = "\u0003"
+private val PING_COLUMN = Regex("\\S+")
 private val TIME = Regex("(?:(\\d+)w)?(?:(\\d+)d)?(\\d\\d):(\\d\\d):(\\d\\d)(?:\\.\\d+)?")
 
 internal class Records(val rows: List<Map<String, String>>, val flags: Set<String>)
+
+// the right edge of SEQ stays put even on a line without a host
+internal fun pingRows(text: String): List<Map<String, String>> {
+    val lines = text.lines()
+    val header = lines.firstOrNull { it.trimStart().startsWith("SEQ ") } ?: throw trap(text.trim().ifEmpty { "the console gave no answer" })
+    val columns = PING_COLUMN.findAll(header.substringAfter("SEQ")).map { it.value.lowercase() to it.range.first }.toList()
+    return lines.mapNotNull { line ->
+        val trimmed = line.trimStart()
+        val seq = trimmed.takeWhile { it.isDigit() }
+        if (seq.isEmpty()) return@mapNotNull null
+        val body = trimmed.drop(seq.length)
+        buildMap<String, String> {
+            put("seq", seq)
+            for ((i, column) in columns.withIndex()) {
+                val (name, start) = column
+                if (start >= body.length) break
+                val end = columns.getOrNull(i + 1)?.second ?: body.length
+                val value = body.substring(start, minOf(end, body.length)).trim()
+                if (value.isNotEmpty()) put(name, value)
+            }
+        }
+    }.ifEmpty { throw trap(text.trim()) }
+}
 
 internal fun records(text: String): Records {
     val rows = ArrayList<Map<String, String>>()
@@ -19,7 +44,9 @@ internal fun records(text: String): Records {
     var type = ""
     val value = StringBuilder()
     fun close() {
-        name?.let { property -> convert(type, value.toString())?.let { row[property] = it } }
+        name?.let { property ->
+            convert(type, value.toString())?.let { row[property] = if (property == ".id") it.consoleId() else it }
+        }
         name = null
     }
     for (line in text.split('\n')) {

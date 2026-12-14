@@ -88,6 +88,8 @@ import com.vasmarfas.networkhelm.ui.main.ActionsMenu
 import com.vasmarfas.networkhelm.ui.main.Confirm
 import com.vasmarfas.networkhelm.ui.main.deviceMessage
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evaPanel
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.datetime.TimeZone
@@ -98,10 +100,15 @@ import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
 import networkhelm.app.shared.generated.resources.chart_back
 import networkhelm.app.shared.generated.resources.chart_csv
+import networkhelm.app.shared.generated.resources.chart_dots
 import networkhelm.app.shared.generated.resources.chart_empty
 import networkhelm.app.shared.generated.resources.chart_export
 import networkhelm.app.shared.generated.resources.chart_grid
 import networkhelm.app.shared.generated.resources.chart_json
+import networkhelm.app.shared.generated.resources.chart_limit
+import networkhelm.app.shared.generated.resources.chart_limit_alarm
+import networkhelm.app.shared.generated.resources.chart_limit_hint
+import networkhelm.app.shared.generated.resources.chart_limit_invalid
 import networkhelm.app.shared.generated.resources.chart_line_closed
 import networkhelm.app.shared.generated.resources.chart_line_missing
 import networkhelm.app.shared.generated.resources.chart_line_move
@@ -123,6 +130,7 @@ import networkhelm.app.shared.generated.resources.chart_span_all
 import networkhelm.app.shared.generated.resources.chart_span_hour
 import networkhelm.app.shared.generated.resources.chart_span_minutes
 import networkhelm.app.shared.generated.resources.chart_stack
+import networkhelm.app.shared.generated.resources.chart_stepped
 import networkhelm.app.shared.generated.resources.chart_template_name
 import networkhelm.app.shared.generated.resources.chart_template_open
 import networkhelm.app.shared.generated.resources.chart_template_remove
@@ -130,6 +138,9 @@ import networkhelm.app.shared.generated.resources.chart_template_save
 import networkhelm.app.shared.generated.resources.chart_templates
 import networkhelm.app.shared.generated.resources.chart_zoom_in
 import networkhelm.app.shared.generated.resources.chart_zoom_out
+import networkhelm.app.shared.generated.resources.form_apply
+import networkhelm.app.shared.generated.resources.list_live
+import networkhelm.app.shared.generated.resources.list_paused
 import networkhelm.app.shared.generated.resources.log_save_failed
 
 private val SPANS = listOf(60_000L, 600_000L, 3_600_000L, null)
@@ -172,10 +183,12 @@ internal fun ChartPanelView(charts: ChartWindows, panel: ChartPanel) {
     var problem by remember { mutableStateOf<String?>(null) }
     var marking by remember { mutableStateOf<TextFieldState?>(null) }
     var naming by remember { mutableStateOf<TextFieldState?>(null) }
+    var limitLine by remember { mutableStateOf<ChartLine?>(null) }
     LaunchedEffect(charts) { charts.loadTemplates() }
     val unmade = stringResource(Res.string.chart_png_failed)
-    val titleStyle = Theme.type.strong.copy(color = palette.text)
-    val small = Theme.type.small.copy(color = palette.muted)
+    val eva = evangelionActive()
+    val titleStyle = if (eva) monitorTitle() else Theme.type.strong.copy(color = palette.text)
+    val small = if (eva) Theme.type.mono.copy(color = palette.accent) else Theme.type.small.copy(color = palette.muted)
 
     fun trying(block: suspend () -> Unit) {
         scope.launch {
@@ -199,7 +212,7 @@ internal fun ChartPanelView(charts: ChartWindows, panel: ChartPanel) {
         trying { exchange.save(name, bytes) }
     }
 
-    fun png(boxes: List<ChartBox>) = save("png", pngOf(picture(panel, boxes, (1000 * density.density).roundToInt(), density, measurer, titleStyle, small, palette, zone)))
+    fun png(boxes: List<ChartBox>) = save("png", pngOf(picture(panel, boxes, (1000 * density.density).roundToInt(), density, measurer, titleStyle, small, palette, zone, eva)))
 
     Box(Modifier.fillMaxSize().background(palette.surface)) {
         Column(Modifier.fillMaxSize()) {
@@ -257,11 +270,34 @@ internal fun ChartPanelView(charts: ChartWindows, panel: ChartPanel) {
                 if (panel.charts.isEmpty()) {
                     EmptyPanel(charts, panel) { name -> trying { charts.removeTemplate(name) } }
                 } else {
-                    ChartGrid(charts, panel) { png(listOf(it)) }
+                    ChartGrid(charts, panel, { limitLine = it }) { png(listOf(it)) }
                 }
             }
             problem?.let {
                 Text(it, Modifier.fillMaxWidth().background(palette.raised).padding(horizontal = 8.dp, vertical = 2.dp).testTag("chart-problem"), style = Theme.type.small, color = palette.danger)
+            }
+        }
+        limitLine?.let { line ->
+            val text = remember(line) { TextFieldState(line.limit?.toString().orEmpty().removeSuffix(".0")) }
+            val input = text.text.toString()
+            val value = chartLimit(input, line.unit)
+            val invalid = input.isNotBlank() && value == null
+            val title = listOfNotNull(stringResource(Res.string.chart_limit), line.unit.takeIf { it.isNotBlank() }).joinToString(", ")
+            Confirm(title, stringResource(Res.string.form_apply), onCancel = { limitLine = null }, typing = true, content = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(panel.titleOf(line), singleLine = true, overflow = TextOverflow.Ellipsis)
+                    TextField(text, Modifier.width(280.dp).testTag("chart-limit-text"))
+                    Text(
+                        stringResource(if (invalid) Res.string.chart_limit_invalid else Res.string.chart_limit_hint),
+                        style = Theme.type.small,
+                        color = if (invalid) palette.danger else palette.muted,
+                    )
+                }
+            }) {
+                if (!invalid) {
+                    line.limit = value
+                    limitLine = null
+                }
             }
         }
         marking?.let { text ->
@@ -302,7 +338,7 @@ private fun EmptyPanel(charts: ChartWindows, panel: ChartPanel, onRemove: (Strin
 }
 
 @Composable
-private fun ChartGrid(charts: ChartWindows, panel: ChartPanel, onPicture: (ChartBox) -> Unit) {
+private fun ChartGrid(charts: ChartWindows, panel: ChartPanel, onLimit: (ChartLine) -> Unit, onPicture: (ChartBox) -> Unit) {
     val dragging = remember(panel) { Dragging() }
     SideEffect { dragging.bounds.keys.retainAll(panel.charts.toSet()) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -310,14 +346,14 @@ private fun ChartGrid(charts: ChartWindows, panel: ChartPanel, onPicture: (Chart
         val columns = if (panel.stacked || maxWidth < 640.dp || panel.charts.size < 2) 1 else 2
         val rows = (panel.charts.size + columns - 1) / columns
         // the charts share the height of the window down to a size that still reads, and scroll below it
-        val height = maxOf(220.dp, (maxHeight - gap * (rows + 1)) / rows)
+        val height = maxOf(if (evangelionActive()) 248.dp else 220.dp, (maxHeight - gap * (rows + 1)) / rows)
         ScrollArea(Modifier.fillMaxSize(), contentPadding = PaddingValues(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
             for (line in panel.charts.toList().chunked(columns)) {
                 Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     for (box in line) {
                         key(box) {
                             val target = dragging.over === box && dragging.from !== box
-                            ChartCard(charts, panel, box, dragging, target, Modifier.weight(1f).fillMaxHeight()) { onPicture(box) }
+                            ChartCard(charts, panel, box, dragging, target, Modifier.weight(1f).fillMaxHeight(), onLimit) { onPicture(box) }
                         }
                     }
                     if (line.size < columns) Spacer(Modifier.weight((columns - line.size).toFloat()))
@@ -328,16 +364,55 @@ private fun ChartGrid(charts: ChartWindows, panel: ChartPanel, onPicture: (Chart
 }
 
 @Composable
-private fun ChartCard(charts: ChartWindows, panel: ChartPanel, box: ChartBox, dragging: Dragging, target: Boolean, modifier: Modifier, onPicture: () -> Unit) {
+private fun monitorTitle() = Theme.type.section.let {
+    it.copy(color = Theme.palette.accent, fontSize = it.fontSize * 1.4f, lineHeight = it.lineHeight * 1.4f)
+}
+
+@Composable
+private fun ChartCard(charts: ChartWindows, panel: ChartPanel, box: ChartBox, dragging: Dragging, target: Boolean, modifier: Modifier, onLimit: (ChartLine) -> Unit, onPicture: () -> Unit) {
     val palette = Theme.palette
     val shape = RoundedCornerShape(Theme.metrics.radius)
+    val eva = evangelionActive()
+    val card = if (eva) modifier.evaPanel(palette, if (target) palette.success else palette.line)
+        else modifier.clip(shape).border(if (target) 2.dp else 1.dp, if (target) palette.accent else palette.line, shape)
     Column(
-        modifier.clip(shape).border(if (target) 2.dp else 1.dp, if (target) palette.accent else palette.line, shape)
-            .onGloballyPositioned { dragging.bounds[box] = it.boundsInWindow() }.testTag("chart-card"),
+        card.onGloballyPositioned { dragging.bounds[box] = it.boundsInWindow() }.testTag("chart-card"),
     ) {
         DisableSelection {
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(box.title, Modifier.weight(1f), style = Theme.type.strong, singleLine = true, overflow = TextOverflow.Ellipsis)
+                if (eva) {
+                    val plate = RoundedCornerShape(6.dp)
+                    Box(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                        Text(
+                            box.title,
+                            Modifier.border(4.dp, palette.accent.copy(alpha = 0.17f), plate).padding(2.dp)
+                                .border(2.dp, palette.accent, plate).padding(horizontal = 8.dp, vertical = 3.dp),
+                            style = monitorTitle(),
+                            singleLine = true,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val alarm = box.lines.firstNotNullOfOrNull { line ->
+                        val limit = line.limit ?: return@firstNotNullOfOrNull null
+                        val sample = line.at(panel.cursor ?: panel.paused ?: panel.clock, panel.period)
+                        if (sample != null && sample > limit) shown(sample, line.unit) else null
+                    }
+                    if (alarm != null || !LocalCompact.current) {
+                        val status = when {
+                            alarm != null -> Res.string.chart_limit_alarm
+                            panel.paused != null -> Res.string.list_paused
+                            else -> Res.string.list_live
+                        }
+                        val tone = if (alarm != null) palette.danger else palette.accent
+                        Text(
+                            stringResource(status).uppercase() + if (alarm != null && !LocalCompact.current) "  $alarm" else "",
+                            Modifier.padding(horizontal = 4.dp).border(1.5.dp, tone, plate).padding(horizontal = 6.dp, vertical = 2.dp).testTag("chart-status"),
+                            style = Theme.type.strong,
+                            color = tone,
+                            singleLine = true,
+                        )
+                    }
+                } else Text(box.title, Modifier.weight(1f), style = Theme.type.strong, singleLine = true, overflow = TextOverflow.Ellipsis)
                 if (panel.charts.size > 1) IconButton(Lucide.SquareArrowOutUpRight, stringResource(Res.string.chart_own_window), { charts.takeOut(panel, box) })
                 IconButton(Lucide.ImageDown, stringResource(Res.string.chart_png), onPicture)
                 IconButton(Lucide.X, stringResource(Res.string.chart_remove), { panel.remove(box) })
@@ -345,7 +420,7 @@ private fun ChartCard(charts: ChartWindows, panel: ChartPanel, box: ChartBox, dr
         }
         Plot(panel, box, Modifier.weight(1f).fillMaxWidth())
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (line in box.lines.toList()) key(line) { LineChip(panel, box, line, dragging) }
+            for (line in box.lines.toList()) key(line) { LineChip(panel, box, line, dragging, onLimit) }
         }
     }
 }
@@ -353,8 +428,9 @@ private fun ChartCard(charts: ChartWindows, panel: ChartPanel, box: ChartBox, dr
 @Composable
 private fun Plot(panel: ChartPanel, box: ChartBox, modifier: Modifier) {
     val palette = Theme.palette
-    val measurer = rememberTextMeasurer()
-    val style = Theme.type.small.copy(color = palette.muted)
+    val measurer = rememberTextMeasurer(cacheSize = 48)
+    val eva = evangelionActive()
+    val style = if (eva) Theme.type.mono.copy(color = palette.accent) else Theme.type.small.copy(color = palette.muted)
     val zone = remember { TimeZone.currentSystemDefault() }
     val layout = remember { PlotLayout() }
     Canvas(
@@ -402,16 +478,19 @@ private fun Plot(panel: ChartPanel, box: ChartBox, modifier: Modifier) {
         }.testTag("chart-plot"),
     ) {
         val inset = 6.dp.toPx()
-        plot(box.lines.toList(), panel.frame(), Rect(inset, inset, size.width - inset, size.height), measurer, style, palette, zone, layout)
+        plot(box.lines.toList(), panel.frame(), Rect(inset, inset, size.width - inset, size.height), measurer, style, palette, zone, eva, layout)
     }
 }
 
 @Composable
-private fun LineChip(panel: ChartPanel, box: ChartBox, line: ChartLine, dragging: Dragging) {
+private fun LineChip(panel: ChartPanel, box: ChartBox, line: ChartLine, dragging: Dragging, onLimit: (ChartLine) -> Unit) {
     val palette = Theme.palette
     var open by remember { mutableStateOf(false) }
     var origin by remember { mutableStateOf(Offset.Zero) }
-    val value = line.at(panel.cursor ?: panel.paused, panel.period)?.let { shown(it, line.unit) }
+    val sample = line.at(panel.cursor ?: panel.paused ?: panel.clock, panel.period)
+    val value = sample?.let { shown(it, line.unit) }
+    val limit = line.limit
+    val over = limit != null && sample != null && sample > limit
     val trouble = when {
         line.owner.closed -> stringResource(Res.string.chart_line_closed)
         line.missing -> stringResource(Res.string.chart_line_missing, line.probe.name.orEmpty())
@@ -431,6 +510,10 @@ private fun LineChip(panel: ChartPanel, box: ChartBox, line: ChartLine, dragging
                     DropdownItem({ pick { line.rate = false } }, selected = !line.rate) { Text(stringResource(Res.string.chart_line_total)) }
                     MenuSeparator()
                 }
+                DropdownItem({ pick { line.stepped = !line.stepped } }, Modifier.testTag("chart-steps"), selected = line.stepped) { Text(stringResource(Res.string.chart_stepped)) }
+                DropdownItem({ pick { line.dots = !line.dots } }, Modifier.testTag("chart-dots"), selected = line.dots) { Text(stringResource(Res.string.chart_dots)) }
+                DropdownItem({ pick { onLimit(line) } }, Modifier.testTag("chart-limit"), selected = limit != null) { Text(stringResource(Res.string.chart_limit)) }
+                MenuSeparator()
                 if (box.lines.size > 1) DropdownItem({ pick { panel.move(line, box, null) } }) { Text(stringResource(Res.string.chart_line_new)) }
                 for (other in panel.charts.toList()) {
                     if (other !== box) DropdownItem({ pick { panel.move(line, box, other) } }) { Text(stringResource(Res.string.chart_line_move, other.title)) }
@@ -471,13 +554,18 @@ private fun LineChip(panel: ChartPanel, box: ChartBox, line: ChartLine, dragging
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Box(Modifier.size(8.dp).background(line.color))
+                    Box(Modifier.size(8.dp).background(palette.lineColor(line.colorIndex)))
                     DisableSelection {
                         Text(
-                            listOfNotNull(panel.titleOf(line), value).joinToString(": "),
-                            style = Theme.type.small,
-                            color = if (trouble != null) palette.danger else palette.text,
+                            listOfNotNull(panel.titleOf(line), value).joinToString(": ") + (limit?.let { " / " + shown(it, line.unit) } ?: ""),
+                            style = if (evangelionActive()) Theme.type.mono else Theme.type.small,
+                            color = when {
+                                trouble != null || over -> palette.danger
+                                evangelionActive() -> palette.accent
+                                else -> palette.text
+                            },
                             singleLine = true,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

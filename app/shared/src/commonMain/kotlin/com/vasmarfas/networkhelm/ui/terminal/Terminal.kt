@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.ui.terminal
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,8 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -41,6 +45,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ArrowDown
 import com.composables.icons.lucide.ArrowLeft
@@ -63,14 +68,18 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.ssh.ShellChannel
 import com.vasmarfas.networkhelm.ssh.SshSession
+import com.vasmarfas.networkhelm.ssh.TerminalSession
 import com.vasmarfas.networkhelm.ui.kit.Button
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.TextField
 import com.vasmarfas.networkhelm.ui.kit.ToolbarButton
 import com.vasmarfas.networkhelm.ui.main.ActionsMenu
 import com.vasmarfas.networkhelm.ui.main.deviceMessage
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import com.vasmarfas.networkhelm.ui.theme.ThemeIcon
+import com.vasmarfas.networkhelm.ui.theme.evaPanel
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -111,15 +120,22 @@ val LocalTerminal = staticCompositionLocalOf<(@Composable (ShellChannel, Modifie
 
 internal expect val terminalScrollback: Boolean
 
+@Composable
+internal fun terminalPalette(): Palette {
+    val palette = Theme.palette
+    if (!evangelionActive()) return palette
+    return remember(palette) { palette.copy(text = palette.accent, surface = palette.workspace) }
+}
+
 // the consoles of the terminal windows of a router, by window: a console stays open while the tab of another router is shown
 // and goes with its window, with Reopen and with the session
 class Consoles {
     private val kept = HashMap<Long, KeptShell>()
 
-    internal fun of(id: Long, ssh: SshSession): KeptShell? = kept[id]?.takeIf { it.ssh === ssh && !it.cut }
+    internal fun of(id: Long, ssh: TerminalSession): KeptShell? = kept[id]?.takeIf { it.ssh === ssh && !it.cut }
 
     // the console of RouterOS keeps a line typed before its prompt and drops the Enter, so there the line waits for the prompt
-    internal suspend fun open(id: Long, ssh: SshSession, startup: String?, atPrompt: Boolean = false): KeptShell {
+    internal suspend fun open(id: Long, ssh: TerminalSession, startup: String?, atPrompt: Boolean = false): KeptShell {
         of(id, ssh)?.let { return it }
         close(id)
         val opened = KeptShell(ssh.shell("xterm-256color", 120, 40), ssh, startup.takeIf { atPrompt }, waits = atPrompt)
@@ -144,7 +160,7 @@ class Consoles {
 @Composable
 // snippet: typed once the console shows its prompt, for a terminal opened from the panel of connections
 fun TerminalView(
-    ssh: SshSession,
+    ssh: TerminalSession,
     consoles: Consoles,
     id: Long,
     startup: String? = null,
@@ -182,12 +198,25 @@ fun TerminalView(
         result == null -> Note(stringResource(Res.string.terminal_opening))
         result.isFailure -> {
             val e = result.exceptionOrNull()
-            Failure(stringResource(Res.string.terminal_failed, e?.let { sshFailure(it, ssh.canForward) }?.let { stringResource(it) } ?: deviceMessage(e?.message.orEmpty())), reopen)
+            Failure(stringResource(Res.string.terminal_failed, e?.let { sshFailure(it, (ssh as? SshSession)?.canForward == true) }?.let { stringResource(it) } ?: deviceMessage(e?.message.orEmpty())), reopen)
         }
         result.getOrThrow().cut -> Failure(stringResource(Res.string.link_closed), reopen)
-        snippets == null -> key(result.getOrThrow()) { terminal(result.getOrThrow(), Modifier.fillMaxSize()) }
+        snippets == null -> Console(result.getOrThrow(), terminal)
         else -> SnippetTerminal(snippets, result.getOrThrow(), sudo, reopen, terminal)
     }
+}
+
+@Composable
+private fun Console(channel: KeptShell, terminal: @Composable (ShellChannel, Modifier) -> Unit) {
+    val palette = Theme.palette
+    val frame = if (!evangelionActive()) Modifier else {
+        Modifier.background(palette.workspace).border(1.dp, palette.line).drawBehind {
+            val line = Size(minOf(36.dp.toPx(), size.width / 4), 2.dp.toPx())
+            drawRect(palette.accent, size = line)
+            drawRect(palette.accent, Offset(size.width - line.width, size.height - line.height), line)
+        }.padding(4.dp)
+    }
+    key(channel) { terminal(channel, Modifier.fillMaxSize().then(frame)) }
 }
 
 // the panel of snippets stands beside the console on the side and at the width the settings of the device keep
@@ -239,7 +268,7 @@ private fun SnippetTerminal(snippets: Snippets, channel: KeptShell, sudo: String
                         edge()
                     }
                     Box(Modifier.weight(1f).fillMaxHeight().focusRequester(console).focusGroup()) {
-                        key(channel) { terminal(channel, Modifier.fillMaxSize()) }
+                        Console(channel, terminal)
                     }
                     if (shown && !left) {
                         edge()
@@ -303,7 +332,7 @@ internal fun sshFailure(e: Throwable, own: Boolean = true): StringResource? {
 @Composable
 private fun SnippetBar(
     snippets: Snippets,
-    channel: ShellChannel,
+    channel: KeptShell,
     onReopen: () -> Unit,
     sudo: String?,
     panel: Boolean,
@@ -334,9 +363,20 @@ private fun SnippetBar(
         ) { row ->
             if (row == null) onEdit() else row.snippet?.let(onSend)
         }
+        if (evangelionActive() && !LocalCompact.current) {
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                val grid = channel.grid
+                Text(
+                    "xterm-256color  ${grid.width}x${grid.height}",
+                    style = Theme.type.mono,
+                    color = Theme.palette.accent,
+                    singleLine = true,
+                )
+            }
+        }
         Row {
             ToolbarButton(stringResource(Res.string.snippets_panel), if (left) Lucide.PanelLeft else Lucide.PanelRight, onPanel, Modifier.testTag("snippets-panel"), active = panel, iconOnly = true)
-            if (sudo != null && channel is KeptShell) {
+            if (sudo != null) {
                 ToolbarButton(stringResource(Res.string.terminal_root), Lucide.KeyRound, { scope.launch { channel.elevate(sudo) } }, Modifier.testTag("terminal-root"), iconOnly = true)
             }
             ToolbarButton(stringResource(Res.string.terminal_reopen), Lucide.RotateCw, onReopen, Modifier.testTag("terminal-reopen"), iconOnly = true)
@@ -374,24 +414,37 @@ private fun KeyButton(tag: String, description: StringResource, label: String? =
 
 @Composable
 private fun Note(text: String) {
-    Box(Modifier.fillMaxSize().padding(12.dp)) { Text(text, color = Theme.palette.muted) }
+    val palette = Theme.palette
+    Box(Modifier.fillMaxSize().padding(12.dp)) {
+        if (evangelionActive()) Text(text, Modifier.evaPanel(palette).padding(10.dp), style = Theme.type.mono, color = palette.accent)
+        else Text(text, color = palette.muted)
+    }
 }
 
 @Composable
 private fun Failure(text: String, onRetry: () -> Unit) {
+    val palette = Theme.palette
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(text, color = Theme.palette.muted)
+        if (evangelionActive()) Text(text, Modifier.evaPanel(palette, palette.danger, hazard = true).padding(12.dp), style = Theme.type.mono, color = palette.danger)
+        else Text(text, color = palette.muted)
         Button(stringResource(Res.string.terminal_reopen), onRetry, Modifier.testTag("terminal-reopen"))
     }
 }
 
 // the terminals read and type in effects that catch nothing, so a console cut off under them would end the app; the window says so instead
 // waits: the console of RouterOS, which takes what is typed before its first prompt only in part
-internal class KeptShell(private val shell: ShellChannel, val ssh: SshSession, @Volatile private var typed: String? = null, waits: Boolean = false) : ShellChannel by shell {
+internal class KeptShell(private val shell: ShellChannel, val ssh: TerminalSession, @Volatile private var typed: String? = null, waits: Boolean = false) : ShellChannel by shell {
     val prompt = CompletableDeferred<Unit>().apply { if (!waits) complete(Unit) }
 
     var cut by mutableStateOf(false)
         private set
+    var grid by mutableStateOf(IntSize(120, 40))
+        private set
+
+    override fun resize(columns: Int, rows: Int) {
+        shell.resize(columns, rows)
+        grid = IntSize(columns, rows)
+    }
 
     // what the platform keeps to draw the console again when its window comes back, and how it lets it go
     var screen: Any? = null
@@ -475,6 +528,8 @@ internal class KeptShell(private val shell: ShellChannel, val ssh: SshSession, @
         if (closed) return
         closed = true
         release()
+        release = {}
+        screen = null
         shell.close()
     }
 }

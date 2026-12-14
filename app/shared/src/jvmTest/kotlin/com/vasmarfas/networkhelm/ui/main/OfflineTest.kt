@@ -61,6 +61,7 @@ class OfflineTest {
             shell = remember { Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), scope) }
             CompositionLocalProvider(LocalFileExchange provides exchange) { App(shell) }
         }
+        onNodeWithTag("guide-skip").performClick()
         onNodeWithTag("open-file").performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("picture.png is neither an /export of RouterOS nor a configuration or backup of OpenWrt")).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("open-file").performClick()
@@ -93,6 +94,7 @@ class OfflineTest {
             shell = remember { Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), scope) }
             CompositionLocalProvider(LocalFileExchange provides exchange) { App(shell) }
         }
+        onNodeWithTag("guide-skip").performClick()
         onNodeWithTag("open-file").performClick()
         waitUntil(timeoutMillis = 5_000) { shell.routers.size == 1 }
         runOnIdle { shell.selected = 1 }

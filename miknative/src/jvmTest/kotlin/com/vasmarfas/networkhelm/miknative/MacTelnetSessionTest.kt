@@ -4,11 +4,15 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.routeros.LoginTimeoutException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
+import java.net.DatagramSocket
+import java.net.InetAddress
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -17,6 +21,25 @@ class MacTelnetSessionTest {
 
     private val testServerMac = MacAddress.parse("66:77:88:99:aa:bb")
     private val testClientMac = MacAddress.parse("00:11:22:33:44:55")
+
+    @Test
+    fun aShortDatagramDoesNotLimitTheNextOneOnTheSameSocket() = runBlocking {
+        val host = InetAddress.getByName("127.0.0.1")
+        val socket = DatagramSocket(0, host)
+        val link = UdpMacTelnetTransport(socket)
+        val packets = Channel<ByteArray>(2)
+        link.onMessage { bytes, _, _ -> packets.trySend(bytes) }
+        try {
+            for (size in listOf(22, 1472)) {
+                val data = ByteArray(size) { it.toByte() }
+                link.send(data, host.hostAddress, socket.localPort)
+                assertContentEquals(data, withTimeout(2_000) { packets.receive() })
+            }
+        } finally {
+            link.close()
+        }
+        assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { link.send(byteArrayOf(1), "127.0.0.1", 1) }.category)
+    }
 
     @Test
     fun mtweiAuthenticationAndTerminalIo() = runBlocking {

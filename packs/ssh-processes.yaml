@@ -9,12 +9,20 @@ paths:
   system/process:
     columns: [pid, user, cpu, memory, vsz, stat, command]
     bytes: [memory, vsz]
+    form: process
     actions:
-      - { title: Hang Up, command: hang-up, selection: true }
-      - { title: Terminate, command: terminate, selection: true }
+      - { title: Hang Up, command: hang-up, selection: true, confirm: true }
+      - { title: Terminate, command: terminate, selection: true, confirm: true }
       - { title: Kill, command: kill, selection: true, confirm: true }
+forms:
+  process:
+    title: "Process <{pid}>"
+    tabs:
+      - title: General
+        readonly: true
+        fields: [pid, user, stat, command, "-", cpu, memory, vsz]
 labels:
   pid: PID
-  cpu: CPU
+  cpu: CPU, %
   vsz: VSZ
   stat: State

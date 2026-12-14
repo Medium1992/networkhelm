@@ -5,6 +5,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 
 class LazySsh(private val probe: (suspend () -> SshReach)? = null, private val open: suspend () -> SshSession) : SshSession {
+    override val supportsWritePlan get() = false
+
     private val lock = Mutex()
     private val probing = Mutex()
     @Volatile

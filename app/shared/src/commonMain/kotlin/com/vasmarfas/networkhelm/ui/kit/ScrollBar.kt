@@ -52,6 +52,7 @@ import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Lucide
 import com.composeunstyled.UnstyledIcon
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -127,7 +128,12 @@ fun HorizontalScrollBar(state: ScrollState, viewport: Int, modifier: Modifier = 
                 Modifier.offset { IntOffset(start, 0) }.width(with(density) { thumb.toDp() }).fillMaxHeight().testTag("scroll-thumb")
                     .padding(vertical = if (classic) 0.dp else 3.dp)
                     .background(
-                        if (classic) palette.raised else if (hovered || dragged) palette.faint else palette.line,
+                        when {
+                            classic -> palette.raised
+                            evangelionActive() -> if (hovered || dragged) palette.accent else palette.line
+                            hovered || dragged -> palette.faint
+                            else -> palette.line
+                        },
                         RoundedCornerShape(Theme.metrics.radius),
                     )
                     .then(if (classic) Modifier.bevel(palette) else Modifier)
@@ -175,7 +181,12 @@ fun ListScrollBar(state: LazyListState, modifier: Modifier = Modifier) {
             Modifier.offset { IntOffset(0, start) }.height(with(density) { thumb.toDp() }).fillMaxWidth().testTag("list-scroll-thumb")
                 .padding(horizontal = if (classic) 0.dp else 2.dp)
                 .background(
-                    if (classic) palette.raised else if (hovered || dragged) palette.muted else palette.faint,
+                    when {
+                        classic -> palette.raised
+                        evangelionActive() -> if (hovered || dragged) palette.accent else palette.line
+                        hovered || dragged -> palette.muted
+                        else -> palette.faint
+                    },
                     RoundedCornerShape(Theme.metrics.radius),
                 )
                 .then(if (classic) Modifier.bevel(palette) else Modifier)

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,6 +72,7 @@ import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.terminal.terminalScrollback
 import com.vasmarfas.networkhelm.ui.theme.AccentPresets
 import com.vasmarfas.networkhelm.ui.theme.BundledThemes
+import com.vasmarfas.networkhelm.ui.theme.Evangelion
 import com.vasmarfas.networkhelm.ui.theme.Material
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import com.vasmarfas.networkhelm.ui.theme.ThemeFile
@@ -88,6 +90,7 @@ import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
 import networkhelm.app.shared.generated.resources.access_open_at
+import networkhelm.app.shared.generated.resources.guide_title
 import networkhelm.app.shared.generated.resources.list_comments_above
 import networkhelm.app.shared.generated.resources.list_comments_column
 import networkhelm.app.shared.generated.resources.list_comments_hidden
@@ -161,6 +164,7 @@ import networkhelm.app.shared.generated.resources.settings_winbox_mode_hint
 import networkhelm.app.shared.generated.resources.sync_settings
 import networkhelm.app.shared.generated.resources.sync_settings_off
 import networkhelm.app.shared.generated.resources.sync_settings_on
+import networkhelm.app.shared.generated.resources.theme_eva
 import networkhelm.app.shared.generated.resources.unit_mb
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -174,6 +178,12 @@ private val TerminalLines = listOf(1000, 5000, 10000, 50000, 100000)
 private val MemoryLimits = listOf(128, 256, 512, 1024, 2048, 4096)
 
 @Composable
+internal fun ThemeFile.displayName(): String = when {
+    this === Evangelion -> stringResource(Res.string.theme_eva)
+    else -> name
+}
+
+@Composable
 fun SettingsDialog(
     settings: AppSettings,
     access: BrowserAccess? = null,
@@ -184,6 +194,7 @@ fun SettingsDialog(
     updates: Boolean = true,
     rendering: Boolean = false,
     tables: TableLayouts? = null,
+    onGuide: (() -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val palette = Theme.palette
@@ -224,7 +235,7 @@ fun SettingsDialog(
                     }
                 }
                 Labeled(stringResource(Res.string.settings_theme)) {
-                    Select(theme, settings.all, { it.name }, { picked -> act { settings.change { it.copy(theme = picked.name) } } }, Modifier.width(240.dp).testTag("theme"))
+                    Select(theme, settings.all, { it.displayName() }, { picked -> act { settings.change { it.copy(theme = picked.name) } } }, Modifier.width(240.dp).testTag("theme"))
                 }
                 if (theme.light != null && theme.dark != null) {
                     Labeled(stringResource(Res.string.settings_look)) {
@@ -271,6 +282,11 @@ fun SettingsDialog(
                             act { exchange.save("${theme.name}.json", AppSettings.json.encodeToString(ThemeFile.serializer(), drawn).encodeToByteArray()) }
                         }, Modifier.testTag("export-theme"))
                         if (theme !in BundledThemes) Button(stringResource(Res.string.settings_delete), { act { settings.remove(theme) } })
+                    }
+                }
+                if (rendering) {
+                    Toggle(current.softwareRendering, stringResource(Res.string.settings_software_rendering), stringResource(Res.string.settings_software_rendering_hint), "software-rendering") { on ->
+                        act { settings.change { it.copy(softwareRendering = on) } }
                     }
                 }
                 Labeled(stringResource(Res.string.settings_density)) {
@@ -390,11 +406,6 @@ fun SettingsDialog(
                         act { settings.change { it.copy(checkUpdates = on) } }
                     }
                 }
-                if (rendering) {
-                    Toggle(current.softwareRendering, stringResource(Res.string.settings_software_rendering), stringResource(Res.string.settings_software_rendering_hint), "software-rendering") { on ->
-                        act { settings.change { it.copy(softwareRendering = on) } }
-                    }
-                }
                 if (onSync != null) {
                     Labeled("") {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -414,7 +425,10 @@ fun SettingsDialog(
             }
             settings.failure?.let { Text(stringResource(Res.string.settings_unreadable, it), color = palette.danger, style = Theme.type.small) }
             problem?.let { Text(it, Modifier.testTag("settings-problem"), color = palette.danger, style = Theme.type.small) }
-            Row(Modifier.align(Alignment.End)) { Button(stringResource(Res.string.settings_close), onClose, primary = true) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (onGuide != null) Button(stringResource(Res.string.guide_title), onGuide, Modifier.testTag("settings-guide"))
+                Button(stringResource(Res.string.settings_close), onClose, primary = true)
+            }
         }
         editing?.let { source ->
             ThemeEditor(source, onCancel = { editing = null }) { edited ->

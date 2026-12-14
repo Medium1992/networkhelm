@@ -5,6 +5,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -97,6 +98,8 @@ sealed interface Problem {
     data object Address : Problem
 
     data object Port : Problem
+
+    enum class Firewall : Problem { KeyPair, ApiKey, LocalUser }
 
     data object Rejected : Problem
 
@@ -207,12 +210,27 @@ class TrustQuestions {
     }
 }
 
+internal fun SavedRouter.unattendedRoute(book: List<SavedRouter>): List<SavedRouter>? {
+    if (this !in book) return null
+    val route = mutableListOf(this)
+    var address = if (protocol == Access.MacTelnet) "" else via
+    while (address.isNotEmpty()) {
+        val next = book.singleOrNull { it.address == address } ?: return null
+        if (next in route) return null
+        route.add(next)
+        address = next.via
+    }
+    return route
+}
+
 @Stable
 class ConnectState(
     private val services: Services,
     private val saved: SavedRouters,
     private val scope: CoroutineScope,
     private val questions: TrustQuestions,
+    private val formScope: CoroutineScope = scope,
+    private val unattended: Boolean = false,
 ) {
     val secretProtection get() = services.secrets.protection
     var language = "en"
@@ -225,13 +243,30 @@ class ConnectState(
     val comment = TextFieldState()
     var kind by mutableStateOf(DeviceKind.RouterOs)
         private set
-    var protocol by mutableStateOf(
+    private var selectedProtocol by mutableStateOf(
         when {
             services.standalone -> Access.RestSsl
             services.connectTcp8291 != null -> Access.Tcp8291
             else -> Access.ApiSsl
         },
     )
+    var protocol: Access
+        get() = selectedProtocol
+        set(value) {
+            if (value == selectedProtocol) return
+            val firewall = value == Access.Pfsense || value == Access.Opnsense
+            if (firewall || selectedProtocol == Access.Pfsense || selectedProtocol == Access.Opnsense || value.community != selectedProtocol.community) {
+                clearLogin(if (firewall || value.community) "" else "admin")
+                pfsenseKey = value == Access.Pfsense
+            }
+            if (value.community || value == Access.Snmp3) pickVia("", false)
+            selectedProtocol = value
+        }
+    var pfsenseKey by mutableStateOf(false)
+        private set
+    private val loginName: String get() = if (pfsenseKey) "" else user.text.toString()
+    internal var loginVersion by mutableIntStateOf(0)
+        private set
     var detected by mutableStateOf<DeviceKind?>(null)
         private set
     private var kindPicked = false
@@ -239,6 +274,7 @@ class ConnectState(
     private var proposed = false
     var encoding by mutableStateOf(ApiEncoding.Utf8)
     var remember by mutableStateOf(false)
+    private var unattendedPath: List<SavedRouter>? = null
     var connecting by mutableStateOf<String?>(null)
         private set
 
@@ -248,6 +284,7 @@ class ConnectState(
     var stagesDone by mutableStateOf<List<Pair<Stage, Long>>>(emptyList())
         private set
     private var stageStarted = TimeSource.Monotonic.markNow()
+    internal var onLogin: ((String, Long) -> Unit)? = null
 
     private fun enter(next: Stage?) {
         if (next == stage) return
@@ -270,7 +307,8 @@ class ConnectState(
     val keyEncrypted: Boolean get() = key?.second?.let(::sshKeyEncrypted) == true
     var agent by mutableStateOf(false)
     var radius by mutableStateOf(false)
-    var via by mutableStateOf("")
+    private var hop by mutableStateOf("")
+    val via: String get() = if (protocol == Access.MacTelnet) "" else hop
     // via is the RoMON agent, and the address is the RoMON id of the router behind it
     var romon by mutableStateOf(false)
         private set
@@ -291,7 +329,7 @@ class ConnectState(
     val typedMac: Boolean get() = services.typedMac
     val ownMac = TextFieldState()
     private val chosenPort: Int? get() = port.text.toString().toIntOrNull()?.takeIf { it in 1..65535 }
-    val portInvalid: Boolean get() = port.text.isNotEmpty() && chosenPort == null
+    val portInvalid: Boolean get() = protocol != Access.MacTelnet && !romon && port.text.isNotEmpty() && chosenPort == null
     val portHint: Int get() = parseAddress(address.text.toString())?.port ?: protocol.defaultPort
 
     fun fullAddress(): String {
@@ -301,10 +339,10 @@ class ConnectState(
         return if (target == null || chosen == null || protocol == Access.MacTelnet) typed else formatAddress(target.host, chosen)
     }
 
-    init {
-        if (services.typedMac) scope.launch { services.storage.read(OWN_MAC)?.let(ownMac::setTextAndPlaceCursorAtEnd) }
-        if (networkInterfaces.size > 1) scope.launch { services.storage.read(LINK)?.let { kept -> keptLink(networkInterfaces, kept)?.let { selectedInterface = it } } }
-    }
+    private val macSetup = if (services.typedMac || networkInterfaces.size > 1) formScope.launch {
+        if (services.typedMac) services.storage.read(OWN_MAC)?.let(ownMac::setTextAndPlaceCursorAtEnd)
+        if (networkInterfaces.size > 1) services.storage.read(LINK)?.let { kept -> keptLink(networkInterfaces, kept)?.let { selectedInterface = it } }
+    } else null
 
     // the scope of the form lives as long as the app, so what follows the fields runs in the effect of the screen and ends with it
     suspend fun follow() {
@@ -313,15 +351,16 @@ class ConnectState(
                 snapshotFlow { address.text.toString() }.collect { text ->
                     val isMac = isMacAddress(text.trim())
                     if (isMac && services.connectMacTelnet != null && !romon) {
+                        if (protocol != Access.MacTelnet) protocolPicked = false
                         kind = DeviceKind.RouterOs
                         protocol = Access.MacTelnet
-                    } else if (protocol == Access.MacTelnet && !isMac) {
+                    } else if (protocol == Access.MacTelnet && !isMac && (!protocolPicked || text.isBlank())) {
                         protocol = firstOpen(DeviceKind.RouterOs)
                     }
                 }
             }
             snapshotFlow { protocol }.collect { chosen ->
-                if (chosen == Access.Snmp) {
+                if (chosen.community) {
                     if (password.text.isEmpty()) {
                         password.setTextAndPlaceCursorAtEnd(DEFAULT_COMMUNITY)
                         proposed = true
@@ -342,44 +381,63 @@ class ConnectState(
     // the store failed to give, so an unticked box takes none of them out
     private var recalled: Pair<String, String>? = null
 
-    fun fill(router: SavedRouter): Job {
-        address.setTextAndPlaceCursorAtEnd(router.address)
-        port.setTextAndPlaceCursorAtEnd("")
-        user.setTextAndPlaceCursorAtEnd(router.user)
+    private fun clearLogin(name: String) {
+        loginVersion++
+        user.setTextAndPlaceCursorAtEnd(name)
         password.setTextAndPlaceCursorAtEnd("")
         key = null
+        agent = false
         passphrase.setTextAndPlaceCursorAtEnd("")
+        privacy.setTextAndPlaceCursorAtEnd("")
+        remember = false
+        recalled = null
+        problem = null
+    }
+
+    fun usePfsenseKey(value: Boolean) {
+        if (protocol != Access.Pfsense || pfsenseKey == value) return
+        pfsenseKey = value
+        clearLogin("")
+    }
+
+    fun fill(router: SavedRouter): Job {
+        protocol = router.protocol
+        pfsenseKey = protocol == Access.Pfsense && router.user.isEmpty()
+        clearLogin(router.user)
+        val version = loginVersion
+        address.setTextAndPlaceCursorAtEnd(router.address)
+        port.setTextAndPlaceCursorAtEnd("")
         agent = router.agent
         radius = router.radius
-        via = router.via
-        romon = router.romon
+        hop = router.via.takeUnless { router.protocol == Access.MacTelnet }.orEmpty()
+        romon = router.romon && router.protocol == Access.Tcp8291
         romonFound = null
         sshAddress.setTextAndPlaceCursorAtEnd(router.ssh)
         snmpAuth = router.snmpAuth
         snmpPriv = router.snmpPriv
-        privacy.setTextAndPlaceCursorAtEnd("")
         group.setTextAndPlaceCursorAtEnd(router.group)
         comment.setTextAndPlaceCursorAtEnd(router.comment)
         kind = router.protocol.kind
-        protocol = router.protocol
         kindPicked = true
         protocolPicked = true
         encoding = router.encoding
-        remember = false
-        recalled = null
-        problem = null
-        return scope.launch {
+        return formScope.launch {
             secretly { secrets ->
                 val stored = secrets.get(passwordKey(router.address, router.user))
                 val storedKey = secrets.get(sshKeyKey(router.address, router.user))
                 val storedPassphrase = secrets.get(sshPassphraseKey(router.address, router.user))
                 val storedPrivacy = secrets.get(snmpPrivacyKey(router.address, router.user))
-                if (address.text.toString() == router.address && user.text.toString() == router.user) {
-                    if (stored != null) password.setTextAndPlaceCursorAtEnd(stored)
+                if (loginVersion == version && address.text.toString() == router.address && loginName == router.user) {
+                    if (stored != null && (password.text.isEmpty() || protocol.community)) password.setTextAndPlaceCursorAtEnd(stored)
                     key = storedKey?.let(::sshKeyOf)
                     if (storedPassphrase != null) passphrase.setTextAndPlaceCursorAtEnd(storedPassphrase)
                     if (storedPrivacy != null) privacy.setTextAndPlaceCursorAtEnd(storedPrivacy)
-                    remember = stored != null || storedKey != null
+                    remember = when {
+                        !unattended -> stored != null || storedKey != null
+                        router.protocol == Access.Ssh || router.protocol == Access.OpenWrtSsh ->
+                            canSignIn(stored, key?.second, router.agent, storedPassphrase)
+                        else -> stored != null || router.protocol == Access.Upnp
+                    }
                     recalled = router.address to router.user
                 }
             }
@@ -387,11 +445,14 @@ class ConnectState(
     }
 
     fun fillAddress(text: String) {
+        if ((protocol == Access.Opnsense || protocol == Access.Pfsense) && address.text.toString() != text) clearLogin("")
         address.setTextAndPlaceCursorAtEnd(text)
         port.setTextAndPlaceCursorAtEnd("")
         if (isMacAddress(text.trim())) {
             kind = DeviceKind.RouterOs
             protocol = Access.MacTelnet
+        } else if (protocol == Access.MacTelnet) {
+            protocol = firstOpen(DeviceKind.RouterOs)
         }
         leaveRomon()
         problem = null
@@ -399,7 +460,7 @@ class ConnectState(
 
     // RoMON reaches the router over port 8291 of the agent, with the RoMON id of the router in the address
     fun pickVia(address: String, romon: Boolean) {
-        via = address
+        hop = address
         this.romon = romon && address.isNotEmpty()
         romonFound = null
         if (this.romon) {
@@ -444,9 +505,12 @@ class ConnectState(
     suspend fun probe() {
         if (services.standalone) return
         try {
-            snapshotFlow { address.text.toString() to port.text.toString() }.collectLatest { (text, own) ->
+            snapshotFlow {
+                if (protocol == Access.MacTelnet || romon) null else address.text.toString() to port.text.toString()
+            }.collectLatest { targetAddress ->
                 shut = emptySet()
                 detected = null
+                val (text, own) = targetAddress ?: return@collectLatest
                 if (text.isBlank()) {
                     kindPicked = false
                     protocolPicked = false
@@ -461,7 +525,7 @@ class ConnectState(
                     return@collectLatest
                 }
                 delay(700)
-                val ports = Access.entries.filter { it != Access.Snmp && it != Access.Snmp3 && it != Access.Upnp && it != Access.MacTelnet }.map { it.defaultPort }.distinct()
+                val ports = Access.entries.filter { !it.community && it != Access.Snmp3 && it != Access.Upnp && it != Access.MacTelnet }.map { it.defaultPort }.distinct()
                 val answered = coroutineScope { ports.map { port -> async { port to answers(target.host, port) } }.awaitAll() }
                 shut = answered.filter { it.second == false }.map { it.first }.toSet()
                 val found = recognize(target.host, answered.filter { it.second == true }.map { it.first }.toSet(), PROBE_TIMEOUT)?.let { DeviceKind.of(it) }
@@ -485,6 +549,43 @@ class ConnectState(
         false
     }
 
+    private fun canSignIn(password: String?, key: ByteArray?, agent: Boolean, phrase: String?) = when {
+        agent -> services.sshAgent
+        key != null -> key.isNotEmpty() && (!sshKeyEncrypted(key) || !phrase.isNullOrEmpty())
+        else -> password != null
+    }
+
+    internal suspend fun connectSaved(router: SavedRouter, onConnected: (DeviceSession, String, RouterOsLogin?) -> Unit) {
+        check(unattended)
+        val route = router.unattendedRoute(saved.routers.value) ?: return
+        unattendedPath = route
+        try {
+            fill(router).join()
+            if (router.protocol == Access.MacTelnet) macSetup?.join()
+            if (problem != null || !remember || router.unattendedRoute(saved.routers.value) != route) return
+            connect { session, address, login ->
+                if (router.unattendedRoute(saved.routers.value) == route) onConnected(session, address, login)
+                else session.close()
+            }
+            attempt?.join()
+        } finally {
+            stop()
+            unattendedPath = null
+        }
+    }
+
+    private fun firewallProblem(requireSecret: Boolean): Problem.Firewall? {
+        if (protocol != Access.Opnsense && protocol != Access.Pfsense) return null
+        val secret = password.text
+        val missing = requireSecret && secret.isBlank()
+        return when {
+            protocol == Access.Opnsense && (missing || requireSecret && user.text.isBlank()) -> Problem.Firewall.KeyPair
+            pfsenseKey && (missing || secret.any { it.code < 32 || it.code == 127 }) -> Problem.Firewall.ApiKey
+            protocol == Access.Pfsense && !pfsenseKey && user.text.isBlank() -> Problem.Firewall.LocalUser
+            else -> null
+        }
+    }
+
     fun connect(onConnected: (DeviceSession, String, RouterOsLogin?) -> Unit) {
         if (portInvalid) {
             problem = Problem.Port
@@ -498,6 +599,10 @@ class ConnectState(
             return
         }
         val access = protocol
+        firewallProblem(requireSecret = true)?.takeUnless { target?.host?.lowercase() in demoHosts.values }?.let {
+            problem = it
+            return
+        }
         if ((access == Access.MacTelnet || romon) && !isMac) {
             problem = Problem.Address
             return
@@ -524,7 +629,7 @@ class ConnectState(
             return
         }
         // RoMON goes to port 8291 of the agent, through the via of the agent
-        val romonAgent = if (romon) saved.routers.value.firstOrNull { it.address == via } else null
+        val romonAgent = if (romon) (unattendedPath ?: saved.routers.value).firstOrNull { it.address == via } else null
         if (romon && romonAgent == null) {
             problem = Problem.ThroughMissing(via)
             return
@@ -532,7 +637,8 @@ class ConnectState(
         val reached = romonAgent?.let { parseAddress(it.address) }
         val host = reached?.host ?: target?.host ?: typed
         val port = (if (romonAgent == null) target?.port else reached?.port?.takeIf { romonAgent.protocol == Access.Tcp8291 }) ?: access.defaultPort
-        val name = user.text.toString()
+        val name = loginName
+        val version = loginVersion
         val secret = password.text.toString()
         val chosen = key
         val phrase = passphrase.text.toString().takeIf { keyEncrypted }
@@ -550,14 +656,17 @@ class ConnectState(
         stagesDone = emptyList()
         stage = null
         enter(Stage.Connecting)
-        val job = scope.launch(Stages(::enter)) {
+        val job = formScope.launch(Stages(::enter)) {
             var jump: Jump? = null
             try {
-                if ((access == Access.Snmp || access == Access.Snmp3) && through.isNotEmpty()) throw ThroughFailure(Problem.SnmpThrough)
+                if ((access.community || access == Access.Snmp3) && through.isNotEmpty()) throw ThroughFailure(Problem.SnmpThrough)
                 if (access == Access.Upnp && port == Access.Upnp.defaultPort && through.isNotEmpty()) throw ThroughFailure(Problem.UpnpThrough)
                 val trust = TrustPolicy(services.trust, ::ask)
-                var agentPassword = ""
-                if (romonAgent != null) secretly { secrets -> agentPassword = secrets.get(passwordKey(romonAgent.address, romonAgent.user)).orEmpty() }
+                var agentPassword: String? = null
+                if (romonAgent != null) {
+                    secretly { secrets -> agentPassword = secrets.get(passwordKey(romonAgent.address, romonAgent.user)) }
+                    if (unattended && agentPassword == null) return@launch
+                }
                 jump = if (through.isEmpty()) null else Jump.open(hops(through), trust, scope + Dispatchers.Default)
                 val reach = jump?.let { trust.through(it.leads) } ?: trust
                 val toHost = if (jump == null) host else Jump.LOOPBACK
@@ -580,7 +689,7 @@ class ConnectState(
                         romonAgent != null -> {
                             val connector = services.connectRomon
                                 ?: throw DeviceException(ErrorCategory.Unsupported, "RoMON")
-                            connector(toHost, toPort, romonAgent.user, agentPassword, RomonTarget(romonId(typed), name, password), encoding, scope + Dispatchers.Default)
+                            connector(toHost, toPort, romonAgent.user, agentPassword.orEmpty(), RomonTarget(romonId(typed), name, password), encoding, scope + Dispatchers.Default)
                         }
                         access == Access.Tcp8291 -> {
                             val connector = services.connectTcp8291
@@ -592,12 +701,21 @@ class ConnectState(
                         else -> services.connectLogin(other(access, toHost, toPort, name, password, chosen?.second, byAgent, phrase, snmp), reach)
                     }
                 }
+                val began = TimeSource.Monotonic.markNow()
                 val first = openWith(secret)
-                if (access == Access.MacTelnet && services.typedMac) services.storage.keep(OWN_MAC, ownMac.text.toString().trim())
-                if (access == Access.MacTelnet && !services.typedMac && selectedInterface.isNotEmpty()) services.storage.keep(LINK, selectedInterface)
+                val elapsed = began.elapsedNow().inWholeMilliseconds
                 val renewed = try {
+                    if (!isActive || first.passwordExpired && unattended) {
+                        first.close()
+                        jump?.close()
+                        return@launch
+                    }
+                    if (access == Access.MacTelnet && !unattended) {
+                        if (services.typedMac) services.storage.keep(OWN_MAC, ownMac.text.toString().trim())
+                        else if (selectedInterface.isNotEmpty()) services.storage.keep(LINK, selectedInterface)
+                    }
                     val new = if (first.passwordExpired) renew(first, secret) else null
-                    remembered(typed, name, new ?: secret, chosen, phrase, hidden)
+                    if (!unattended && loginVersion == version) remembered(typed, name, new ?: secret, chosen, phrase, hidden)
                     // the form has the password the router now takes, also when the login with it does not get through
                     new?.also(password::setTextAndPlaceCursorAtEnd)
                 } catch (e: Throwable) {
@@ -610,7 +728,13 @@ class ConnectState(
                     first.close()
                     openWith(renewed)
                 }
+                if (!isActive) {
+                    session.close()
+                    jump?.close()
+                    return@launch
+                }
                 onConnected(jump?.let { JumpedSession(session, it) } ?: session, typed, loginWith(renewed ?: secret).takeIf { jump == null })
+                if (renewed == null) onLogin?.invoke(access.name, elapsed)
             } catch (e: CancellationException) {
                 jump?.close()
                 throw e
@@ -666,7 +790,7 @@ class ConnectState(
         val chain = mutableListOf<SavedRouter>()
         var next = via
         while (next.isNotEmpty()) {
-            val entry = saved.routers.value.firstOrNull { it.address == next } ?: throw ThroughFailure(Problem.ThroughMissing(next))
+            val entry = (unattendedPath ?: saved.routers.value).firstOrNull { it.address == next } ?: throw ThroughFailure(Problem.ThroughMissing(next))
             if (entry in chain) throw ThroughFailure(Problem.ThroughCircle)
             chain += entry
             next = entry.via
@@ -677,15 +801,18 @@ class ConnectState(
     private suspend fun hop(entry: SavedRouter): Hop {
         val target = parseAddress(entry.address) ?: throw ThroughFailure(Problem.ThroughMissing(entry.address))
         val sshAlone = entry.protocol == Access.Ssh || entry.protocol == Access.OpenWrtSsh
-        var password = ""
+        var password: String? = null
         var key: ByteArray? = null
         var phrase: String? = null
         secretly { secrets ->
-            password = secrets.get(passwordKey(entry.address, entry.user)).orEmpty()
+            password = secrets.get(passwordKey(entry.address, entry.user))
             key = secrets.get(sshKeyKey(entry.address, entry.user))?.let(::sshKeyOf)?.second
             phrase = secrets.get(sshPassphraseKey(entry.address, entry.user))
         }
-        return Hop(target.host, if (sshAlone) target.port ?: 22 else 22, entry.user, SshAuth.of(password, key, entry.agent && services.sshAgent, phrase))
+        if (unattended && (problem != null || !canSignIn(password, key, entry.agent, phrase))) {
+            throw ThroughFailure(problem ?: Problem.Login(""))
+        }
+        return Hop(target.host, if (sshAlone) target.port ?: 22 else 22, entry.user, SshAuth.of(password.orEmpty(), key, entry.agent && services.sshAgent, phrase))
     }
 
     private class ThroughFailure(val problem: Problem) : Exception()
@@ -699,7 +826,7 @@ class ConnectState(
         }
         Access.KeeneticSsh -> Login.Keenetic(host, user, secret, false, port, language, tunnel = true)
         Access.Vyos -> Login.Vyos(host, secret, port)
-        Access.Snmp -> Login.Snmp(host, secret, port)
+        Access.Snmp, Access.SwOs -> Login.Snmp(host, secret, port, swOs = access == Access.SwOs)
         Access.Snmp3 -> Login.Snmp(host, "", port, snmp)
         Access.Upnp -> Login.Upnp(host, port, user, secret)
         else -> Login.Ssh(host, port, user, secret, key, agent, phrase)
@@ -711,14 +838,21 @@ class ConnectState(
             return
         }
         val ssh = if (protocol.kind == DeviceKind.Keenetic) sshAddress.text.toString().trim() else ""
-        val router = SavedRouter(fullAddress(), user.text.toString(), protocol, folderOf(group.text.toString()), comment.text.toString().trim(), encoding, agent, via, romon, snmpAuth, snmpPriv, ssh, radius)
+        val router = SavedRouter(fullAddress(), loginName, protocol, folderOf(group.text.toString()), comment.text.toString().trim(), encoding, agent, via, romon, snmpAuth, snmpPriv, ssh, radius)
         if (parseAddress(router.address) == null && !isMacAddress(router.address)) {
             problem = Problem.Address
             return
         }
+        firewallProblem(requireSecret = remember)?.let {
+            problem = it
+            return
+        }
+        if (problem is Problem.Firewall) problem = null
+        val version = loginVersion
+        val secret = password.text.toString()
         keeping {
             saved.save(router)
-            remembered(router.address, router.user, password.text.toString(), key, passphrase.text.toString().takeIf { keyEncrypted }, snmpPrivacy)
+            if (version == loginVersion) remembered(router.address, router.user, secret, key, passphrase.text.toString().takeIf { keyEncrypted }, snmpPrivacy)
         }
     }
 
@@ -1019,7 +1153,7 @@ class ConnectState(
         }
     }
 
-    private suspend fun ask(request: TrustRequest) = questions.ask(request).also { if (!it) declined = true }
+    private suspend fun ask(request: TrustRequest) = !unattended && questions.ask(request).also { if (!it) declined = true }
 
     private fun problemOf(e: Exception, access: Access, host: String, port: Int): Problem {
         if (access == Access.MacTelnet && services.connectMacTelnet == null) return Problem.MacTelnetUnsupported
@@ -1036,7 +1170,7 @@ class ConnectState(
         // a connection the platform does not let out only times out, so the permission is looked at first
         if (!services.localNetwork()) return Problem.LocalNetwork
         val causes = generateSequence<Throwable>(e) { it.cause }.mapNotNull { it::class.simpleName }.toList()
-        if ((access == Access.Snmp || access == Access.Snmp3) && (e is DeviceException && e.category == ErrorCategory.ConnectionLost || "PortUnreachableException" in causes)) {
+        if ((access.community || access == Access.Snmp3) && (e is DeviceException && e.category == ErrorCategory.ConnectionLost || "PortUnreachableException" in causes)) {
             return Problem.NoSnmp(host, access == Access.Snmp3)
         }
         if (access == Access.Upnp && (e is DeviceException && e.category in setOf(ErrorCategory.ConnectionLost, ErrorCategory.MissingItem) || "PortUnreachableException" in causes)) {

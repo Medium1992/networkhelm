@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.routeros.api
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -93,6 +94,61 @@ class ApiConnectionTest {
         val add = async { api.call("/ip/firewall/address-list/add", "=list=rd-test", "=address=192.0.2.1") }
         router.reply("!done", "=ret=*1F", ".tag=${tagOf(router.nextSent())}")
         assertEquals("*1F", add.await().done["ret"])
+    }
+
+    @Test
+    fun aTrapAfterTheFirstPageStillFailsTheTable() = runTest {
+        val router = FakeRouterStream()
+        val api = ApiConnection(router, ApiEncoding.Utf8, backgroundScope)
+        var visible = 0
+        val read = async {
+            runCatching { api.table(listOf("/ip/address/print")) { _, _, added -> visible += added.size } }
+        }
+        val tag = tagOf(router.nextSent())
+        repeat(32) { router.reply("!re", "=.id=*$it", ".tag=$tag") }
+        router.reply("!trap", "=message=interrupted", ".tag=$tag")
+        router.reply("!done", ".tag=$tag")
+        val error = assertFailsWith<ApiTrapException> { read.await().getOrThrow() }
+        assertEquals("interrupted", error.message)
+        assertEquals(32, visible)
+    }
+
+    @Test
+    fun aTablePublishesRowsBeforeDoneAndKeepsTheTailAndPageOrder() = runTest {
+        val router = FakeRouterStream()
+        val api = ApiConnection(router, ApiEncoding.Utf8, backgroundScope)
+        val visible = CompletableDeferred<Unit>()
+        val pages = mutableListOf<List<Map<String, String>>>()
+        val table = async {
+            api.table(listOf("/ip/firewall/address-list/print")) { read, total, added ->
+                assertEquals(0, total)
+                pages += added
+                assertEquals(read, pages.sumOf { it.size })
+                if (added.isNotEmpty()) visible.complete(Unit)
+            }
+        }
+        val tag = tagOf(router.nextSent())
+        repeat(32) { router.reply("!re", "=.id=*$it", ".tag=$tag") }
+        visible.await()
+        assertTrue(table.isActive)
+        assertTrue(pages.first().isEmpty())
+        for (i in 32 until 301) router.reply("!re", "=.id=*$i", ".tag=$tag")
+        router.reply("!done", ".tag=$tag")
+        val rows = table.await()
+        assertEquals((0 until 301).map { "*$it" }, rows.map { it[".id"] })
+        assertEquals(listOf(0, 32, 128, 128), pages.map { it.size })
+        assertEquals(rows.take(288), pages.flatten())
+    }
+
+    @Test
+    fun aSmallTableReturnsOnceAndDoesNotShowAnIncompletePage() = runTest {
+        val router = FakeRouterStream()
+        val api = ApiConnection(router, ApiEncoding.Utf8, backgroundScope)
+        val table = async { api.table(listOf("/interface/print")) { _, _, _ -> error("unfinished page") } }
+        val tag = tagOf(router.nextSent())
+        router.reply("!re", "=.id=*1", ".tag=$tag")
+        router.reply("!done", ".tag=$tag")
+        assertEquals(listOf(mapOf(".id" to "*1")), table.await())
     }
 
     @Test

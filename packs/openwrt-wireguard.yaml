@@ -5,15 +5,52 @@ window:
   title: WireGuard
   tabs:
     - { title: WireGuard, path: network/interface }
-    - { title: Peers, path: status/wireguard }
+    - { title: Peers, path: network/wireguard_* }
+    - { title: Status, path: status/wireguard }
 paths:
   network/interface:
     columns: [.name, listen_port, addresses, mtu, uptime]
     join: status/interfaces
     where: { proto: [wireguard] }
+  network/wireguard_*:
+    columns: [interface, description, public_key, allowed_ips, endpoint, last-handshake, rx, tx]
+    readonly: [endpoint, last-handshake, rx, tx]
+    bytes: [rx, tx]
+    quick: interface
+    form: peer
   status/wireguard:
     columns: [interface, name, endpoint, allowed-address, last-handshake, rx, tx]
     bytes: [rx, tx]
     quick: interface
+forms:
+  peer:
+    title: Peer <{description}>
+    tabs:
+      - title: General
+        fields:
+          - interface
+          - description
+          - public_key
+          - private_key
+          - preshared_key
+          - allowed_ips
+          - route_allowed_ips
+          - endpoint_host
+          - endpoint_port
+          - persistent_keepalive
+          - disabled
+          - "-"
+          - endpoint
+          - last-handshake
+          - rx
+          - tx
 labels:
   .name: Name
+  public_key: Public Key
+  private_key: Private Key
+  preshared_key: Preshared Key
+  allowed_ips: Allowed IPs
+  route_allowed_ips: Route Allowed IPs
+  endpoint_host: Endpoint Host
+  endpoint_port: Endpoint Port
+  persistent_keepalive: Persistent Keepalive

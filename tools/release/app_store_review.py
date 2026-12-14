@@ -147,29 +147,55 @@ def wait_for_build(app_id, platform, version_string, build_number):
 
 
 def submit(app_id, platform, version_id):
+    version = {"type": "appStoreVersions", "id": version_id}
+
+    def items(submission):
+        return get(f"/reviewSubmissions/{submission['id']}/items", {"include": "appStoreVersion", "limit": 2})
+
+    def only_version(entries):
+        if not entries or len(entries) != 1 or entries[0].get("attributes", {}).get("state") != "READY_FOR_REVIEW":
+            return False
+        data = entries[0].get("relationships", {}).get("appStoreVersion", {}).get("data")
+        return data == version
+
     pending = get("/reviewSubmissions", {
         "filter[app]": app_id,
         "filter[platform]": platform,
         "filter[state]": "READY_FOR_REVIEW",
+        "limit": 200,
     })
-    submission = pending[0] if pending else call("POST", "/reviewSubmissions", {
-        "type": "reviewSubmissions",
-        "attributes": {"platform": platform},
-        "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
-    })
-    try:
-        call("POST", "/reviewSubmissionItems", {
-            "type": "reviewSubmissionItems",
-            "relationships": {
-                "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission["id"]}},
-                "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}},
-            },
+    matching = []
+    empty = []
+    for submission in pending:
+        entries = items(submission)
+        if entries == []:
+            empty.append(submission)
+        elif only_version(entries):
+            matching.append(submission)
+    if len(matching) == 1:
+        submission = matching[0]
+    elif matching or (pending and len(empty) != 1):
+        sys.exit(f"{platform}: cannot choose a review submission for version {version_id}. Check App Store Connect.")
+    else:
+        submission = empty[0] if empty else call("POST", "/reviewSubmissions", {
+            "type": "reviewSubmissions",
+            "attributes": {"platform": platform},
+            "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
         })
-    except ApiError as error:
-        # a run that stopped before the last call leaves the version already inside the pending submission
-        if not pending or error.status != 409:
-            raise
-        print(f"{platform}: {error}", flush=True)
+        try:
+            call("POST", "/reviewSubmissionItems", {
+                "type": "reviewSubmissionItems",
+                "relationships": {
+                    "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission["id"]}},
+                    "appStoreVersion": {"data": version},
+                },
+            })
+        except ApiError as error:
+            if error.status != 409:
+                raise
+            print(f"{platform}: {error}", flush=True)
+    if not only_version(items(submission)):
+        sys.exit(f"{platform}: check the items in submission {submission['id']} before submitting version {version_id}.")
     call("PATCH", f"/reviewSubmissions/{submission['id']}", {
         "type": "reviewSubmissions",
         "id": submission["id"],

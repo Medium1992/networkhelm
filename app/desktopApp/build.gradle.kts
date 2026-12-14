@@ -15,6 +15,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 import java.util.concurrent.TimeUnit
 import java.util.jar.Attributes
 import java.util.jar.JarFile
@@ -34,6 +35,9 @@ plugins {
 val legacy = providers.gradleProperty("legacyJava").orNull == "true"
 val arm = System.getProperty("os.arch") in listOf("aarch64", "arm64")
 val flavor = if (legacy) "-legacy" else if (arm) "-arm64" else ""
+val buildNumber = rootProject.extra["appVersionCode"] as Int
+// MSI compares three numbers and the Store reserves the fourth, so the patch and stage share the third
+val windowsVersion = "${buildNumber / 1_000_000}.${buildNumber / 10_000 % 100}.${buildNumber % 10_000}"
 
 val jetBrainsRuntime: JavaToolchainSpec.() -> Unit = {
     languageVersion.set(JavaLanguageVersion.of(if (legacy) 17 else 25))
@@ -133,36 +137,66 @@ val innoSetup = listOfNotNull(
 
 val appCds = tasks.register("appCds") {
     group = "compose desktop"
-    description = "Writes the class data archives of the Windows app image"
+    description = "Trains the Windows AOT cache or AppCDS archives on the login screen and a demo table"
     dependsOn("createDistributable")
     onlyIf { System.getProperty("os.name").startsWith("Windows") }
     val image = layout.buildDirectory.dir("compose/binaries/main/app/NetworkHelm").get().asFile
     val home = temporaryDir
+    val useRootDir = !legacy
+    val aot = useRootDir && providers.gradleProperty("desktopAot").orNull != "false"
     // Java names the base archive after the object headers it was written with
     val base = image.resolve(if (legacy) "runtime/bin/server/classes.jsa" else "runtime/bin/server/classes_coh.jsa")
     doLast {
+        // AppCDS checks jar timestamps before main. The DOS time in a zip has a two-second step.
+        image.resolve("app").listFiles { file -> file.extension == "jar" }.orEmpty().forEach { jar ->
+            Files.setLastModifiedTime(jar.toPath(), FileTime.fromMillis(jar.lastModified() / 2000 * 2000))
+        }
         val config = image.resolve("app/NetworkHelm.cfg")
         val plain = config.readText()
         fun options(vararg added: String) = plain.replace("[JavaOptions]", (listOf("[JavaOptions]") + added.map { "java-options=$it" }).joinToString(System.lineSeparator()))
-        fun start(vararg added: String) {
-            config.writeText(options(*added))
-            val launcher = ProcessBuilder(image.resolve("NetworkHelm.exe").path).redirectErrorStream(true).redirectOutput(home.resolve("launcher.log"))
+        fun start(stage: String, vararg added: String, verify: Boolean = false) {
+            // JBR 17 checks the recorded jar paths against the working directory before main
+            val settings = options(*added)
+            config.writeText(if (verify) settings else settings.replace("app.classpath=\$APPDIR\\", "app.classpath=app\\"))
+            val log = home.resolve("$stage.log")
+            val launcher = ProcessBuilder(image.resolve("NetworkHelm.exe").path, "--new")
+                .directory(if (verify) home else image)
+                .redirectErrorStream(true)
+                .redirectOutput(log)
             launcher.environment()["NETWORKHELM_HOME"] = home.path
-            check(launcher.start().waitFor(5, TimeUnit.MINUTES)) { "the launcher did not end within 5 minutes" }
+            val process = launcher.start()
+            check(process.waitFor(5, TimeUnit.MINUTES)) {
+                process.destroyForcibly()
+                "the launcher timed out during $stage, see $log"
+            }
+            check(process.exitValue() == 0) { "the launcher exited with ${process.exitValue()} during $stage, see $log" }
         }
+        val archive = if (aot) "-XX:AOTCache=\$APPDIR\\networkhelm.aot" else "-XX:SharedArchiveFile=\$APPDIR\\networkhelm.jsa"
+        val directory = "-Duser.dir=\$ROOTDIR"
         try {
-            start("-Xshare:dump")
-            start("-XX:ArchiveClassesAtExit=\$APPDIR\\networkhelm.jsa", "-Dnetworkhelm.appcds=true")
+            if (aot) {
+                val training = "-XX:AOTConfiguration=${home.resolve("networkhelm.aotconf")}"
+                start("record", "-XX:AOTMode=record", training, "-Dnetworkhelm.appcds=train")
+                // JBR 25 can assign the same cached adapter to different method signatures.
+                start("create", "-XX:AOTMode=create", training, archive, "-XX:+UnlockDiagnosticVMOptions", "-XX:-AOTAdapterCaching")
+                check(image.resolve("app/networkhelm.aot").length() > 0) { "no AOT cache was written" }
+                start("verify", archive, directory, "-XX:AOTMode=on", "-Xlog:aot=info", "-Dnetworkhelm.appcds=verify", verify = true)
+            } else {
+                start("dump", "-Xshare:dump")
+                start("train", "-XX:ArchiveClassesAtExit=\$APPDIR\\networkhelm.jsa", "-Dnetworkhelm.appcds=train")
+                check(base.isFile && image.resolve("app/networkhelm.jsa").isFile) { "no class data archive was written" }
+            }
         } finally {
             config.writeText(plain)
         }
-        check(base.isFile && image.resolve("app/networkhelm.jsa").isFile) { "no class data archive was written" }
         val modules = image.resolve("runtime/release").readText()
         check("jdk.accessibility" in modules) { "the runtime lacks jdk.accessibility, and Windows with the Java Access Bridge enabled would not start the app" }
         check("jdk.security.auth" in modules && "jdk.net" in modules) { "the runtime lacks jdk.security.auth or jdk.net, and the file dialog of Linux would fail on D-Bus" }
-        config.writeText(options("-XX:SharedArchiveFile=\$APPDIR\\networkhelm.jsa"))
+        config.writeText(if (useRootDir) options(archive, directory) else options(archive))
     }
 }
+
+tasks.matching { it.name == "packageMsi" || it.name == "packageExe" }.configureEach { dependsOn(appCds) }
 
 val verifyLegacyWin7 = tasks.register("verifyLegacyWin7") {
     group = "verification"
@@ -224,6 +258,7 @@ val verifyLegacyWin7 = tasks.register("verifyLegacyWin7") {
             listOf(
                 "[JavaOptions]",
                 "java-options=-Dos.version=6.1",
+                "java-options=-Xshare:on",
                 "java-options=-Djava.io.tmpdir=${tmp.absolutePath}",
                 "java-options=-Dnetworkhelm.appcds=true",
             ).joinToString(System.lineSeparator()),
@@ -231,6 +266,7 @@ val verifyLegacyWin7 = tasks.register("verifyLegacyWin7") {
         val exitCode = try {
             config.writeText(withWin7)
             val proc = ProcessBuilder(image.resolve("NetworkHelm.exe").path, "--new")
+                .directory(image)
                 .redirectErrorStream(true)
                 .redirectOutput(smokeLog)
                 .apply { environment()["NETWORKHELM_HOME"] = home.path }
@@ -311,6 +347,8 @@ tasks.register<Exec>("packageInnoSetup") {
     dependsOn(appCds, verifyLegacyWin7)
     val compiler = innoSetup
     val image = layout.buildDirectory.dir("compose/binaries/main/app/NetworkHelm").get().asFile
+    val manifest = temporaryDir.resolve(".image-files")
+    val checks = temporaryDir.resolve("ImageChecks.iss")
     val output = layout.buildDirectory.dir("compose/binaries/main/inno").get().asFile
     val version = rootProject.extra["appVersionName"] as String
     val suffix = flavor
@@ -318,40 +356,66 @@ tasks.register<Exec>("packageInnoSetup") {
     inputs.dir("installer")
     outputs.dir(output)
     executable = compiler ?: "ISCC.exe"
-    args("/Q", "/DAppVersion=${version.substringBefore('-')}", "/DAppVersionName=$version", "/DAppImage=$image", "/DOutputDir=$output")
+    args("/Q", "/DAppVersion=$windowsVersion", "/DAppVersionName=$version", "/DAppImage=$image", "/DOutputDir=$output")
     if (legacy) args("/DLegacy=1")
     if (arm) args("/DArm64=1")
-    args(file("installer/NetworkHelm.iss"))
-    doFirst { check(compiler != null) { "Inno Setup 6 is not installed: set INNO_SETUP to its ISCC.exe" } }
-}
-
-// the app keeps its data in the folder beside its launcher, so the unpacked archive leaves nothing in the profile of the user
-tasks.register<Zip>("packagePortableZip") {
-    group = "compose desktop"
-    description = "Packs the Windows app image and an empty folder for its data into the portable archive"
-    dependsOn(appCds, verifyLegacyWin7)
-    val jars = layout.buildDirectory.dir("compose/binaries/main/app/NetworkHelm/app").get().asFile
-    val data = temporaryDir.resolve("data")
-    val times = temporaryDir.resolve("times")
-    archiveFileName.set("NetworkHelm-${rootProject.extra["appVersionName"]}$flavor-portable.zip")
-    destinationDirectory.set(layout.buildDirectory.dir("compose/binaries/main/portable"))
-    from(layout.buildDirectory.dir("compose/binaries/main/app"))
-    from(data) { into("NetworkHelm") }
-    // the class archive checks the time of every jar to a fraction of a millisecond, which a zip keeps as local time in whole seconds:
-    // the app puts these times back, and every start after the first one uses the archive
-    from(times) { into("NetworkHelm/app") }
+    args("/DImageFiles=$manifest", "/DImageChecks=$checks", file("installer/NetworkHelm.iss"))
     doFirst {
-        data.resolve("NetworkHelm data").mkdirs()
-        times.mkdirs()
-        val listed = jars.listFiles { file -> file.extension == "jar" }.orEmpty().sortedBy { it.name }
-        times.resolve("jar-times.txt").writeText(listed.joinToString("") { "${it.name}\t${Files.getLastModifiedTime(it.toPath())}\n" })
+        check(compiler != null) { "Inno Setup 6 is not installed: set INNO_SETUP to its ISCC.exe" }
+        val entries = image.walkTopDown().drop(1).sortedBy { it.path }.toList()
+        manifest.writeText(entries.joinToString("\n") { it.relativeTo(image).invariantSeparatorsPath })
+        checks.bufferedWriter().use { output ->
+            for (file in entries) {
+                if (!file.isFile) continue
+                val path = file.relativeTo(image).path
+                check("{#" !in path && "{%" !in path) { "Invalid Inno Setup path: $path" }
+                output.appendLine("  if not ImageFile(Dir + '${path.replace("'", "''")}', ${file.length()}) then Exit;")
+            }
+        }
     }
 }
 
-val webAppResources = tasks.register<Sync>("webAppResources") {
+// the app keeps its data in the folder beside its launcher, so the unpacked archive leaves nothing in the profile of the user
+tasks.register("packagePortableZip") {
+    group = "compose desktop"
+    description = "Packs the Windows app image and an empty folder for its data into the portable archive"
+    dependsOn(appCds, verifyLegacyWin7)
+    val image = layout.buildDirectory.dir("compose/binaries/main/app/NetworkHelm").get().asFile
+    val name = "NetworkHelm-${rootProject.extra["appVersionName"]}$flavor-portable.zip"
+    val output = layout.buildDirectory.file("compose/binaries/main/portable/$name").get().asFile
+    inputs.dir(image)
+    outputs.file(output)
+    doLast {
+        val times = StringBuilder()
+        val app = image.resolve("app")
+        ZipOutputStream(output.outputStream().buffered()).use { zip ->
+            for (file in image.walkTopDown().sortedBy { it.path }) {
+                val path = file.relativeTo(image.parentFile).invariantSeparatorsPath
+                val entry = ZipEntry(if (file.isDirectory) "$path/" else path)
+                // Store UTC as well for unpackers in another time zone.
+                entry.lastModifiedTime = Files.getLastModifiedTime(file.toPath())
+                zip.putNextEntry(entry)
+                if (file.isFile) file.inputStream().use { it.copyTo(zip) }
+                if (file.parentFile == app && file.extension == "jar") {
+                    times.append(file.name).append('\t').append(entry.lastModifiedTime).append('\n')
+                }
+            }
+            zip.putNextEntry(ZipEntry("NetworkHelm/NetworkHelm data/"))
+            zip.putNextEntry(ZipEntry("NetworkHelm/app/jar-times.txt"))
+            zip.write(times.toString().toByteArray())
+        }
+    }
+}
+
+val desktopWeb = tasks.register<Zip>("desktopWeb") {
     from(project(":app:webApp").layout.buildDirectory.dir("bundle"))
-    into(layout.buildDirectory.dir("appResources/common/web"))
+    archiveFileName.set("web.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("desktopWeb"))
     dependsOn(":app:webApp:webAppBundle")
+}
+val webAppResources = tasks.register<Sync>("webAppResources") {
+    from(desktopWeb)
+    into(layout.buildDirectory.dir("appResources/common/web"))
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach { mustRunAfter(webAppResources) }
 tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach { dependsOn(webAppResources) }
@@ -898,6 +962,38 @@ private object Win7Skiko {
     }
 }
 
+// the Linux launcher reads the JVM arguments from a pipe in one go, which can truncate a long classpath
+if (System.getProperty("os.name") == "Linux") {
+    tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach {
+        val variant = if (name == "createDistributable") "main" else "main-release"
+        val app = layout.buildDirectory.dir("compose/binaries/$variant/app/NetworkHelm/lib/app")
+        doLast {
+            val dir = app.get().asFile
+            val config = dir.resolve("NetworkHelm.cfg")
+            val lines = config.readLines()
+            val prefix = "app.classpath=\$APPDIR/"
+            val entries = lines.filter { it.startsWith(prefix) }
+            if (entries.size < 2) return@doLast
+            val index = dir.resolve("classpath.jar")
+            val manifest = Manifest()
+            manifest.mainAttributes[Attributes.Name.MANIFEST_VERSION] = "1.0"
+            manifest.mainAttributes[Attributes.Name.CLASS_PATH] = entries.joinToString(" ") { entry ->
+                val file = dir.resolve(entry.removePrefix(prefix))
+                check(file.isFile && file != index) { "Invalid classpath entry $entry" }
+                dir.toURI().relativize(file.toURI()).toASCIIString()
+            }
+            ZipOutputStream(index.outputStream().buffered()).use { zip ->
+                zip.putNextEntry(ZipEntry(JarFile.MANIFEST_NAME).apply { time = 0 })
+                manifest.write(zip)
+                zip.closeEntry()
+            }
+            val settings = lines.filterNot { it.startsWith(prefix) }.toMutableList()
+            settings.add(lines.indexOf(entries.first()), prefix + index.name)
+            config.writeText(settings.joinToString("\n", postfix = "\n"))
+        }
+    }
+}
+
 // the launcher for Windows starts itself again to put its folder on PATH, and the window belongs to that second process: a program
 // that shows the window of the process it started, MobaXterm among them, finds none. The folder holds no library loaded through PATH
 tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach {
@@ -975,7 +1071,7 @@ compose.desktop {
             // JNA of KSafe needs sun.misc.Unsafe; Netty and logback of the gateway refer to JNDI and JFR; the Java Access Bridge of Windows loads jdk.accessibility at the first window;
             // the HTTP client of synchronisation runs on java.net.http. D-Bus of the file dialog of Linux (XDG portal) reads the id of the user from jdk.security.auth
             // and the credentials of its unix socket from jdk.net
-            modules("jdk.unsupported", "java.naming", "jdk.jfr", "jdk.accessibility", "java.net.http", "jdk.security.auth", "jdk.net")
+            modules("jdk.unsupported", "java.naming", "jdk.jfr", "jdk.accessibility", "java.net.http", "jdk.security.auth", "jdk.net", "jdk.zipfs")
             appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
             targetFormats(
                 TargetFormat.Dmg,
@@ -991,6 +1087,7 @@ compose.desktop {
             licenseFile.set(rootProject.file("LICENSE"))
 
             windows {
+                packageVersion = windowsVersion
                 menuGroup = "NetworkHelm"
                 shortcut = true
                 perUserInstall = true
@@ -1001,7 +1098,7 @@ compose.desktop {
                 bundleID = "com.vasmarfas.networkhelm"
                 minimumSystemVersion = "12.0"
                 iconFile.set(project.file("icons/networkhelm.icns"))
-                packageBuildVersion = rootProject.extra["appVersionCode"].toString()
+                packageBuildVersion = buildNumber.toString()
                 entitlementsFile.set(project.file("macos/entitlements.plist"))
                 infoPlist {
                     extraKeysRawXml = """
@@ -1032,6 +1129,7 @@ compose.desktop {
             linux {
                 iconFile.set(project.file("icons/networkhelm.png"))
                 packageName = "networkhelm"
+                appRelease = buildNumber.toString()
                 menuGroup = "Network"
                 rpmLicenseType = "PolyForm-Noncommercial-1.0.0"
             }

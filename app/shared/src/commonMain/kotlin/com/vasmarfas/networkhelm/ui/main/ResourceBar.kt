@@ -14,9 +14,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -41,11 +45,14 @@ import com.vasmarfas.networkhelm.ui.chart.Chart
 import com.vasmarfas.networkhelm.ui.chart.Ring
 import com.vasmarfas.networkhelm.ui.chart.Series
 import com.vasmarfas.networkhelm.ui.chart.bits
+import com.vasmarfas.networkhelm.ui.chart.chartGrid
 import com.vasmarfas.networkhelm.ui.chart.isoDate
 import com.vasmarfas.networkhelm.ui.chart.kibiCount
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.dense
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -95,10 +102,10 @@ fun ResourceBar(tab: RouterTab) {
     val compact = LocalCompact.current
     val openWrt = tab.session.device.platform == Platform.OpenWrt
     val items = settings.barOrder.filter { it !in settings.barHidden && (!compact || it in PhoneItems) }
-    val cpu = remember(tab) { Series("CPU", palette.accent, Ring(60)) }
-    val memory = remember(tab) { Series("Memory", palette.success, Ring(60)) }
-    val received = remember(tab) { Series("Rx", palette.success, Ring(60)) }
-    val sent = remember(tab) { Series("Tx", palette.accent, Ring(60)) }
+    val cpu = remember(tab) { Series("CPU", Palette::accent, Ring(60)) }
+    val memory = remember(tab) { Series("Memory", Palette::success, Ring(60)) }
+    val received = remember(tab) { Series("Rx", Palette::success, Ring(60)) }
+    val sent = remember(tab) { Series("Tx", Palette::accent, Ring(60)) }
     // the bar asks nothing until the tab has read its menu: on RouterOS 6 its reads each second held the walk of the menu back
     val reading = tab.menu == null || tab.stage.let { it != null && it !is Stage.Warming }
     val resourced = !reading && items.any { it in FromResource || openWrt && it == BarItem.Clock }
@@ -113,8 +120,14 @@ fun ResourceBar(tab: RouterTab) {
     }.collectAsStateWithLifecycle(null)
     // nothing on the bar takes a press, so the compact density does not raise it to the target of a finger
     val line = if (dense) minOf(Theme.metrics.row, 24.dp) else Theme.metrics.row
+    val strip = if (evangelionActive()) Modifier.drawBehind {
+        val edge = 3.dp.toPx()
+        val color = if (up) palette.success else palette.danger
+        drawRect(color, size = Size(edge, size.height))
+        drawRect(color, Offset(size.width - edge, 0f), Size(edge, size.height))
+    } else Modifier
     DisableSelection {
-        BarLine(Modifier.fillMaxWidth().height(line + 4.dp).background(palette.raised).padding(horizontal = 10.dp), if (compact) 10.dp else 14.dp) {
+        BarLine(Modifier.fillMaxWidth().height(line + 4.dp).testTag("resource-bar").background(palette.raised).then(strip).padding(horizontal = 10.dp), if (compact) 10.dp else 14.dp) {
             for (item in items) {
                 key(item) {
                     when (item) {
@@ -171,7 +184,7 @@ private fun BarLine(modifier: Modifier, gap: Dp, content: @Composable () -> Unit
 private fun RouterName(tab: RouterTab) {
     val device = tab.session.device
     Row(Modifier.layoutId(FLEXIBLE), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(device.identity, style = Theme.type.strong, maxLines = 1)
+        Text(device.identity, style = if (evangelionActive()) Theme.type.mono.copy(color = Theme.palette.accent) else Theme.type.strong, maxLines = 1)
         Text(listOf(tab.address, device.architecture, device.board, device.version).filter { it.isNotEmpty() }.joinToString(" / "), Modifier.weight(1f), color = Theme.palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -301,7 +314,13 @@ private fun Clock(values: Item) {
 
 @Composable
 private fun Trend(series: List<Series>, ceiling: Double?) {
-    if (!LocalCompact.current) Chart(series, Modifier.size(48.dp, 14.dp), axis = false, ceiling = ceiling)
+    if (LocalCompact.current) return
+    val p = Theme.palette
+    val plate = if (evangelionActive()) Modifier.background(p.workspace).drawBehind {
+        val y = size.height / 2
+        drawLine(p.chartGrid, Offset(0f, y), Offset(size.width, y))
+    } else Modifier
+    Chart(series, Modifier.size(48.dp, 14.dp).then(plate), axis = false, ceiling = ceiling)
 }
 
 private fun used(values: Item): Double? {

@@ -8,7 +8,7 @@
     "additionalProperties": false,
     "properties": {
         "$schema": { "type": "string" },
-        "platform": { "enum": ["routeros", "openwrt", "ssh", "opnsense", "snmp", "upnp", "pfsense", "keenetic", "vyos"], "default": "routeros" },
+        "platform": { "enum": ["routeros", "openwrt", "ssh", "opnsense", "snmp", "upnp", "pfsense", "keenetic", "vyos", "swos"], "default": "routeros" },
         "menu": {
             "description": "Place in the left menu, from the top level down: [\"IP\", \"Firewall\"].",
             "type": "array",

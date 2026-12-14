@@ -1,0 +1,8 @@
+<resources>
+    <string name="chart_dots">Mark samples</string>
+    <string name="chart_stepped">Step line</string>
+    <string name="chart_limit">Upper limit</string>
+    <string name="chart_limit_hint">Leave empty to remove the limit.</string>
+    <string name="chart_limit_invalid">Check the number and unit.</string>
+    <string name="chart_limit_alarm">Over limit</string>
+</resources>

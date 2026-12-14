@@ -82,9 +82,10 @@ class FileRecords(private val store: TextStore, private val file: String, privat
     // read gives what the file holds now, by id, or null where it cannot be read; it is called after the records are read, and a
     // copy of the app writes the file before its records, so the records never hold an edit the file does not: an entry another
     // copy removed or added meanwhile is neither brought back nor removed with a new stamp
-    suspend fun match(read: suspend () -> Map<String, JsonObject>?) {
-        val kept = store.read(name)?.let(::decode)
-        val entries = read() ?: return
+    suspend fun match(read: suspend (existing: Boolean) -> Map<String, JsonObject>?) {
+        val source = store.read(name)
+        val kept = source?.let(::decode)
+        val entries = read(source != null) ?: return
         kept?.maxOfOrNull { it.hlc }?.let(clock::observe)
         if (kept == null) keepOlder()
         // what the file held before its records were kept is older than any edit a device has stamped

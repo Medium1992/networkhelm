@@ -21,6 +21,7 @@ fun Services.withDemo(): Services = Services(
 fun demoRouters(): List<SavedRouter> = demoHosts.map { (platform, host) ->
     val access = when (platform) {
         Platform.RouterOs -> Access.RestSsl
+        Platform.SwOs -> Access.SwOs
         Platform.OpenWrt -> Access.OpenWrtUbusSsl
         Platform.Opnsense -> Access.Opnsense
         Platform.Pfsense -> Access.Pfsense

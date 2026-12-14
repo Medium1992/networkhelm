@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.shareIn
@@ -31,8 +32,83 @@ import kotlin.time.TimeSource
 fun Flow<ListEvent>.rows(): Flow<List<Item>> = filterNot { it is ListEvent.Progress }.runningFold(emptyList(), ::folded)
 
 // the rows of a table as they come: those a long read has given so far, then the whole table
-fun Flow<ListEvent>.rowsSoFar(): Flow<List<Item>> = filterNot { it is ListEvent.Progress && it.added.isEmpty() }.runningFold(emptyList()) { rows, event ->
-    if (event is ListEvent.Progress) (rows.associateBy { it.id } + event.added.associateBy { it.id }).values.toList() else folded(rows, event)
+fun Flow<ListEvent>.rowsSoFar(): Flow<List<Item>> = tableRows(Duration.ZERO).mapNotNull { it.items }.onStart { emit(emptyList()) }
+
+class TableRows(val items: List<Item>?, val progress: ListEvent.Progress?, val ids: List<String>? = null)
+
+private class PartialTable {
+    val rows = ArrayList<Item>()
+    val ids = ArrayList<String>()
+    private val positions = HashMap<String, Int>()
+
+    fun add(items: List<Item>) {
+        for (item in items) {
+            val at = positions[item.id]
+            if (at == null) {
+                positions[item.id] = rows.size
+                rows += item
+                ids += item.id
+            } else rows[at] = item
+        }
+    }
+
+    // a final page can change the order or repeat an id, in which case the table builds its own keys
+    fun finish(items: List<Item>): List<String>? {
+        if (items.size < ids.size) return null
+        for ((index, item) in items.withIndex()) {
+            if (index < ids.size) {
+                if (ids[index] != item.id) return null
+            } else {
+                if (positions.put(item.id, index) != null) return null
+                ids += item.id
+            }
+        }
+        return ids
+    }
+}
+
+fun Flow<ListEvent>.tableRows(period: Duration, time: TimeSource = TimeSource.Monotonic): Flow<TableRows> {
+    val updates = flow {
+        var rows = emptyList<Item>()
+        var partial: PartialTable? = null
+        var published: TimeMark? = null
+        collect { event ->
+            if (event is ListEvent.Progress) {
+                if (event.read == 0) {
+                    rows = emptyList()
+                    partial = null
+                    published = null
+                }
+                if (event.added.isEmpty()) {
+                    val page = partial
+                    if (page != null) rows = page.rows.toList()
+                    emit(TableRows(rows.takeIf { page != null }, event, page?.ids?.toList()))
+                    return@collect
+                }
+                val page = partial ?: PartialTable().also { partial = it }
+                page.add(event.added)
+                val elapsed = published?.elapsedNow()
+                if (period > Duration.ZERO && elapsed != null) {
+                    if (elapsed < period) return@collect
+                    if (page.rows.size - rows.size in 1 until rows.size / 8 && elapsed < period * 6) return@collect
+                }
+                published = time.markNow()
+                rows = page.rows.toList()
+                emit(TableRows(rows, event, page.ids.toList()))
+            } else {
+                val ids = if (event is ListEvent.Snapshot) partial?.finish(event.items) else null
+                partial = null
+                published = null
+                rows = folded(rows, event)
+                emit(TableRows(rows, null, ids))
+            }
+        }
+    }
+    if (period == Duration.ZERO) return updates
+    return updates.conflate().transform {
+        emit(it)
+        if (it.progress == null) delay(period)
+    }
 }
 
 private fun folded(rows: List<Item>, event: ListEvent): List<Item> =

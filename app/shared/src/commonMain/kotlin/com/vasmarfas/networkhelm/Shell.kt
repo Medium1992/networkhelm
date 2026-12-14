@@ -17,6 +17,7 @@ import com.vasmarfas.networkhelm.app.SavedRouters
 import com.vasmarfas.networkhelm.app.Services
 import com.vasmarfas.networkhelm.app.Snippets
 import com.vasmarfas.networkhelm.app.parseAddress
+import com.vasmarfas.networkhelm.demo.demoRouter
 import com.vasmarfas.networkhelm.journal.EditJournal
 import com.vasmarfas.networkhelm.journal.JournalingSession
 import com.vasmarfas.networkhelm.model.Platform
@@ -29,6 +30,8 @@ import com.vasmarfas.networkhelm.session.SshHostSession
 import com.vasmarfas.networkhelm.transport.TrustPolicy
 import com.vasmarfas.networkhelm.ui.connect.Picked
 import com.vasmarfas.networkhelm.ui.connect.RouterVersions
+import com.vasmarfas.networkhelm.ui.assistant.Assistant
+import com.vasmarfas.networkhelm.ui.fleet.Fleet
 import com.vasmarfas.networkhelm.ui.connect.TrustQuestions
 import com.vasmarfas.networkhelm.ui.main.DockerRegistries
 import com.vasmarfas.networkhelm.ui.main.DockerTemplates
@@ -75,6 +78,7 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
         get() = front
         set(value) {
             front = value
+            if (conversation.isInitialized()) assistant.followSelection()
             routers.getOrNull(value)?.takeIf { live.firstOrNull() !== it }?.let { tab ->
                 live.remove(tab)
                 live.add(0, tab)
@@ -86,6 +90,9 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     // the certificate of a service of synchronisation is asked about above every window, the window of synchronisation among them
     val syncQuestions = TrustQuestions()
     val settings = AppSettings(services.storage)
+    internal var guideStep by mutableStateOf<Int?>(null)
+    private var directed = false
+    val guideShown get() = guideStep != null
     var about by mutableStateOf(false)
     var settingsShown by mutableStateOf(false)
     val themeEditor = mutableStateOf<ThemeFile?>(null)
@@ -93,6 +100,7 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     var accessShown by mutableStateOf(false)
     var syncShown by mutableStateOf(false)
     val search = RouterSearch(scope)
+    internal var searchScope by mutableStateOf<List<RouterTab>?>(null)
     val snippets = Snippets(services.storage)
     internal val dockerTemplates = DockerTemplates(services.storage)
     internal val dockerRegistries = DockerRegistries(services.secrets)
@@ -100,7 +108,34 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     internal val synchronisation = Synchronisation(services, saved, snippets, settings, dockerTemplates, routerFiles, syncQuestions::ask)
     internal val syncAccess = SyncAccess(synchronisation) { syncShown = true }
     var searchShown by mutableStateOf(false)
+    var searchTarget by mutableStateOf<RouterTab?>(null)
     val versions = RouterVersions(services, scope)
+    private val devices = lazy { Fleet(this) }
+    internal val fleet by devices
+    internal val fleetAlerts: Int
+        get() = if (devices.isInitialized()) {
+            fleet.watching.count { fleet.samples[it]?.alarms(fleet.limit)?.isNotEmpty() == true } + fleet.profiles.alerts
+        } else 0
+    var fleetShown by mutableStateOf(false)
+    private val conversation = lazy { Assistant(this) }
+    internal val assistant by conversation
+    internal var assistantShown by mutableStateOf(false)
+    internal var toolHost by mutableStateOf<RouterTab?>(null)
+        private set
+    internal val toolTab get() = toolHost ?: routers.getOrNull(selected)
+    private var minimizedOnConnect by mutableStateOf(false)
+    internal var toolMinimized: Boolean
+        get() = toolTab?.workspace?.tool?.minimized ?: minimizedOnConnect
+        set(value) {
+            minimizedOnConnect = value
+            val workspace = toolTab?.workspace ?: return
+            val window = workspace.tool ?: return
+            if (value) workspace.minimize(window) else workspace.bringToFront(window)
+        }
+    private var chatSelected by mutableStateOf(false)
+    internal val chatInFront get() = assistantShown && (chatSelected || !fleetShown)
+    var toolRequest by mutableIntStateOf(0)
+        private set
     var versionsShown by mutableStateOf(false)
     var release by mutableStateOf<Release?>(null)
         private set
@@ -116,14 +151,44 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     var leaving by mutableStateOf<RouterTab?>(null)
         private set
     private var exit: (() -> Unit)? = null
-    // the packs are parsed by the first connection, not before the first window of the app
-    private val packs by lazy { bundledPacks().values }
+    private val packs get() = bundledPacks().values
 
     suspend fun checkRelease() {
         release = if (settings.current.checkUpdates) services.releases?.invoke()?.let { newerRelease(it, appVersion) } else null
     }
 
+    internal fun showFleet(host: RouterTab? = null) {
+        if (host != null && host !in apart) return
+        chatSelected = false
+        fleetShown = true
+        showTool(host)
+    }
+
+    internal fun showAssistant(host: RouterTab? = null) {
+        if (host != null && host !in apart) return
+        chatSelected = true
+        assistantShown = true
+        showTool(host)
+    }
+
+    private fun showTool(host: RouterTab?) {
+        toolHost = host
+        if (conversation.isInitialized()) assistant.followSelection()
+        toolMinimized = false
+        if (host == null) toolRequest++
+    }
+
+    internal suspend fun loadSettings() {
+        if (settings.load() && !directed && !canGoBack && routers.isEmpty() && picked == null) guideStep = 0
+    }
+
+    internal fun openDemo(host: String) {
+        fleetShown = false
+        add(checkNotNull(demoRouter(host)), host)
+    }
+
     fun add(session: DeviceSession, address: String, login: RouterOsLogin? = null) {
+        guideStep = null
         val journal = EditJournal()
         val host = if (session.device.platform == Platform.Ssh) RegistryLogins(session, dockerRegistries) else session
         routers += RouterTab(JournalingSession(host, journal, address), address, packs, services.storage, tables, journal, login, routerFiles, (session as? SshHostSession)?.password) { settings.current.tablesAsTabs }
@@ -131,6 +196,7 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     }
 
     fun pick(router: SavedRouter, connect: Boolean, typed: Boolean = false) {
+        guideStep = null
         picked = Picked(router, connect, typed)
         connectionsShown = false
         selected = routers.size
@@ -140,6 +206,8 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     // login, and an address no saved router has fills the connection screen as if it were typed there
     suspend fun open(launch: Launch): RouterTab? {
         val target = launch.saved ?: launch.address ?: return null
+        directed = true
+        guideStep = null
         saved.load()
         val known = saved.routers.value.firstOrNull { router ->
             (router.address.equals(target, ignoreCase = true) || launch.saved != null && router.comment.equals(target, ignoreCase = true)) &&
@@ -176,7 +244,10 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     }
 
     fun disconnect(tab: RouterTab) {
+        if (conversation.isInitialized() && assistant.target === tab) assistant.reset()
+        if (devices.isInitialized()) fleet.forget(tab)
         detached.removeAll { it.tab === tab }
+        if (toolHost === tab) toolHost = null
         apart.remove(tab)
         tab.tunnels.closeAll()
         tab.consoles.closeAll()
@@ -196,6 +267,7 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
         scope.launch {
             val held = (routers + apart).firstOrNull { tab -> tab.session.safeMode?.active?.catch { emit(false) }?.first() == true }
             if (held == null) {
+                if (devices.isInitialized()) fleet.stopAll()
                 exit()
             } else {
                 this@Shell.exit = exit
@@ -219,8 +291,10 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     }
 
     fun open(tab: RouterTab, hit: Finding.Hit) {
-        selected = routers.indexOf(tab).takeIf { it >= 0 } ?: return
+        if (tab in apart) searchTarget = tab else selected = routers.indexOf(tab).takeIf { it >= 0 } ?: return
         tab.openItem(tab.placeOf(hit.place.path).last(), hit.place.path, hit.item.id)
+        fleetShown = false
+        searchScope = null
         searchShown = false
     }
 
@@ -233,6 +307,7 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
     // the tab of a router leaves the main window for a window of its own with the same session, as a tab leaves the window of a browser
     fun separate(tab: RouterTab) {
         val place = routers.indexOf(tab).takeIf { it >= 0 } ?: return
+        if (toolTab === tab && (assistantShown || fleetShown)) toolHost = tab
         routers.removeAt(place)
         live.remove(tab)
         apart += tab
@@ -249,17 +324,24 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
 
     fun rejoin(tab: RouterTab) {
         if (!apart.remove(tab)) return
+        if (toolHost === tab) toolHost = null
         routers += tab
         selected = routers.size - 1
     }
 
     val canGoBack: Boolean
-        get() = about || settingsShown || toolsShown || accessShown || syncShown || searchShown || versionsShown || connectionsShown || snippetsShown ||
-            routers.getOrNull(selected)?.workspace?.windows?.isNotEmpty() == true
+        get() = guideShown || about || settingsShown || toolsShown || accessShown || syncShown || searchShown || versionsShown ||
+            (toolHost == null && !toolMinimized && (fleetShown || assistantShown)) || connectionsShown || snippetsShown ||
+            routers.getOrNull(selected)?.workspace?.windows?.any { !it.minimized } == true
 
     fun back() {
+        val workspace = routers.getOrNull(selected)?.workspace
         when {
-            searchShown -> searchShown = false
+            guideShown -> guideStep = guideStep?.takeIf { it > 0 }?.minus(1)
+            searchShown -> {
+                searchScope = null
+                searchShown = false
+            }
             versionsShown -> versionsShown = false
             snippetsShown -> snippetsShown = false
             accessShown -> accessShown = false
@@ -269,7 +351,11 @@ class Shell(val services: Services, val scope: CoroutineScope, val canDetach: Bo
             settingsShown -> settingsShown = false
             about -> about = false
             connectionsShown -> connectionsShown = false
-            else -> routers.getOrNull(selected)?.workspace?.let { workspace -> workspace.windows.lastOrNull()?.let(workspace::close) }
+            workspace?.tool != null && workspace.active !== workspace.tool -> workspace.active?.let(workspace::close)
+            toolHost == null && !toolMinimized && chatInFront -> assistant.back()
+            toolHost == null && !toolMinimized && fleetShown && fleet.sectionsShown -> fleet.sectionsShown = false
+            toolHost == null && !toolMinimized && fleetShown -> fleetShown = false
+            else -> workspace?.active?.let { workspace.close(it) }
         }
     }
 

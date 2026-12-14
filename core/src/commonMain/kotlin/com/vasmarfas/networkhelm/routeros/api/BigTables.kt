@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.update
 
 private const val PORTION = 2_000
 private const val PORTIONS = 16
+private const val PREVIEW = 128
 private const val TRIES = 5
 private const val PAUSE_MILLIS = 1_000L
 
@@ -40,7 +41,7 @@ internal class BigTables {
     suspend fun read(
         words: List<String>,
         menu: String?,
-        progress: suspend (Int, Int) -> Unit,
+        progress: TableProgress?,
         whole: suspend (List<String>) -> ApiResult,
         atOnce: suspend () -> List<Map<String, String>> = { whole(words).rows },
         portion: suspend (IntRange) -> List<Map<String, String>>?,
@@ -49,21 +50,26 @@ internal class BigTables {
         // rows asked for by their ids are no table to take in parts: a part would ask for rows a second time
         if (words.any { it.startsWith("=from=") }) return tried { whole(words) }
         val total = size(words, menu, whole) ?: return printed(words, whole, portion).also { if (it.rows.size > PORTION) small.update { menus -> menus - menu } }
-        val size = maxOf(PORTION, total / PORTIONS)
         val rows = LinkedHashMap<String, Map<String, String>>()
-        progress(0, total)
+        progress?.invoke(0, total, emptyList())
+        val preview = progress != null && total > PORTION * PORTIONS
         val known = widths.value[menu]
-        if (known != null && menu !in restless.value && fits(known, total, whole)) {
+        if (!preview && known != null && menu !in restless.value && fits(known, total, whole)) {
             unlessGone(atOnce)?.let { return ApiResult(it, emptyMap()) }
             restless.update { it + menu }
         }
-        for (from in 0 until total step size) {
-            val part = parted(from until from + size, portion)
+        val size = if (preview) (total - PREVIEW - 1) / (PORTIONS - 1) + 1 else maxOf(PORTION, total / PORTIONS)
+        var from = 0
+        while (from < total) {
+            val count = if (from == 0 && preview) PREVIEW else size
+            val read = from + minOf(count, total - from)
+            val part = parted(from until from + count, portion)
             if (part == null) {
                 small.update { it + menu }
                 return tried { whole(words) }
             }
-            if (from == 0 && known == null && part.isNotEmpty()) {
+            progress?.invoke(read, total, if (read < total) part else emptyList())
+            if (from == 0 && (preview || known == null) && part.isNotEmpty()) {
                 val width = part.sumOf { row -> row.entries.sumOf { (name, value) -> name.length + value.length + 6 } } / part.size
                 widths.update { it + (menu to width) }
                 if (menu !in restless.value && fits(width, total, whole)) {
@@ -72,7 +78,7 @@ internal class BigTables {
                 }
             }
             part.forEach { rows[it[".id"] ?: "#${rows.size}"] = it }
-            progress(minOf(from + size, total), total)
+            from = read
         }
         return ApiResult(rows.values.toList(), emptyMap())
     }

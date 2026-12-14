@@ -4,12 +4,15 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
+import com.vasmarfas.networkhelm.packs.PackQuery
+import com.vasmarfas.networkhelm.packs.QUERY_NO_COMMAND
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 private const val SET_RECORD = 0xFE0003L
 private const val ADD = 0xFE0005L
@@ -86,6 +89,53 @@ class NativeObjectWriteTest {
         assertEquals(listOf(0xFE0001 to M2Value.U32(10)), row.fieldsAfterTheHead())
         assertEquals(M2Value.U8(9), holder[M2Key.Command])
         assertEquals(emptyList(), holder.fieldsAfterTheHead())
+    }
+
+    @Test
+    fun anArrayActionAndASelectedQueryUseOnlyTheSelectedIds() = session { model, writer ->
+        val trigger = scripts.copy(doits = listOf(2), arrayCommands = listOf(2))
+        val field = PackNativeField("id", 0xFE0001, "multinumber", letter = "U", writable = true)
+        val pair = scripts.copy(query = PackQuery(false, listOf(field), 1, QUERY_NO_COMMAND, QUERY_NO_COMMAND, required = listOf("id")))
+        for (ids in listOf("", "*", "12", "*1,*1", "*1,", "*+1", "*100000000", "#0")) {
+            assertFailsWith<DeviceException> { model.act(trigger, 2, ids) }
+            assertFailsWith<DeviceException> { model.start(pair, mapOf("id" to ids)) }
+        }
+        assertFailsWith<DeviceException> { model.act(trigger, 2, null) }
+        assertFailsWith<DeviceException> { model.start(pair, emptyMap()) }
+        assertEquals(0, writer.asked.size)
+        model.act(trigger, 2, "*A,*12")
+        model.start(pair, mapOf("id" to "*F"))
+        assertEquals(2, writer.asked.size)
+        assertEquals(listOf(10L, 18L), writer.asked.first().numbers(0xFE0001)?.toList())
+        assertEquals(listOf(15L), writer.asked.last().numbers(0xFE0001)?.toList())
+    }
+
+    @Test
+    fun labelsKeepTheirOrderAndOperatorsInsideTheMessageArray() {
+        val parts = listOf(PackNativeField("Label", 0, "string", letter = "s"), PackNativeField("+", 2, "bool"), PackNativeField("-", 3, "bool"))
+        val field = PackNativeField("labels", 0x2012, "tags", letter = "M", parts = parts, writable = true)
+        val text = "floor, east\n+lab\n-backup\n=-special"
+        val value = encoded(field, text, null).single().second as M2Value.Messages
+        assertEquals(listOf(0), value.value.first().fields.map { it.key })
+        assertEquals(M2Value.Bool(true), value.value[1][2])
+        assertEquals(M2Value.Bool(true), value.value[2][3])
+        assertEquals(M2Value.Text("-special"), value.value.last()[0])
+        assertEquals(text, written(field, value, null))
+        for (invalid in listOf("", "+", "office\n\nlab", "office\n", "- ")) {
+            assertFailsWith<DeviceException> { encoded(field, invalid, null) }
+        }
+    }
+
+    @Test
+    fun aLabelMayShareItsKeyWithAnOperatorOfAnotherType() {
+        val label = PackNativeField("Label", 2, "string", letter = "s")
+        val plus = PackNativeField("+", 2, "bool", letter = "b")
+        val field = PackNativeField("labels", 0x2012, "tags", letter = "M", parts = listOf(label, plus), writable = true)
+        val value = encoded(field, "+office", null).single().second
+        assertEquals("+office", written(field, value, null))
+        val missing = PackNativeField("labels", 0x2012, "tags", letter = "M", writable = true)
+        assertFailsWith<DeviceException> { encoded(missing, "+office", null) }
+        assertNull(written(missing, value, null))
     }
 
     @Test

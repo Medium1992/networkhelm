@@ -380,4 +380,44 @@ class LinuxHostTest {
         val host = Host(emptyList())
         assertSame(host, posixSsh(host))
     }
+
+    @Test
+    fun socketsWithTheSameEndpointsGetDistinctIds() {
+        val rows = parseSockets(
+            "udp UNCONN 0 0 224.0.0.251:5353 0.0.0.0:* users:((\"chrome\",pid=101,fd=9))\n" +
+                "udp UNCONN 0 0 224.0.0.251:5353 0.0.0.0:* users:((\"avahi-daemon\",pid=202,fd=12))\n" +
+                "udp UNCONN 0 0 224.0.0.251:5353 0.0.0.0:*\n",
+        )
+        assertEquals(
+            listOf(
+                "udp 224.0.0.251:5353 0.0.0.0:*",
+                "udp 224.0.0.251:5353 0.0.0.0:*#2",
+                "udp 224.0.0.251:5353 0.0.0.0:*#3",
+            ),
+            rows.map { it.id },
+        )
+        assertEquals("chrome (101)", rows[0]["process"])
+        assertEquals("avahi-daemon (202)", rows[1]["process"])
+    }
+
+    @Test
+    fun routesWithDifferentSourcesStaySeparateAndCannotBeChangedWithoutTheSource() = runTest {
+        val host = Host(listOf(
+            "ip -j link show lo" to "[]",
+            "ip -j -6 route show table all" to """[{"dst":"default","from":"2001:db8:1::/64","dev":"eth0","gateway":"fe80::1"},{"dst":"default","from":"2001:db8:2::/64","dev":"eth0","gateway":"fe80::1"}]""",
+        ))
+        val session = SshHostSession(host, device, linux = true)
+        val rows = session.rows("ipv6/route")
+        assertEquals(2, rows.distinctBy { it.id }.size)
+        val path = MenuPath.parse("ipv6/route")
+        assertEquals(ErrorCategory.Unsupported, assertFailsWith<DeviceException> { session.remove(path, listOf(rows.first().id)) }.category)
+        assertEquals(ErrorCategory.Unsupported, assertFailsWith<DeviceException> { session.set(path, rows.last().id, mapOf("metric" to "4")) }.category)
+    }
+
+    @Test
+    fun journalRecordsWithoutCursorsCanShareAMicrosecond() {
+        val line = """{"__REALTIME_TIMESTAMP":"1792766506000000","MESSAGE":"test"}"""
+        assertEquals(2, (0..1).mapNotNull { journalEntry(line, "+0000", it) }.distinctBy { it.id }.size)
+        assertEquals(null, journalEntry("[]", "+0000"))
+    }
 }

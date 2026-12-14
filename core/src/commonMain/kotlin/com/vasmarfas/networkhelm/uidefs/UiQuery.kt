@@ -36,10 +36,10 @@ private val risky = setOf(
 
 // the windows of the router that run a query or an action, made into packs; a window of an entry that has no other window of its own stands for the entry,
 // the others are hidden packs that the buttons of their entry open
-fun uiQueries(entries: List<UiNode>, facts: RouterFacts?): List<Pack> {
+fun uiQueries(entries: List<UiNode>, facts: RouterFacts?, linked: Set<String> = emptySet()): List<Pack> {
     val handled = handlers(entries.flatMap { entry -> entry.children.filter { it.kind == "map" } })
     val taken = HashSet<String>()
-    return entries.filter { entry -> entry.shown(facts) && (!entry.flag("nonpublic") || entry.attrs["owner"] != null) }.flatMap { entry ->
+    return entries.filter { entry -> entry.shown(facts) && (!entry.flag("nonpublic") || entry.attrs["owner"] != null || entry.name in linked) }.flatMap { entry ->
         entry.children.filter { it.tool() }.mapNotNull { tool -> queryPack(entry, tool, handled, facts, taken) }
     }
 }
@@ -56,7 +56,9 @@ private class Names {
     }
 }
 
-private fun queryPack(entry: UiNode, tool: UiNode, handled: Map<List<Long>, UiNode>, facts: RouterFacts?, taken: MutableSet<String>): Pack? {
+internal fun UiNode.requestFields() = if (kind == "action" || kind == "query") attrs["request"]?.let(::uiNodes).orEmpty() else children
+
+private fun queryPack(entry: UiNode, tool: UiNode, handled: UiReferences, facts: RouterFacts?, taken: MutableSet<String>): Pack? {
     val handler = tool.handler() ?: return null
     val title = tool.label ?: return null
     if (!tool.shown(facts)) return null
@@ -66,12 +68,27 @@ private fun queryPack(entry: UiNode, tool: UiNode, handled: Map<List<Long>, UiNo
     val start = if (once) tool.number("cmd") ?: tool.number("setcmd") ?: return null else tool.number("startcmd") ?: START
     val names = Names()
 
-    val form = uiForm(UiNode("request", emptyMap(), (if (once) tool.children else tool.attrs["request"]?.let(::uiNodes).orEmpty()).map(::plain)))
+    val fields = tool.requestFields()
+    val selections = fields.filter { it.flag("nonpublic") && it.text("id") == ROW_IDS }
+    if (selections.size > 1) return null
+    val selected = selections.singleOrNull()
+    if (selected != null) {
+        if (fields.any { it.text("id") == ROW_ID }) return null
+        val linked = entry.children.any { window ->
+            window.kind == "map" && window.handler() == handler && window.children.any { button ->
+                button.kind == "contextmenu" && button.text("open") == entry.name && button.text("tab") == title &&
+                    !button.flag("hide") && !button.flag("nonpublic") && !button.flag("globalbutton") && button.selects(selected.name)
+            }
+        }
+        if (!linked) return null
+    }
+    val form = uiForm(UiNode("request", emptyMap(), fields.map(::plain)))
     val request = LinkedHashMap<String, PackNativeField>()
     val placed = LinkedHashMap<UiField, String>()
     val notes = LinkedHashMap<String, String>()
     val byNode = HashMap<UiNode, PackNativeField>()
     for (field in form.tabs.flatMap { tab -> tab.items.filterNotNull() }) {
+        if (field.readonly && (field.node.text("id") == ROW_IDS || field.node.kind == "tags")) continue
         val name = names.of(field.label) ?: continue
         if (field.node.flag("note")) {
             notes[name] = field.label
@@ -83,10 +100,24 @@ private fun queryPack(entry: UiNode, tool: UiNode, handled: Map<List<Long>, UiNo
         placed[field] = name
         byNode[field.node] = native
     }
+    if (fields.any { needed -> needed.needsLabels() && byNode.keys.none { node -> node.text("id") == needed.text("id") && node.needsLabels() } }) return null
+    if (selected == null && fields.any { it.text("id") == ROW_IDS && !it.flag("opt") } && placed.keys.none { it.node.text("id") == ROW_IDS && !it.readonly }) return null
     // the row a command window works on goes in the field id the description keeps out of sight, which the menu of the row fills
-    if (once) {
-        tool.children.firstOrNull { it.flag("nonpublic") && (it.name == "id" || it.text("id") == ROW_ID) }?.let { node ->
-            names.of("id")?.let { name -> nativeField(UiField("id", node.kind.orEmpty(), false, null, node), name, handled, editable = true)?.let { request[name] = it } }
+    val required = ArrayList<String>()
+    if (selected != null) {
+        if (selected.kind != "multinumber" || !tool.flag("hide") || "id" in request || request.values.any { it.key == 0xFE0001 }) return null
+        if (selected.children.isNotEmpty() && selected.children.singleOrNull()?.kind != "number") return null
+        val native = nativeField(UiField("id", "multinumber", false, null, selected), "id", handled, editable = true) ?: return null
+        if (!native.writable) return null
+        request["id"] = native
+        required += "id"
+    }
+    fields.firstOrNull { it !== selected && it.flag("nonpublic") && (it.text("id") == ROW_ID || once && it.name == "id") }?.let { node ->
+        val name = names.of("id") ?: return null
+        val id = if (node.text("id") == ROW_ID) UiNode("number", node.attrs - "values", emptyList()) else node
+        nativeField(UiField("id", id.kind.orEmpty(), false, null, id), name, handled, editable = true)?.let {
+            request[name] = it
+            required += name
         }
     }
     val only = ArrayList<PackCondition>()
@@ -97,15 +128,15 @@ private fun queryPack(entry: UiNode, tool: UiNode, handled: Map<List<Long>, UiNo
         gate(name, depends)?.let { only += it }
     }
     val labels = LinkedHashMap<String, String>()
+    if (selected != null) labels["id"] = fields.firstOrNull { it.text("id") == ROW_IDS && it.flag("ro") }?.label ?: selected.label ?: "ID"
     val defaults = LinkedHashMap<String, String>()
     val optional = ArrayList<String>()
-    val required = ArrayList<String>()
     for ((field, name) in placed) {
         if (name in notes) continue
         labels[name] = captioned(field.label, field.node)
         defaultText(request.getValue(name), field.node)?.let { defaults[name] = it }
         if (field.node.kind == "opt" || field.node.flag("opt")) optional += name
-        if (field.node.flag("req")) required += name
+        if (field.node.flag("req") || field.node.needsLabels() || field.node.text("id") == ROW_IDS && name !in optional) required += name
     }
 
     val result = uiForm(UiNode("result", emptyMap(), if (once) emptyList() else tool.children))
@@ -160,6 +191,7 @@ private fun queryPack(entry: UiNode, tool: UiNode, handled: Map<List<Long>, UiNo
         action, request.values.toList(), start, if (once) QUERY_NO_COMMAND else tool.number("cancelcmd") ?: CANCEL,
         if (once) QUERY_NO_COMMAND else if (action) tool.number("pollcmd") ?: POLL else tool.number("getallcmd") ?: GET_ALL,
         tool.number("autorefresh") ?: REFRESH, tool.number("autolimit")?.takeIf { it in 1..LIMIT_MOST }?.toInt(), uptime, optional, required, results, status, tool.text("confirm"), notes, once || tool.flag("autoclose"),
+        risky = handler.joinToString(",") + ":" + title in risky,
     )
     val tabs = formTabs(form) { item, _ -> listOfNotNull(placed[item]) }
     fun of(kinds: Set<String>) = read.values.filter { it.kind in kinds || it.kind == "tuple" && it.parts.isNotEmpty() && it.parts.all { part -> part.kind in kinds } }.map { it.name }
@@ -173,7 +205,7 @@ private fun queryPack(entry: UiNode, tool: UiNode, handled: Map<List<Long>, UiNo
         bytes = of(byteSizes),
         kibi = of(kibiSizes),
         groups = of(groupedNumbers),
-        confirm = tool.text("confirm") != null || handler.joinToString(",") + ":" + title in risky,
+        confirm = query.confirmStart,
         native = PackNative(handler, read.values.toList(), query = query),
     )
     val group = entry.text("group") ?: entry.text("section")
@@ -202,6 +234,8 @@ private fun plain(node: UiNode): UiNode = when {
     else -> UiNode(node.kind, node.attrs, node.children.map(::plain))
 }
 
+private fun UiNode.needsLabels() = kind == "tags" && (flag("req") || (number("min") ?: 0) > 0)
+
 private fun keyOf(handler: List<Long>, action: Boolean, command: Long, title: String, taken: MutableSet<String>): String {
     val base = NATIVE_PATHS + "/" + handler.joinToString("/") + "/" + (if (action) "a" else "q") + command
     if (taken.add(base)) return base
@@ -222,10 +256,10 @@ private fun PackNativeField.reshaped(strip: Boolean): PackNativeField = PackNati
 // a field stands in the form while the fields the router names hold the values it names
 private fun gate(name: String, depends: List<Map<String, String>>): PackCondition? {
     val first = depends.firstOrNull() ?: return null
-    if (depends.size == 1) return PackCondition(listOf(name), first.mapValues { listOf(it.value) }, hide = true)
+    if (depends.size == 1) return PackCondition(listOf(name), first.mapValues { gateValues(it.value) }, hide = true)
     val key = first.keys.singleOrNull() ?: return null
     if (depends.any { it.keys != first.keys }) return null
-    return PackCondition(listOf(name), mapOf(key to depends.map { it.getValue(key) }), hide = true)
+    return PackCondition(listOf(name), mapOf(key to depends.flatMap { gateValues(it.getValue(key)) }), hide = true)
 }
 
 private fun defaultText(field: PackNativeField, node: UiNode): String? {
@@ -300,7 +334,7 @@ fun withQueries(packs: List<Pack>, bundled: Collection<Pack>): List<Pack> {
             val shown = base.paths[at] ?: continue
             val link = PackLink(query.window.title, key)
             // a query a menu of the row or a button opens already, as Change Password of Users, gets no link of its own
-            if ((shown.menu + shown.links).none { it.path == key }) {
+            if (spec.query?.selectedRows != true && (shown.menu + shown.links).none { it.path == key }) {
                 val grown = base.changed(base.paths + (at to shown.copy(links = shown.links.filter { it.title != link.title } + link)))
                 if (owner != null) kept[owner] = grown else linked[menu] = grown
             }

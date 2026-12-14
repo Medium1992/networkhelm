@@ -23,6 +23,7 @@ import com.vasmarfas.networkhelm.session.NativeRun
 import com.vasmarfas.networkhelm.session.NativeSide
 import com.vasmarfas.networkhelm.session.QUERY_END
 import com.vasmarfas.networkhelm.session.QUERY_PASS
+import com.vasmarfas.networkhelm.transport.RequestOutcomeUnknownException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -138,6 +139,19 @@ class NativeQueryWindowsTest {
         NativeSide { Link(calls, "c${made.size + 1}", gate).also { setup(made.size, it); made += it } }
 
     private fun windows(objects: NativeObjects) = NativeWindows(NativeSide { objects }, { 8291 }, 1.seconds)
+
+    @Test
+    fun anActionWithAnEmptyRequiredTargetNeverStarts() = runTest {
+        val calls = mutableListOf<String>()
+        val target = PackNativeField("id", 0xFE0001, "number", writable = true)
+        val command = spec.copy(query = assertNotNull(spec.query).copy(request = listOf(target), required = listOf("id")))
+        val windows = windows(Objects(calls))
+        for (values in listOf(emptyMap(), mapOf("id" to " "))) {
+            val error = assertFailsWith<DeviceException> { windows.query(command, values).toList() }
+            assertEquals(ErrorCategory.ArgumentValue, error.category)
+        }
+        assertTrue(calls.isEmpty())
+    }
 
     private fun log(vararg rows: Item) = NativeRead(rows.toList(), snapshot = false, finished = false)
 
@@ -295,6 +309,32 @@ class NativeQueryWindowsTest {
         assertEquals(listOf("*0"), windows.query(spec, emptyMap()).take(1).toList().map { it.id })
         assertEquals(2, made.size)
         assertEquals(listOf("c2 start", "c2 cancel"), calls)
+    }
+
+    @Test
+    fun aLostReplyDoesNotRepeatAnActionOrAConfirmedRequest() = runTest {
+        val regular = assertNotNull(spec.query)
+        val id = PackNativeField("id", 0xFE0001, "multinumber", letter = "U", writable = true)
+        val labels = PackNativeField("labels", 0x2012, "tags", letter = "M", writable = true)
+        val commands = listOf(
+            regular.copy(action = true),
+            regular.copy(start = 9, cancel = QUERY_NO_COMMAND, poll = QUERY_NO_COMMAND),
+            regular.copy(risky = true),
+            regular.copy(confirm = "Apply?"),
+            regular.copy(request = listOf(id), required = listOf("id")),
+            regular.copy(request = listOf(labels), required = listOf("labels")),
+        )
+        for (command in commands) {
+            val calls = mutableListOf<String>()
+            val made = mutableListOf<Link>()
+            val windows = NativeWindows(links(calls, made) { at, link -> link.failStart = at == 0 }, { 8291 }, 1.seconds, testTimeSource)
+            val error = assertFailsWith<RequestOutcomeUnknownException> {
+                windows.query(spec.copy(query = command), mapOf("id" to "*1", "labels" to "lab")).take(1).toList()
+            }
+            assertEquals(ErrorCategory.ConnectionLost, error.category)
+            assertEquals(1, made.size)
+            assertTrue(calls.isEmpty())
+        }
     }
 
     @Test

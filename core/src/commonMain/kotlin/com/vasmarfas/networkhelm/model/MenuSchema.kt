@@ -170,7 +170,7 @@ sealed interface ValueType {
 
     @Serializable
     @SerialName("many")
-    data class Many(val element: ValueType, val separator: String = ",", val negatable: Boolean = false) : ValueType
+    data class Many(val element: ValueType, val separator: String = ",", val negatable: Boolean = false, val prefixes: List<String> = emptyList()) : ValueType
 
     @Serializable
     @SerialName("time-window")

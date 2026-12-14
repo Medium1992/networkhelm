@@ -26,11 +26,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
-import kotlin.concurrent.Volatile
+import kotlinx.coroutines.flow.update
 import kotlin.io.encoding.Base64
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -64,8 +65,7 @@ class SshHostSession(
     private val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     // the rows a table that shows its commands gave last, for the command of an edit of one of them
-    @Volatile
-    private var seen: Map<String, List<Item>> = emptyMap()
+    private val seen = MutableStateFlow<Map<String, List<Item>>>(emptyMap())
 
     private suspend fun table(path: MenuPath): HostTable? = if (linux) host.tables[path.toString()]?.takeIf { it.present() } else null
 
@@ -75,7 +75,7 @@ class SshHostSession(
         val shown = (if (linux) host.tables[path.toString()]?.shown else null) ?: return null
         // a value the host would refuse, as a form half filled in has, makes no command yet
         return try {
-            shown(kind, ids, values, seen[path.toString()].orEmpty().filter { it.id in ids })
+            shown(kind, ids, values, seen.value[path.toString()].orEmpty().filter { it.id in ids })
         } catch (e: DeviceException) {
             null
         }
@@ -87,8 +87,15 @@ class SshHostSession(
     override suspend fun outline(path: MenuPath): MenuSchema = schema(path, full = false)
 
     private suspend fun schema(path: MenuPath, full: Boolean): MenuSchema = calls {
-        val known = listOf(FILES) + if (linux) host.tables.filter { it.value.present() }.keys.map(MenuPath::parse) else emptyList()
-        val children = known.flatMap { key -> (1..key.segments.size).map { MenuPath(key.segments.take(it)) } }.filter { it.parent == path }.map { it.segments.last() }.distinct().sorted()
+        val prefix = if (path == MenuPath.Root) "" else "$path/"
+        val children = buildSet {
+            if (path == MenuPath.Root) add(FILES.toString())
+            if (linux) for ((key, source) in host.tables) {
+                if (!key.startsWith(prefix)) continue
+                val child = key.substring(prefix.length).substringBefore('/')
+                if (child !in this && source.present()) add(child)
+            }
+        }.sorted()
         val table = if (path == FILES) null else table(path)
         when {
             path == FILES -> MenuSchema(path, NodeKind.List, emptyList(), listOf("print", "remove"), FILE_FIELDS.map { Argument(it, ValueType.Text(), readOnly = true) })
@@ -127,7 +134,7 @@ class SshHostSession(
     private suspend fun read(path: MenuPath): List<Item> {
         if (path == FILES) return files.read()
         val table = table(path) ?: throw DeviceException(ErrorCategory.MissingItem, "$path is not on this host")
-        return table.read().also { rows -> if (table.shown != null) seen = seen + (path.toString() to rows) }
+        return table.read().also { rows -> if (table.shown != null) seen.update { it + (path.toString() to rows) } }
     }
 
     override suspend fun add(path: MenuPath, values: Map<String, String>): String = changing { (writable(path).add ?: throw readOnly(path))(values) }

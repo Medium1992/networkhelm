@@ -3,16 +3,19 @@ package com.vasmarfas.networkhelm.miknative
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.LINK_LOST
+import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.session.Backoff
 import com.vasmarfas.networkhelm.session.NativeObjects
 import com.vasmarfas.networkhelm.session.NativeSide
 import com.vasmarfas.networkhelm.ssh.ExecResult
 import com.vasmarfas.networkhelm.ssh.SftpClient
 import com.vasmarfas.networkhelm.ssh.ShellChannel
+import com.vasmarfas.networkhelm.ssh.SshLink
 import com.vasmarfas.networkhelm.ssh.SshSession
 import com.vasmarfas.networkhelm.transport.ByteStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
@@ -20,13 +23,20 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 class NativeSsh private constructor(
-    private var connection: NativeConnection,
+    connection: NativeConnection,
     private val password: String,
     private val open: suspend () -> NativeConnection,
     private val backoff: Backoff,
     private val radius: Boolean,
 ) : SshSession {
+    private class Link(val connection: NativeConnection) : SshLink() {
+        override val connected get() = connection.alive
+    }
+
     private val lock = Mutex()
+
+    @Volatile
+    private var link = Link(connection)
 
     @Volatile
     private var closed = false
@@ -56,25 +66,44 @@ class NativeSsh private constructor(
 
     override val fileStore = true
 
-    override val connected get() = connection.alive
+    override val connected get() = link.connected
+
+    override val writeContext: SshLink? get() = link.takeIf { !closed && it.connected }
 
     // the windows go over the connection of the console as WinBox keeps one for everything, so the router computes one login; the console closes it
-    fun side(port: Int? = null) = object : NativeSide {
+    fun side(port: Int? = null, direct: Boolean = false) = object : NativeSide {
         override val sessionPort = port
+        override val directTcp = direct
 
-        override suspend fun open(port: Int): NativeObjects = NativeObjectModel(live(), owned = false)
+        override suspend fun open(port: Int): NativeObjects {
+            val owner = live()
+            val objects = NativeObjectModel(owner, owned = false, directTcp = direct)
+            return object : NativeObjects by objects {
+                override suspend fun change(spec: PackNative, id: String?, values: Map<String, String?>) {
+                    pinned(owner)
+                    objects.change(spec, id, values)
+                }
+            }
+        }
     }
 
     override fun close() {
         closed = true
-        connection.close()
+        link.connection.close()
+    }
+
+    private suspend fun pinned(owner: NativeConnection): Boolean {
+        val expected = currentCoroutineContext()[SshLink] ?: return false
+        if (expected !== writeContext || owner !== link.connection) throw DeviceException(ErrorCategory.ConnectionLost, LINK_LOST)
+        return true
     }
 
     private suspend fun live(): NativeConnection = lock.withLock {
-        if (!connection.alive && !closed) {
+        if (pinned(link.connection)) return@withLock link.connection
+        if (!link.connected && !closed) {
             backoff.lost(DeviceException(ErrorCategory.ConnectionLost, "the router closed the connection"))
-            connection = try {
-                backoff.opening(open)
+            link = try {
+                Link(backoff.opening(open))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: DeviceException) {
@@ -85,10 +114,10 @@ class NativeSsh private constructor(
             }
         }
         if (closed) {
-            connection.close()
+            link.connection.close()
             throw DeviceException(ErrorCategory.ConnectionLost, "the session is closed")
         }
-        connection
+        link.connection
     }
 
     private fun unsupported(what: String) = DeviceException(ErrorCategory.Unsupported, "the native channel has no $what")

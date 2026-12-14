@@ -21,16 +21,21 @@ import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.bundledMenu
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.packs.packName
+import com.vasmarfas.networkhelm.routeros.api.ApiClient
 import com.vasmarfas.networkhelm.routeros.api.ApiConnectionClosedException
+import com.vasmarfas.networkhelm.routeros.api.ApiLink
 import com.vasmarfas.networkhelm.routeros.api.ApiTrapException
 import com.vasmarfas.networkhelm.routeros.api.RouterOsClient
 import com.vasmarfas.networkhelm.routeros.api.RouterOsLink
+import com.vasmarfas.networkhelm.routeros.api.TableProgress
 import com.vasmarfas.networkhelm.routeros.api.apiQuery
 import com.vasmarfas.networkhelm.routeros.api.call
 import com.vasmarfas.networkhelm.routeros.api.gone
 import com.vasmarfas.networkhelm.routeros.console.ConsoleClient
 import com.vasmarfas.networkhelm.routeros.console.Dialect
 import com.vasmarfas.networkhelm.routeros.console.LINE_LIMIT
+import com.vasmarfas.networkhelm.routeros.rest.RestClient
+import com.vasmarfas.networkhelm.routeros.rest.RestLink
 import com.vasmarfas.networkhelm.routeros.schema.InspectSchema
 import com.vasmarfas.networkhelm.routeros.schema.MemorySchemaCache
 import com.vasmarfas.networkhelm.routeros.schema.PrintSchema
@@ -41,9 +46,12 @@ import com.vasmarfas.networkhelm.session.NativeSide
 import com.vasmarfas.networkhelm.session.SafeMode
 import com.vasmarfas.networkhelm.session.TextStore
 import com.vasmarfas.networkhelm.session.keep
+import com.vasmarfas.networkhelm.session.peek
 import com.vasmarfas.networkhelm.session.rounds
+import com.vasmarfas.networkhelm.ssh.SshLink
 import com.vasmarfas.networkhelm.ssh.SshService
 import com.vasmarfas.networkhelm.ssh.SshSession
+import com.vasmarfas.networkhelm.sync.recordId
 import com.vasmarfas.networkhelm.transport.RequestOutcomeUnknownException
 import com.vasmarfas.networkhelm.uidefs.UiMembers
 import com.vasmarfas.networkhelm.uidefs.UiSchema
@@ -53,7 +61,7 @@ import com.vasmarfas.networkhelm.uidefs.decodeUiPacks
 import com.vasmarfas.networkhelm.uidefs.encodeUiMirrors
 import com.vasmarfas.networkhelm.uidefs.encodeUiPacks
 import com.vasmarfas.networkhelm.uidefs.files
-import com.vasmarfas.networkhelm.uidefs.loadUiEntries
+import com.vasmarfas.networkhelm.uidefs.loadUiDescriptions
 import com.vasmarfas.networkhelm.uidefs.loadUiList
 import com.vasmarfas.networkhelm.uidefs.nativeUiFiles
 import com.vasmarfas.networkhelm.uidefs.routerFirst
@@ -67,8 +75,10 @@ import com.vasmarfas.networkhelm.uidefs.withQueries
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -86,11 +96,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+
+class ReadyWindows(val show: suspend (List<Pack>) -> Unit) : AbstractCoroutineContextElement(ReadyWindows) {
+    companion object Key : CoroutineContext.Key<ReadyWindows>
+}
 
 class RouterOsSession(
     private val client: RouterOsClient,
@@ -105,6 +121,7 @@ class RouterOsSession(
 ) : DeviceSession {
 
     private val nativeWindows = NativeWindows(native, ::nativePort, pollInterval)
+    private val sharedNative = native?.sessionPort != null && client is ConsoleClient
 
     // the menus whose window of the WinBox port the console disagreed with, the fields each one was checked on,
     // and those whose hidden rows the console was seen to hide
@@ -174,6 +191,17 @@ class RouterOsSession(
 
     override suspend fun outline(path: MenuPath): MenuSchema = deviceErrors { nativeSchema(path, lists = false) ?: outlined(path) }
 
+    override suspend fun has(path: MenuPath): Boolean {
+        if (nativeWindows.stands(path)) return nativeWindows.spec(path) != null
+        if (inspect == null) return super.has(path)
+        return try {
+            deviceErrors { inspect.has(path) }
+        } catch (e: DeviceException) {
+            if (e.category != ErrorCategory.MissingItem) throw e
+            false
+        }
+    }
+
     override fun nativeStands(path: MenuPath) = nativeWindows.stands(path)
 
     // with the forms from the descriptions a window asks the console little, at its first opening, as WinBox does, and nothing is warmed
@@ -184,6 +212,11 @@ class RouterOsSession(
     }
 
     override suspend fun ownWindows() = winBox && inspect != null && nativeWindows.usable()
+
+    override suspend fun initialInterfaces(): List<Item> {
+        if (!winBox || !ownWindows || client !is ConsoleClient) return emptyList()
+        return listedRates(emptyList()).orEmpty().values.filter { !it["name"].isNullOrBlank() }
+    }
 
     override var passwordExpired = client.passwordExpired
         private set
@@ -203,52 +236,75 @@ class RouterOsSession(
 
     override suspend fun packs(store: TextStore?): List<Pack> = deviceErrors {
         release = store?.takeIf { mirrors != null }
-        released = decodeAgreements(release?.read(releaseName))
+        released = decodeAgreements(release?.peek(releaseName))
         val schema = inspect ?: return@deviceErrors emptyList()
         val natively = nativeWindows.usable()
         // the descriptions come over the WinBox port as WinBox takes them, and from the web server where that port cannot give them
         val native = nativeUiFiles(nativeWindows::resource).takeIf { natively }
-        val (described, files) = native?.let { from -> loadUiList(from)?.let { from to it } }
+        val (listed, detected) = coroutineScope {
+            val facts = if (natively) async { nativeWindows.facts() } else null
+            val list = native?.let { from -> loadUiList(from)?.let { from to it } }
+            list to facts?.await()
+        }
+        val (described, files) = listed
             ?: web?.let { access -> webPort()?.let { port -> access.files(port) } }?.let { from -> loadUiList(from)?.let { from to it } }
             ?: return@deviceErrors emptyList()
         val running = RouterOsVersion.parse(device.version)
-        val bundled = bundledPacks().values.filter { it.platform == Platform.RouterOs.packName && running?.within(it.since, it.until) != false }
-        // ipv6 is part of the main package from RouterOS 7; the other names the descriptions ask for have no known source and stay out
-        val facts = if (natively) nativeWindows.facts()?.copy(addons = if ((running?.major ?: 0) >= 7) listOf("ipv6") else emptyList()) else null
-        // with the forms from the descriptions every window is the router's own, read and written over the WinBox port as WinBox does, and the console is asked nothing
         val windowsOnly = winBox && natively
+        val bundled = if (windowsOnly) emptyList() else bundledPacks().values.filter { it.platform == Platform.RouterOs.packName && running?.within(it.since, it.until) != false }
+        // ipv6 is part of the main package from RouterOS 7; the other names the descriptions ask for have no known source and stay out
+        val facts = detected?.copy(addons = if ((running?.major ?: 0) >= 7) listOf("ipv6") else emptyList())
+        // with the forms from the descriptions every window is the router's own, read and written over the WinBox port as WinBox does, and the console is asked nothing
         ownWindows = windowsOnly
-        val state = "${device.id.orEmpty()} ${device.version} ${device.packages.sorted()} ${uiState(files)} ${encodeUiPacks(bundled).hashCode()} $UI_PACKS $natively $facts $windowsOnly"
-        val name = "ui-packs-${state.hashCode().toUInt().toString(16)}.json"
-        val mirrorsName = "ui-mirrors-${state.hashCode().toUInt().toString(16)}.json"
-        val verdictsName = "ui-verdicts-$UI_VERDICTS-${state.hashCode().toUInt().toString(16)}.json"
+        val state = "${device.id.orEmpty()} $build ${uiState(files)} ${encodeUiPacks(bundled).hashCode()} $UI_PACKS $natively $facts $windowsOnly"
+        val key = recordId(state)
+        val name = "ui-packs-$key.json"
+        val mirrorsName = "ui-mirrors-$key.json"
+        val verdictsName = "ui-verdicts-$UI_VERDICTS-$key.json"
         suspend fun standing(all: List<Pack>, inherited: Map<String, PackNative>): List<Pack> {
-            val known = store?.read(verdictsName)?.let(::decodeVerdicts)
+            val known = store?.peek(verdictsName)?.let(::decodeVerdicts)
             var checked = false
-            val alive = nativeWindows.alive(all, known) { fresh ->
+            val preview = currentCoroutineContext()[ReadyWindows]?.takeIf { windowsOnly }
+            val early: (suspend (List<Pack>) -> Unit)? = if (preview == null) null else { ready ->
+                val shown = withQueries(ready, bundled)
+                nativeWindows.keep(shown)
+                preview.show(shown)
+            }
+            val alive = nativeWindows.alive(all, known, early) { fresh ->
                 checked = true
                 store?.keep(verdictsName, encodeVerdicts(fresh))
             }
             // the windows stand as a check made before found them, and are checked again beside the reads for the next connect
             if (known != null && !checked) {
                 scope?.launch {
+                    // restored windows get the channel before the background checks
+                    delay(1.seconds)
                     try {
-                        nativeWindows.recheck(all)?.let { store.keep(verdictsName, encodeVerdicts(it)) }
+                        nativeWindows.recheck(all, known)?.let { store.keep(verdictsName, encodeVerdicts(it)) }
                     } catch (e: DeviceException) {
                         // a channel that cannot be asked now leaves the check made before to the next connect
                     }
                 }
             }
             // the windows of WinBox keep their queries at their own paths, which the buttons of the windows open, Torch of an interface
-            return withQueries(alive, if (windowsOnly) emptyList() else bundled).also {
+            return withQueries(alive, bundled).also {
                 nativeWindows.keep(it)
                 nativeWindows.inherit(inherited, bundled)
             }
         }
-        store?.read(name)?.let(::decodeUiPacks)?.let { return@deviceErrors standing(it, store.read(mirrorsName)?.let(::decodeUiMirrors).orEmpty()) }
+        store?.peek(name)?.let(::decodeUiPacks)?.let { saved ->
+            val mirrors = if (windowsOnly) emptyMap() else store.peek(mirrorsName)?.let(::decodeUiMirrors).orEmpty()
+            return@deviceErrors standing(saved, mirrors)
+        }
+        val descriptions = loadUiDescriptions(described, files, store, device.id)
+        val entries = descriptions.entries
+        val cache = store?.takeIf { descriptions.complete }
         if (windowsOnly) {
-            val entries = loadUiEntries(described, files)
-            return@deviceErrors uiWindowPacks(entries, facts).also { store?.keep(name, encodeUiPacks(it)) }.let { standing(it, emptyMap()) }
+            val packs = uiWindowPacks(entries, facts)
+            return@deviceErrors coroutineScope {
+                if (cache != null) launch { cache.keep(name, encodeUiPacks(packs)) }
+                standing(packs, emptyMap())
+            }
         }
         // the walk runs behind the menu, so it gives the console of the router rests as the warming of the windows does: 86 % of a MIPS router for
         // a minute at full speed
@@ -264,13 +320,12 @@ class RouterOsSession(
 
             override suspend fun properties(path: MenuPath): List<String> = breather.taken { schema.properties(path) }
         }
-        val entries = loadUiEntries(described, files)
         val known = uiKnownPaths(bundledMenu().items, bundled)
         val inherited = if (natively) uiInheritedMirrors(entries, source, known, bundled) else emptyMap()
         val queries = if (natively) uiQueries(entries, facts) else emptyList()
         (routerFirst(bundled, uiPacks(entries, source, known, natively, facts, bundled, tools = queries)) + queries).also {
-            store?.keep(name, encodeUiPacks(it))
-            store?.keep(mirrorsName, encodeUiMirrors(inherited))
+            cache?.keep(name, encodeUiPacks(it))
+            cache?.keep(mirrorsName, encodeUiMirrors(inherited))
         }.let { standing(it, inherited) }
     }
 
@@ -330,12 +385,22 @@ class RouterOsSession(
     }.also { touch(path) }
 
     override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) = changing {
-        nativeSpec(path)?.let { return@changing nativeWindows.change(it, id, changes) }
+        val context = currentCoroutineContext()
+        nativeSpec(path)?.let {
+            if (context[ApiLink.Up] != null || context[RestLink] != null || context[SshLink] != null && !sharedNative) {
+                throw DeviceException(ErrorCategory.Unsupported, "the window uses a separate connection")
+            }
+            return@changing nativeWindows.change(it, id, changes)
+        }
+        if (client is RestClient && context[RestLink] != null) client.verifyDevice(device.id)
         inspect?.forgetNames()
         val target = listOfNotNull(id?.let { "=.id=$it" })
-        val values = changes.mapNotNull { (name, value) -> value?.let { name to it } }.toMap()
-        if (values.isNotEmpty()) client.call(listOf(path.apiCommand("set")) + target + values.words())
-        changes.filterValues { it == null }.keys.forEach { client.call(listOf(path.apiCommand("unset")) + target + "=value-name=$it") }
+        val (written, cleared) = path.setFields(changes)
+        if (written.isNotEmpty()) {
+            val words = written.map { (name, value) -> if (value == null) "=!$name=" else "=$name=$value" }
+            client.call(listOf(path.apiCommand("set")) + target + words)
+        }
+        cleared.forEach { client.call(listOf(path.apiCommand("unset")) + target + "=value-name=$it") }
     }.also { touch(path) }
 
     override suspend fun remove(path: MenuPath, ids: List<String>) {
@@ -374,11 +439,15 @@ class RouterOsSession(
     private fun touch(path: MenuPath) = touched.update { it + (path.toString() to (it[path.toString()] ?: 0) + 1) }
 
     override fun run(path: MenuPath, command: String, arguments: Map<String, String>): Flow<Item> {
-        val console = client.command(listOf(path.apiCommand(command)) + arguments.words()).map { item(it.attributes) }.asDeviceErrors()
+        val requested = path.apiCommand(command)
+        // RouterOS 7.12 lists /tool/ping but answers /ping over API and REST
+        val endpoint = if (requested == "/tool/ping" && client !is ConsoleClient) "/ping" else requested
+        val console = client.command(listOf(endpoint) + arguments.words()).map { item(it.attributes) }.asDeviceErrors()
         return when {
             nativeWindows.stands(path) -> flow<Item> {
                 val spec = nativeSpec(path)
-                if (spec?.query != null) emitAll(nativeWindows.query(spec, arguments)) else if (spec != null) nativeWindows.act(spec, command, arguments["id"])
+                if (spec?.query != null) emitAll(nativeWindows.query(spec, arguments))
+                else if (spec != null) changing { nativeWindows.act(spec, command, arguments["id"]) }
             }.asDeviceErrors()
             // a round of monitor-traffic is a line of the console, which costs a slow router far more than a read of the list of WinBox
             command == "monitor-traffic" && path == INTERFACES && client is ConsoleClient -> rates(arguments["interface"].orEmpty().split(',').filter { it.isNotEmpty() }, console)
@@ -436,6 +505,24 @@ class RouterOsSession(
 
     override val link: Flow<LinkState> get() = client.status
 
+    override fun supportsWritePlan(path: MenuPath): Boolean {
+        if (nativeWindows.stands(path) && !sharedNative) return false
+        return when (client) {
+            is ApiClient -> true
+            is ConsoleClient -> ssh?.supportsWritePlan == true
+            is RestClient -> !device.id.isNullOrBlank()
+            else -> false
+        }
+    }
+
+    override val writeContext: CoroutineContext?
+        get() = when (client) {
+            is ApiClient -> client.state.value as? ApiLink.Up
+            is ConsoleClient -> ssh?.writeContext
+            is RestClient -> client.writeContext?.takeUnless { device.id.isNullOrBlank() }
+            else -> null
+        }
+
     override suspend fun export(path: MenuPath): String = deviceErrors {
         val script = "/" + (path.segments + "export").joinToString(" ")
         client.call("/execute", "=script=$script", "=as-string=").done["ret"]
@@ -466,59 +553,71 @@ class RouterOsSession(
     private suspend fun FlowCollector<ListEvent>.follow(api: RouterOsLink, path: MenuPath, filter: Filter?, properties: List<String>?) =
         coroutineScope {
             val query = filter?.apiQuery().orEmpty()
-            val updates = Channel<Map<String, String>>(Channel.UNLIMITED)
-            val sent = CompletableDeferred<Unit>()
-            launch {
-                try {
-                    val listen = listOf(path.apiCommand("listen")) + proplist(path, properties?.let { listOf(".dead", ".nextid") + it })
-                    api.command(listen, sent).collect { updates.send(it.attributes) }
-                } catch (e: ApiTrapException) {
-                    sent.complete(Unit)
-                    updates.close(e)
+            val menu = path.toString()
+            var seen = touched.value[menu]
+            val updates = Channel<Map<String, String>>(Channel.BUFFERED)
+            if (api is ConsoleClient) {
+                updates.close()
+            } else {
+                val sent = CompletableDeferred<Unit>()
+                launch {
+                    try {
+                        val listen = listOf(path.apiCommand("listen")) + proplist(path, properties?.let { listOf(".dead", ".nextid") + it })
+                        api.command(listen, sent).collect { updates.send(it.attributes) }
+                    } catch (e: ApiTrapException) {
+                        updates.close(e)
+                    } finally {
+                        sent.complete(Unit)
+                        updates.close()
+                    }
+                }
+                sent.await()
+            }
+            val items = LinkedHashMap<String, Item>()
+            rows(api, path, properties, query, filter) { read, total, added ->
+                emit(ListEvent.Progress(read, total, added.map(::item)))
+            }.forEach { attributes ->
+                val row = item(attributes)
+                items[row.id] = row
+            }
+            emit(ListEvent.Snapshot(items.values.toList()))
+            // an exact id filter needs no lookup for changes to other rows
+            val only = (filter as? Filter.Equals)?.takeIf { it.property == ".id" }?.value
+            while (true) {
+                val next = updates.receiveCatching()
+                if (next.isClosed) break
+                val event = next.getOrThrow()
+                val id = event[".id"] ?: continue
+                when {
+                    only != null && id != only -> continue
+                    event[".dead"] == "true" -> if (items.remove(id) != null) emit(ListEvent.Removed(id))
+                    filter == null -> emit(upsert(items, item(event), event))
+                    else -> {
+                        // an event does not tell whether the element still matches, and listen with a query hides removals
+                        val row = api.call(print(path, properties) + query + "?.id=$id").rows.firstOrNull()
+                        if (row != null) emit(upsert(items, item(row), event)) else if (items.remove(id) != null) emit(ListEvent.Removed(id))
+                    }
                 }
             }
-            sent.await()
-            val items = LinkedHashMap<String, Item>()
-            rows(api, path, properties, query, filter) { read, total, added -> emit(ListEvent.Progress(read, total, added.map(::item))) }.map(::item).forEach { items[it.id] = it }
-            emit(ListEvent.Snapshot(items.values.toList()))
-            try {
-                // a window of one element skips the events of the others without asking the router about each
-                val only = (filter as? Filter.Equals)?.takeIf { it.property == ".id" }?.value
-                for (event in updates) {
-                    val id = event[".id"] ?: continue
-                    when {
-                        only != null && id != only -> continue
-                        event[".dead"] == "true" -> if (items.remove(id) != null) emit(ListEvent.Removed(id))
-                        filter == null -> emit(upsert(items, item(event), event))
-                        else -> {
-                            // an event does not tell whether the element still matches, and listen with a query hides removals
-                            val row = api.call(print(path, properties) + query + "?.id=$id").rows.firstOrNull()
-                            if (row != null) emit(upsert(items, item(row), event)) else if (items.remove(id) != null) emit(ListEvent.Removed(id))
-                        }
-                    }
+
+            var rows = items.values.toList()
+            // poll the log less often because every read returns the whole log
+            val least = if (path == LOG) pollInterval * 5 else nativeWindows.refresh(path) ?: pollInterval
+            var wait = least
+            while (true) {
+                withTimeoutOrNull(wait) { touched.first { it[menu] != seen } }
+                seen = touched.value[menu]
+                val asked = TimeSource.Monotonic.markNow()
+                // keep the last snapshot if a row disappears during print
+                val fresh = try {
+                    rows(api, path, properties, query, filter).map(::item)
+                } catch (e: ApiTrapException) {
+                    if (!e.gone()) throw e
+                    rows
                 }
-            } catch (e: ApiTrapException) {
-                var rows = items.values.toList()
-                // a list takes at most a tenth of the router's time and is read as often as its window in WinBox; the log is read whole on every round, so it is asked less often
-                val least = if (path == LOG) pollInterval * 5 else nativeWindows.refresh(path) ?: pollInterval
-                var wait = least
-                val menu = path.toString()
-                var seen = touched.value[menu]
-                while (true) {
-                    withTimeoutOrNull(wait) { touched.first { it[menu] != seen } }
-                    seen = touched.value[menu]
-                    val asked = TimeSource.Monotonic.markNow()
-                    // a round that rows going under the print broke leaves the list as it was until the next one
-                    val fresh = try {
-                        rows(api, path, properties, query, filter) { _, _, _ -> }.map(::item)
-                    } catch (e: ApiTrapException) {
-                        if (!e.gone()) throw e
-                        rows
-                    }
-                    wait = maxOf(least, asked.elapsedNow() * 9)
-                    if (fresh != rows) emit(ListEvent.Snapshot(fresh))
-                    rows = fresh
-                }
+                wait = maxOf(least, asked.elapsedNow() * 9)
+                if (fresh != rows) emit(ListEvent.Snapshot(fresh))
+                rows = fresh
             }
         }
 
@@ -529,7 +628,7 @@ class RouterOsSession(
         properties: List<String>?,
         query: List<String>,
         filter: Filter?,
-        progress: suspend (Int, Int, List<Map<String, String>>) -> Unit,
+        progress: TableProgress? = null,
     ): List<Map<String, String>> {
         val words = print(path, properties) + query
         val menu = path.toString()
@@ -537,7 +636,9 @@ class RouterOsSession(
         val mirror = nativeMirrors[menu]?.takeIf {
             client is ConsoleClient && client.dialect == Dialect.Serialize && properties == null && query.isEmpty() && menu !in mirrorsRefused.value && (sizes.value[menu] ?: MIRRORED_LEAST) > MIRRORED_LEAST / 2
         }
-        val console: suspend () -> List<Map<String, String>> = { api.table(words) { read, total -> progress(read, total, emptyList()) } }
+        val console: suspend () -> List<Map<String, String>> = {
+            if (progress == null) api.call(words).rows else api.table(words, progress)
+        }
         // a table that had more rows than its window shows is left to the console until it has fewer
         val shown = mirrors?.takeIf { sizes.value[menu]?.let { rows -> nativeWindows.mirror(path)?.most?.let { rows > it } } != true }
         val found = mirror?.let { mirrored(api, menu, it, words, progress) } ?: shown?.rows(path, filter, properties, console) { ids -> printed(api, path, ids) } ?: console()
@@ -551,7 +652,7 @@ class RouterOsSession(
         menu: String,
         mirror: NativeMirror,
         words: List<String>,
-        progress: suspend (Int, Int, List<Map<String, String>>) -> Unit,
+        progress: TableProgress?,
     ): List<Map<String, String>>? {
         if (!nativeWindows.usable()) return null
         val total = try {
@@ -560,7 +661,7 @@ class RouterOsSession(
             null
         }
         if (total == null || total <= MIRRORED_LEAST) return null
-        progress(0, total, emptyList())
+        progress?.invoke(0, total, emptyList())
         val uptime = if (mirror.ages.isEmpty()) null else {
             try {
                 nativeWindows.item(UPTIME, "#0")?.get("uptime")?.toLongOrNull()
@@ -574,6 +675,7 @@ class RouterOsSession(
         var trusted = false
         var told = TimeSource.Monotonic.markNow()
         val items = nativeWindows.mirrored(mirror.spec, total) page@{ page ->
+            if (progress == null) return@page
             page.map { mirror.row(it, uptime) }.partition(mirror.shown).let { (rows, unseen) ->
                 read += rows
                 hidden += unseen
@@ -727,12 +829,16 @@ class RouterOsSession(
     private fun Map<String, String>.words() = map { (name, value) -> "=$name=$value" }
 
     private fun item(attributes: Map<String, String>): Item {
-        val values = attributes - service - ".$ABOUT"
-        return Item(attributes[".id"].orEmpty(), attributes[".$ABOUT"]?.let { values + (ABOUT to it) } ?: values)
+        val values = attributes.toMutableMap()
+        val id = values.remove(".id").orEmpty()
+        values.remove(".dead")
+        values.remove(".nextid")
+        values.remove(".$ABOUT")?.let { values[ABOUT] = it }
+        return Item(id, values)
     }
 
     private companion object {
-        const val UI_PACKS = 38
+        const val UI_PACKS = 45
         const val WALK_REST = 4
         // the way the windows are checked: the verdicts kept before it changed are made again
         const val UI_VERDICTS = 2
@@ -753,7 +859,6 @@ class RouterOsSession(
         val INTERFACES = MenuPath.parse("interface")
         val RESOURCE = MenuPath.parse("system/resource")
         val resourceNames = RESOURCES.fields.map { it.name }.toSet()
-        val service = setOf(".id", ".dead", ".nextid")
         // the router learns of a session lost without FIN or RST by sending into it, and rolls back ~16 minutes later
         val BEAT = listOf("/system/resource/print", "=interval=5", "=.proplist=uptime")
     }

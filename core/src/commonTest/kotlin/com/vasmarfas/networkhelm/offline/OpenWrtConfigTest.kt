@@ -69,5 +69,8 @@ class OpenWrtConfigTest {
         assertNull(rule[".name"])
         assertTrue(session.describe(MenuPath.parse("firewall")).children.containsAll(listOf("rule", "zone")))
         assertNotNull(openConfig("network", "config interface 'wan'\n\toption proto 'dhcp'".encodeToByteArray())?.get(MenuPath.parse("network/interface"), "wan"))
+        val wg = "config interface 'vpn18'\n\toption proto 'wireguard'\n\nconfig wireguard_vpn18\n\toption description 'phone'\n\toption public_key 'abc'\n\tlist allowed_ips '0.0.0.0/0'\n"
+        val peer = assertNotNull(openConfig("network", wg.encodeToByteArray())?.get(MenuPath.parse("network/wireguard_*"), "@wireguard_vpn18[0]"))
+        assertEquals(listOf("vpn18", "phone", "abc", "0.0.0.0/0"), listOf("interface", "description", "public_key", "allowed_ips").map { peer[it] })
     }
 }

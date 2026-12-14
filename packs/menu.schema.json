@@ -8,7 +8,7 @@
     "additionalProperties": false,
     "properties": {
         "$schema": { "type": "string" },
-        "platform": { "enum": ["routeros", "openwrt", "ssh", "opnsense", "snmp", "upnp", "pfsense", "keenetic", "vyos"], "default": "routeros" },
+        "platform": { "enum": ["routeros", "openwrt", "ssh", "opnsense", "snmp", "upnp", "pfsense", "keenetic", "vyos", "swos"], "default": "routeros" },
         "items": { "type": "array", "items": { "$ref": "#/definitions/entry" } },
         "hidden": {
             "description": "Menus of the router that are not windows (scripting, the console), top-level ones or deeper. Other top-level menus the router has and the items do not name are added at the end of the menu, and other menus under a group join it.",

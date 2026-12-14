@@ -13,8 +13,8 @@ import kotlin.test.assertTrue
 class MaterialThemeTest {
 
     @Test
-    fun materialComesAfterTheOtherBundledThemesAndFollowsTheSystem() {
-        assertEquals(listOf(Modern, Legacy, Material), BundledThemes)
+    fun materialKeepsItsPlaceAmongTheBundledThemesAndFollowsTheSystem() {
+        assertEquals(listOf(Modern, Legacy, Material, Evangelion), BundledThemes)
         assertTrue(Material.material)
         assertFalse(Modern.material || Legacy.material)
         assertTrue(Material.isDark(null, system = true))

@@ -3,8 +3,13 @@ package com.vasmarfas.networkhelm.ui.main
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.vasmarfas.networkhelm.FakeRouter
 import com.vasmarfas.networkhelm.app.MemoryStorage
@@ -20,6 +25,7 @@ import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.Stage
+import com.vasmarfas.networkhelm.ui.kit.LazySelect
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import com.vasmarfas.networkhelm.ui.workspace.WindowState
@@ -55,6 +61,114 @@ class OpenCostTest {
     }
 
     private val interfaces = listOf(Item("*1", mapOf("name" to "ether1", "type" to "ether", "running" to "true")))
+
+    @Test
+    fun closedQuickFilterDoesNotAskForItsChoices() = runDesktopComposeUiTest(300, 240) {
+        var reads = 0
+        setContent {
+            NetworkHelmTheme {
+                LazySelect("All", {
+                    reads++
+                    listOf("All", "MX")
+                }, { it }, {}, Modifier.testTag("quick"))
+            }
+        }
+        waitForIdle()
+        assertEquals(0, reads)
+        onNodeWithTag("quick").performClick()
+        onNodeWithText("MX").assertExists()
+        assertTrue(reads > 0)
+    }
+
+    @Test
+    fun staticDnsRowsArriveBeforeTheForm() = firstDnsRows("ip/dns/static")
+
+    @Test
+    fun dnsQuickFilterBelongsToOneTabInOneWindow() = runDesktopComposeUiTest(1200, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val cache = "ip/dns/cache"
+        val records = "ip/dns/static"
+        val router = FakeRouter(mapOf(
+            cache to listOf(
+                Item("*1", mapOf("name" to "v4.example", "type" to "A")),
+                Item("*2", mapOf("name" to "v6.example", "type" to "AAAA")),
+            ),
+            records to listOf(Item("*3", mapOf("name" to "static.example", "type" to "A"))),
+        ))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        val tabs = listOf(tab.windowTab("Cache", cache), tab.windowTab("Static", records))
+        val window = WindowSpec("DNS", tabs, 0)
+        val twin = WindowSpec("DNS", tabs, 0)
+        val current = mutableStateOf(window)
+        setContent { NetworkHelmTheme { PathWindow(router, current.value, tab.tables, tab::openItem, tab::open) {} } }
+        fun visible(name: String) = waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText(name)).fetchSemanticsNodes().isNotEmpty() }
+        visible("v4.example")
+        onNodeWithTag("quick").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("AAAA")).fetchSemanticsNodes().size == 2 }
+        onAllNodes(hasText("AAAA"))[1].performClick()
+        visible("1 of 2 items")
+        runOnIdle { window.selected = 1 }
+        visible("static.example")
+        runOnIdle { window.selected = 0 }
+        visible("v6.example")
+        onNodeWithText("v4.example").assertDoesNotExist()
+        runOnIdle { current.value = twin }
+        visible("v4.example")
+        runOnIdle {
+            val rebuilt = listOf(tab.windowTab("Static", records), tab.windowTab("Cache", cache))
+            current.value = WindowSpec("DNS", rebuilt, 1).also { it.keepFilters(window) }
+        }
+        visible("1 of 2 items")
+    }
+
+    @Test
+    fun dnsCacheRowsArriveBeforeTheForm() = firstDnsRows("ip/dns/cache")
+
+    private fun firstDnsRows(name: String) = runDesktopComposeUiTest(1440, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter()
+        val form = CompletableDeferred<Unit>()
+        val next = CompletableDeferred<Unit>()
+        val rows = listOf(
+            Item("*1", mapOf("name" to "one.example", "type" to "A,,AAAA,A")),
+            Item("*2", mapOf("name" to "two.example", "type" to "TXT,MX")),
+        )
+        var watches = 0
+        val session = object : DeviceSession by router {
+            override fun nativeStands(path: MenuPath) = false
+            override suspend fun describe(path: MenuPath): MenuSchema {
+                form.await()
+                return router.describe(path)
+            }
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> {
+                watches++
+                return flow {
+                    emit(ListEvent.Progress(1, rows.size, rows.take(1)))
+                    next.await()
+                    emit(ListEvent.Snapshot(rows))
+                }
+            }
+        }
+        val storage = MemoryStorage()
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        val spec = WindowSpec("DNS", listOf(tab.windowTab("DNS", name)), 0)
+        setContent { NetworkHelmTheme { PathWindow(session, spec, tab.tables, tab::openItem, tab::open) {} } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("one.example")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("quick").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("AAAA")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, onAllNodes(hasText("A")).fetchSemanticsNodes().size)
+        next.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("MX")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("MX").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("1 of 2 items")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+        form.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("New")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("two.example").assertExists()
+        onNodeWithText("one.example").assertDoesNotExist()
+        assertEquals(1, watches)
+    }
 
     @Test
     fun aWindowWithTabsDescribesOnlyTheTabItShows() = runDesktopComposeUiTest(1280, 800) {

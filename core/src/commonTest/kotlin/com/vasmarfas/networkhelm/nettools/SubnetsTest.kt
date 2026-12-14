@@ -82,6 +82,16 @@ class SubnetsTest {
     }
 
     @Test
+    fun smallerBlocksCanUseTheSpaceBeforeTheFirstAlignedNetwork() {
+        val blocks = assertNotNull(plan("10.0.0.32", "10.0.0.127", 20, 50))
+        assertEquals(listOf("10.0.0.64/26", "10.0.0.32/27"), blocks.map { it.subnet.cidr })
+        assertNull(plan("10.0.0.33", "10.0.0.127", 20, 50))
+        assertNull(plan("10.0.0.32", "10.0.0.127", 20, 50, 1))
+        val both = assertNotNull(plan("10.0.0.14", "10.0.0.139", 60, 28, 5))
+        assertEquals(listOf("10.0.0.64/26", "10.0.0.32/27", "10.0.0.128/29"), both.map { it.subnet.cidr })
+    }
+
+    @Test
     fun entriesThatOverlapOrTouchMeltIntoTheFewestBlocks() {
         assertEquals(listOf("10.0.0.0/22"), summary("10.0.0.0/24\n10.0.1.0/24\n10.0.2.0/23"))
         assertEquals(listOf("8.8.4.4/32", "8.8.8.8/32"), summary("8.8.8.8, 8.8.4.4"))

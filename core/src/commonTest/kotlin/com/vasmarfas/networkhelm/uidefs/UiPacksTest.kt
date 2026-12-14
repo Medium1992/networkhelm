@@ -7,9 +7,12 @@ import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.NATIVE_NO_KEY
 import com.vasmarfas.networkhelm.packs.PRESENCE
+import com.vasmarfas.networkhelm.packs.PackCondition
+import com.vasmarfas.networkhelm.packs.PackLookup
 import com.vasmarfas.networkhelm.packs.PackNativeRef
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.packs.withTablesAsTabs
+import com.vasmarfas.networkhelm.packs.worded
 import com.vasmarfas.networkhelm.session.RouterFacts
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -45,6 +48,59 @@ class UiPacksTest {
 
     private fun entries(text: String) = uiNodes(parseJg(text))
 
+    @Test
+    fun resourcesOpenRpsUnderIrqOnlyWhereTheRouterHasIt() = runTest {
+        val source = entries("[{name:'Resources',group:'System',c:[" +
+            "{type:'item',title:'Resources',path:[24,2],ro:1,c:[{type:'kbytes',name:'Free Memory',id:'u3'}]}," +
+            "{type:'map',title:'RPS',path:[20,58],nonaddable:1,pred:{type:'syscap',value:108},c:[" +
+            "{type:'enm',name:'Interface',id:'ufe0001',width:120},{type:'enable'}]}]}]")
+        val facts = RouterFacts(capabilities = listOf(0, 0, 0, 4096))
+        val pack = uiWindowPacks(source, facts).single()
+        val path = pack.window.tabs.single().path
+        assertEquals(listOf("free-memory"), pack.forms.getValue(path).tabs.single().fields)
+        val rps = pack.paths.getValue(path).links.single()
+        assertEquals("RPS", rps.title)
+        assertEquals(listOf(path, rps.path), pack.withTablesAsTabs().window.tabs.map { it.path })
+        val native = assertNotNull(pack.paths.getValue(rps.path).native)
+        assertFalse(native.add)
+        assertFalse(native.remove)
+        assertEquals(listOf("disabled"), native.fields.filter { it.writable }.map { it.name })
+        assertTrue(uiWindowPacks(source, RouterFacts()).single().paths.values.single().links.isEmpty())
+
+        val bundled = bundledPacks().values.single { "system/resource/irq/rps" in it.paths }
+        val console = Router(mapOf(
+            "" to (members("system") to emptyList()),
+            "system" to (members("resource") to emptyList()),
+            "system/resource" to (members("irq", "print") to listOf("free-memory")),
+            "system/resource/irq/rps" to (members("", "print set") to listOf("interface", "disabled")),
+        ))
+        val described = uiPacks(source, console, mapOf("system/resources" to "system/resource"), bundled = listOf(bundled)).single()
+        assertEquals("system/resource/irq/rps", described.paths.getValue("system/resource").links.single().path)
+    }
+
+    @Test
+    fun aHiddenWindowDoesNotOwnTheFirstTabAndGraphsStayWithTheirOwnSection() = runTest {
+        val source = entries("[{name:'Stats',selector:1,c:[" +
+            "{type:'map',title:'Details',hide:1,path:[7,1],c:[{type:'number',name:'Value',id:'u1'}]}," +
+            "{type:'item',title:'Status',path:[7,2],ro:1,c:[" +
+            "{type:'tab',name:'Rate',inline:1},{type:'bigfixedpoint',name:'Delay',id:'q12',scale:1000}," +
+            "{type:'tab',name:'Rate',inline:1},{type:'graph',name:'History',curves:[{value:'Delay'}]}," +
+            "{type:'tab',name:'Empty'},{type:'graph',name:'Missing',curves:[{value:'Unknown'}]}]}]}]")
+        val pack = uiWindowPacks(source, RouterFacts()).single()
+        assertEquals("Status", pack.window.tabs.single().title)
+        val tabs = pack.forms.getValue(pack.window.tabs.single().path).tabs
+        assertEquals(listOf("Rate", "Rate"), tabs.map { it.title })
+        assertTrue(tabs.all { it.inline })
+        assertTrue(tabs.first().graphs.isEmpty())
+        assertEquals(listOf("delay"), tabs.last().graphs.single().curves)
+        val merged = routerFirst(listOf(pack), listOf(pack)).single().worded(mapOf("Rate" to "Speed"))
+        assertTrue(merged.window.selector)
+        val sections = merged.forms.getValue(pack.window.tabs.single().path).tabs
+        assertEquals(listOf("Speed", "Speed"), sections.map { it.title })
+        assertTrue(sections.all { it.inline })
+        assertEquals(listOf("delay"), sections.last().graphs.single().curves)
+    }
+
     private val gadgets = "[{name:'Gadgets',group:'IP',c:[" +
         "{name:'Gadgets',title:'Gadgets',type:'map',path:[1,1],nameval:'Name',c:[" +
         "{name:'General',type:'tab'},{name:'Name',type:'string',id:'sfe0010',width:100},{name:'Use Peer DNS',type:'bool',id:'b3',width:45},{type:'separator'}," +
@@ -67,6 +123,81 @@ class UiPacksTest {
         assertEquals(listOf("address"), form.tabs[1].fields)
         assertEquals(mapOf("allow-reconfigure" to "Allow Reconfigure Messages", "address" to "IP Address"), path.labels)
         assertEquals(listOf("name", "code"), pack.paths.getValue("ip/gadget/option").columns)
+    }
+
+    @Test
+    fun dashboardBarsUseTheTotalOfTheirOwnSection() = runTest {
+        val source = entries("[{name:'Controller',c:[{type:'item',title:'Dashboard',path:[167,1],ro:1,getcmd:4,c:[" +
+            "{type:'tab',name:'Access Points',inline:1},{type:'X_valuebar',name:'Total',id:'u1041',maxid:'u1041'}," +
+            "{type:'X_valuebar',name:'Running',id:'u1042',maxid:'u1041'}," +
+            "{type:'tab',name:'Stations',inline:1},{type:'X_valuebar',name:'Open',id:'u1054',maxid:'u1050'}," +
+            "{type:'X_valuebar',name:'Total',id:'u1050',maxid:'u1050'},{type:'X_valuebar',name:'Other',id:'u1055',maxid:'u1090'}]}]}]")
+        val packs = uiWindowPacks(source, null)
+        val path = assertNotNull(decodeUiPacks(encodeUiPacks(packs))).single().paths.values.single()
+        assertEquals(mapOf("total" to "total", "running" to "total", "open" to "total-2", "total-2" to "total-2"), path.gauges)
+        assertTrue("other" in path.readonly)
+    }
+
+    @Test
+    fun aDashboardKeepsItsTableModelsGraphsAndCounters() = runTest {
+        val source = entries("[{name:'Controller',c:[" +
+            "{type:'item',title:'Dashboard',path:[167,1],ro:1,getcmd:4,c:[" +
+            "{type:'tab',name:'Stations',inline:1},{type:'X_valuebar',name:'Running',id:'u1042'}," +
+            "{type:'table',model:{type:'map',title:'Updates',path:[167,1],ro:1,filteron:'version',autorefresh:2000,c:[" +
+            "{type:'string',name:'Available Version',id:'s2115'}," +
+            "{type:'cond',name:'version',c:[{on:'Available Version',pred:{type:'not',pred:{type:'string',value:''}}}]}]}}," +
+            "{type:'table',model:{type:'map',title:'Alerts',path:[167,5],ro:1,filteron:'triggered',c:[" +
+            "{type:'tuple',name:'Devices',c:[{type:'number',name:'Devices On',id:'u2985'},{type:'number',id:'u2983'}]}," +
+            "{type:'cond',name:'triggered',c:[{on:'Devices On',pred:{type:'not',pred:{type:'number',value:[0]}}}]}]}}," +
+            "{type:'tab',name:'Bandwidth',inline:1},{type:'tuple',name:'Bandwidth',nonpublic:1,c:[" +
+            "{type:'bigbitrate',name:'Upload',id:'q342'},{type:'bigbitrate',name:'Download',id:'q341'}]}," +
+            "{type:'graphbox',graphs:[{name:'',curves:[{value:'Download'},{value:'Upload'}]}]}]}," +
+            "{type:'map',title:'LLDP',path:[10,1],ro:1,filteron:'islldp',c:[" +
+            "{type:'string',name:'Name',id:'s1'},{type:'number',name:'Discovered By',id:'u16',nonpublic:1}," +
+            "{type:'cond',name:'islldp',c:[{on:'Discovered By',pred:{type:'bitmap',mask:2,value:2}}]}]}]}]")
+        val pack = uiWindowPacks(source, null).single().withTablesAsTabs()
+        assertEquals(listOf("Dashboard", "Updates", "Alerts", "LLDP"), pack.window.tabs.map { it.title })
+        val (root, updates, alerts, lldp) = pack.window.tabs.map { it.path }
+        val tabs = pack.forms.getValue(root).tabs
+        assertEquals(listOf("running"), tabs.first().fields)
+        assertEquals(listOf("download", "upload"), tabs.last().graphs.single().curves)
+        assertTrue(tabs.last().fields.isEmpty())
+        assertEquals(2000L, pack.paths.getValue(updates).refresh)
+        assertEquals(listOf("!"), pack.paths.getValue(updates).native?.filter?.get("available-version"))
+        val triggered = assertNotNull(pack.paths.getValue(alerts).native?.filter?.get("devices-on"))
+        assertFalse(PackCondition.matches(triggered, "0"))
+        assertFalse(PackCondition.matches(triggered, ""))
+        assertTrue(PackCondition.matches(triggered, "1"))
+        assertEquals(listOf("&2=2"), pack.paths.getValue(lldp).native?.filter?.get(".discovered-by"))
+        assertEquals(listOf("name"), pack.forms.getValue(lldp).tabs.single().fields)
+    }
+
+    @Test
+    fun aMonitorIsAReadOnlyWindowBesideTheTableOfItsHandler() = runTest {
+        val source = entries("[{name:'QoS',c:[" +
+            "{type:'map',title:'Ports',path:[20,51],c:[{type:'string',name:'Name',id:'s1'}]}," +
+            "{type:'item',title:'QoS Monitor',path:[20,51],ro:1,getcmd:4,autorefresh:1000,c:[{type:'number',name:'Used',id:'u3'}]}," +
+            "{type:'item',title:'Hidden',path:[20,51],ro:1,hide:1,getcmd:4,c:[{type:'number',name:'Used',id:'u3'}]}," +
+            "{type:'item',title:'Generate',path:[153,2],ro:1,getcmd:1,c:[{type:'string',name:'ID',id:'s1'}]}]}]")
+        val pack = uiWindowPacks(source, null).single()
+        assertEquals(2, pack.paths.size)
+        val ports = pack.paths.getValue(pack.window.tabs.single().path)
+        assertFalse(assertNotNull(ports.native).monitor)
+        val monitor = pack.paths.getValue(ports.links.single().path)
+        val native = assertNotNull(monitor.native)
+        assertTrue(native.single && native.monitor && !native.edit)
+        assertEquals(1000L, monitor.refresh)
+    }
+
+    @Test
+    fun automaticReadsAndRefreshIntervalsArePerWindow() = runTest {
+        val source = entries("[{type:'entry',name:'Interfaces',c:[" +
+            "{type:'map',title:'Interface',path:[20,0],autostart:1,autorefresh:1000,c:[{type:'string',name:'Name',id:'s1'}]}," +
+            "{type:'map',title:'VTEP',path:[20,1],autorefresh:5000,c:[{type:'string',name:'Name',id:'s1'}]}]}]")
+        val pack = assertNotNull(decodeUiPacks(encodeUiPacks(uiWindowPacks(source, null)))).single()
+        val tables = pack.window.tabs.map { pack.paths.getValue(it.path) }
+        assertEquals(listOf(true, false), tables.map { it.native?.autostart })
+        assertEquals(listOf(1000L, 5000L), tables.map { it.refresh })
     }
 
     @Test
@@ -311,6 +442,174 @@ class UiPacksTest {
     }
 
     @Test
+    fun aControllerButtonFindsItsOwnNamedQueryAndAnExplicitlyLinkedHiddenSection() = runTest {
+        val source = entries("[{name:'CMR WiFi',dname:'WiFi',section:'Controller',c:[" +
+            "{title:'Interfaces',type:'map',path:[167,34],ro:1,c:[{name:'Name',type:'string',id:'s1'}]}," +
+            "{title:'Clients',type:'map',path:[167,35],ro:1,c:[{name:'Address',type:'macaddr',id:'r1'}," +
+            "{name:'Monitor Clients',type:'contextmenu',open:'CMR WiFi',tab:'Monitor Clients',link:[]}," +
+            "{name:'Wifi Logs',type:'contextmenu',open:'CMR WiFi',tab:'Wifi Logs',link:[]}," +
+            "{name:'Missing',type:'contextmenu',open:'CMR WiFi',tab:'Unknown',link:[]}]}," +
+            "{title:'Monitor Clients',type:'query',path:[167,42],hide:1,nonpublic:1,c:[{name:'Address',type:'macaddr',id:'r1'}]}," +
+            "{title:'Wifi Logs',type:'query',path:[167,41],hide:1,nonpublic:1,c:[{name:'Message',type:'string',id:'s1'}]}]}," +
+            "{name:'CMR Devices',dname:'Devices',section:'Controller',c:[{title:'Devices',type:'map',path:[167,1],c:[" +
+            "{name:'Identity',type:'string',id:'s1'},{name:'Upgrade Rules',type:'contextmenu',globalbutton:1,open:'CMR Upgrades',link:[]}," +
+            "{name:'Private',type:'contextmenu',globalbutton:1,hide:1,open:'Internal',link:[]}]}]}," +
+            "{name:'CMR Upgrades',dname:'Upgrades',section:'Controller',nonpublic:1,c:[" +
+            "{title:'Rules',type:'map',path:[167,3],c:[{name:'Name',type:'string',id:'s1'}," +
+            "{name:'Show Devices',type:'contextmenu',open:'CMR Upgrades',tab:'Show Upgrade Devices',link:[{dst:'Upgrade ID'}]}]}," +
+            "{title:'Show Upgrade Devices',type:'query',path:[167,3],hide:1,nonpublic:1,request:[{name:'Upgrade ID',type:'number',id:'ufe0001',nonpublic:1}]}]}," +
+            "{name:'Internal',nonpublic:1,c:[{title:'Internal',type:'map',path:[167,9],c:[{name:'Name',type:'string',id:'s1'}]}]}]")
+        val packs = uiWindowPacks(source, null)
+        val wifi = packs.single { it.menu == listOf("Controller", "WiFi") }
+        val clients = wifi.paths.getValue(wifi.window.tabs.last().path)
+        val targets = clients.links.associate { it.title to it.path }
+        assertEquals(setOf("Monitor Clients", "Wifi Logs"), targets.keys)
+        assertTrue(targets.getValue("Monitor Clients").startsWith("native/167/42/"))
+        assertTrue(targets.getValue("Wifi Logs").startsWith("native/167/41/"))
+        val upgrades = packs.single { it.menu == listOf("Controller", "Upgrades") }
+        assertTrue(upgrades.hidden)
+        assertFalse(packs.any { "Internal" in it.menu })
+        val devices = packs.single { it.menu.last() == "Devices" }.paths.values.single()
+        assertEquals(upgrades.window.tabs.single().path, devices.links.single().path)
+        val show = upgrades.paths.values.single().menu.single()
+        assertEquals("Show Devices", show.title)
+        assertEquals("id" to ".id", show.fill.single().let { it.to to it.from })
+    }
+
+    @Test
+    fun aButtonFindsTheTableBehindASettingsWindowInsteadOfOpeningItsFirstTab() = runTest {
+        val source = entries("[{name:'NTP Client',group:'System',c:[{title:'Servers',type:'map',path:[47,1],c:[" +
+            "{name:'Name',type:'string',id:'s1'},{name:'Keys',type:'contextmenu',group:'System',open:'NTP Server',tab:'Keys',link:[]}]}]}," +
+            "{name:'NTP Server',group:'System',c:[{title:'NTP Server',type:'item',path:[47,2],c:[{name:'Enabled',type:'bool',id:'b1'}]}," +
+            "{name:'NTP Key',title:'Keys',type:'map',path:[47,3],c:[{name:'Key ID',type:'number',id:'u1'}]}]}]")
+        val packs = uiWindowPacks(source, null)
+        val client = packs.first().paths.values.single()
+        val keys = packs.last().paths.keys.single { it.startsWith("native/47/3/") }
+        assertEquals(keys, client.links.single().path)
+        assertEquals(keys, client.menu.single().path)
+    }
+
+    @Test
+    fun anInvertedFlagUsesTheOppositeTextAndTriggerTakesAllChosenRowsAtOnce() = runTest {
+        val source = entries("[{name:'Upgrades',c:[{title:'Rules',type:'map',path:[167,3],c:[" +
+            "{name:'Name',type:'string',id:'s1'},{name:'stale',type:'flag',id:'b2111',hint:'S',inv:1}," +
+            "{name:'Trigger',type:'doit',arrayids:1,cmd:2},{name:'Inspect',type:'doit',cmd:3}]}]}]")
+        val table = uiWindowPacks(source, null).single().paths.values.single()
+        val native = assertNotNull(table.native)
+        val flag = native.fields.single { it.name == "stale" }
+        assertEquals(mapOf(0L to "true", 1L to "false"), flag.names)
+        assertEquals(listOf("Trigger", "Inspect"), table.actions.map { it.title })
+        assertEquals(listOf(2, 3), native.doits)
+        assertEquals(listOf(2), native.arrayCommands)
+        val trigger = table.actions.first()
+        assertTrue(trigger.confirm)
+        assertTrue(trigger.runs(emptyList()).isEmpty())
+        assertEquals(listOf(mapOf("id" to "*A,*F")), trigger.runs(listOf("*A", "*F")))
+        assertEquals(listOf(mapOf("id" to "*A"), mapOf("id" to "*F")), table.actions.last().runs(listOf("*A", "*F")))
+    }
+
+    @Test
+    fun pairingTakesOneSelectionAndKeepsThePasswordCondition() = runTest {
+        val source = entries("[{name:'CMR Devices',section:'Controller',c:[" +
+            "{title:'Devices',type:'map',path:[167,1],c:[{name:'Identity',type:'string',id:'s1'}," +
+            "{name:'Need Password',type:'bool',id:'b211f',hide:1,ro:1}," +
+            "{name:'Pair',type:'contextmenu',open:'CMR Devices',tab:'Pair',on:'pwd',mergeobjs:1," +
+            "link:[{conv:'u32_u32vector',dst:'Device ID'},{conv:'u32_u32vector',dst:'Devices'}]}," +
+            "{name:'pwd',type:'cond',c:[{on:'Need Password',pred:{type:'bool',value:1}}]}]}," +
+            "{title:'Pair',type:'doit',path:[167,1],cmd:1,hide:1,nonpublic:1,c:[" +
+            "{name:'Device ID',type:'multinumber',id:'Ufe0001',nonpublic:1,c:[{type:'number'}]}," +
+            "{name:'Username',type:'string',id:'s2401'},{name:'Password',type:'secret',id:'s2402'}," +
+            "{name:'Devices',type:'multinumber',id:'Ufe0001',ro:1,c:[{type:'enm',values:{type:'dynamic',path:[167,1]}}]}]}]}]")
+        val paths = uiWindowPacks(source, null).flatMap { it.paths.entries }.associate { it.key to it.value }
+        val device = paths.values.single { it.native?.query == null }
+        val pair = device.links.single()
+        assertTrue(pair.mergeRows)
+        assertEquals(listOf(mapOf(".need-password" to "true")), pair.depends)
+        assertEquals("id" to ".id", pair.fill.single().let { it.to to it.from })
+        assertTrue(device.menu.isEmpty())
+        val window = paths.getValue(pair.path)
+        assertTrue(window.confirm)
+        val query = assertNotNull(window.native?.query)
+        assertEquals(listOf("id"), query.required)
+        assertEquals(listOf("username", "password", "id"), query.request.map { it.name })
+        assertTrue(query.request.single { it.name == "password" }.secret)
+        assertEquals("U", query.request.last().letter)
+        assertEquals("Devices", window.labels["id"])
+        assertEquals("id", query.missingTarget(mapOf("username" to "owner")))
+    }
+
+    @Test
+    fun anAlertAndItsDisplayNamePassOneRowIdToTheDeviceList() = runTest {
+        val source = entries("[{name:'CMR Alerts',dname:'Alerts',section:'Controller',c:[" +
+            "{title:'Rules',type:'map',path:[167,5],c:[{name:'Name',type:'string',id:'s1'}," +
+            "{name:'Show Devices',type:'contextmenu',open:'CMR Alerts',tab:'Show Alert Devices',autostart:1,link:[{dst:'Alert ID'},{dst:'Alert'}]}]}," +
+            "{title:'Show Alert Devices',type:'query',path:[167,5],hide:1,nonpublic:1,request:[" +
+            "{name:'Alert ID',type:'number',id:'ufe0001',nonpublic:1}," +
+            "{name:'Alert',type:'enm',id:'ufe0001',ro:1,values:{type:'dynamic',path:[167,5]}}," +
+            "{name:'On Only',type:'bool',id:'b1',def:1}]}]}]")
+        val packs = withQueries(uiWindowPacks(source, null), emptyList())
+        val rules = packs.single { !it.hidden }.paths.values.single()
+        val link = rules.menu.single { it.title == "Show Devices" }
+        assertTrue(link.autostart)
+        assertEquals(listOf("id" to ".id"), link.fill.map { it.to to it.from })
+        val query = assertNotNull(packs.single { it.hidden }.paths.getValue(link.path).native?.query)
+        assertEquals(listOf("id"), query.required)
+        assertNull(query.missingTarget(mapOf("id" to "*1")))
+    }
+
+    @Test
+    fun aControllerToolWithAnUnknownRowConditionCannotFallBackToAnUnconditionalMenu() = runTest {
+        val source = entries("[{name:'CMR Devices',section:'Controller',c:[" +
+            "{title:'Devices',type:'map',path:[167,1],c:[{name:'Identity',type:'string',id:'s1'}," +
+            "{name:'Upgrade',type:'contextmenu',open:'CMR Devices',tab:'Upgrade',on:'unknown',mergeobjs:1," +
+            "link:[{conv:'u32_u32vector',dst:'Device ID'}]}]}," +
+            "{title:'Upgrade',type:'query',path:[167,1],startcmd:3,hide:1,nonpublic:1,request:[" +
+            "{name:'Device ID',type:'multinumber',id:'Ufe0001',nonpublic:1}]}]}]")
+        val packs = withQueries(uiWindowPacks(source, null), emptyList())
+        val device = packs.single { !it.hidden }.paths.values.single()
+        assertTrue(device.links.isEmpty())
+        assertTrue(device.menu.isEmpty())
+    }
+
+    @Test
+    fun aControllerToolNeedsAnExplicitLabelEvenWhenTheLabelEditorDefaultsToAll() {
+        val source = entries("[{name:'CMR Devices',section:'Controller',c:[" +
+            "{title:'Reboot Tool',type:'doit',path:[167,1],cmd:2,c:[" +
+            "{name:'Labels',type:'tags',id:'M2012',min:1,c:[{type:'tag',c:[" +
+            "{type:'enmbools',bools:[{name:''},{name:'+',id:'b2'},{name:'-',id:'b3'}]}," +
+            "{name:'Label',type:'string',id:'s0',def:'all'}]}]}]}]}]")
+        val window = uiQueries(source, null).single().paths.values.single()
+        assertTrue(window.confirm)
+        assertNull(window.defaults["labels"])
+        val query = assertNotNull(window.native?.query)
+        assertEquals(listOf("labels"), query.required)
+        assertEquals("labels", query.missingTarget(emptyMap()))
+        assertEquals("labels", query.missingTarget(mapOf("labels" to " ")))
+        assertNull(query.missingTarget(mapOf("labels" to "office")))
+        val labels = query.request.single()
+        assertEquals(0x2012, labels.key)
+        assertEquals(listOf("Label", "+", "-"), labels.parts.map { it.name })
+        assertEquals(listOf(0, 2, 3), labels.parts.map { it.key })
+    }
+
+    @Test
+    fun controllerActionsMatchEitherPendingFlagAndAPresenceFlag() = runTest {
+        val source = entries("[{name:'CMR Devices',section:'Controller',c:[{title:'Devices',type:'map',path:[167,1],c:[" +
+            "{name:'Identity',type:'string',id:'s1'}," +
+            "{name:'pending',type:'flag',id:'b211a',hint:'P'},{name:'remote pending',type:'flag',id:'b211b',hint:'p'}," +
+            "{name:'connected',type:'flag',hasid:'m2112',hint:'C'},{name:'controller',type:'flag',id:'b211d',hint:'L'}," +
+            "{name:'Need Password',type:'bool',id:'b211f',hide:1,ro:1}," +
+            "{name:'Quick Pair',type:'doit',cmd:1,on:'pair'},{name:'Reboot',type:'doit',cmd:2,on:'online'}," +
+            "{name:'pair',type:'cond',oron:'remote',c:[{on:'pending',pred:{type:'bool',value:1}},{on:'Need Password',pred:{type:'bool',value:0}}]}," +
+            "{name:'remote',type:'cond',c:[{on:'remote pending',pred:{type:'bool',value:1}},{on:'Need Password',pred:{type:'bool',value:0}}]}," +
+            "{name:'online',type:'cond',oron:'local',c:[{on:'connected',pred:{type:'bool',value:1}},{on:'pending',pred:{type:'bool',value:0}}]}," +
+            "{name:'local',type:'cond',c:[{on:'controller',pred:{type:'bool',value:1}}]}]}]}]")
+        val actions = uiWindowPacks(source, null).single().paths.values.single().actions
+        assertEquals(listOf(mapOf("pending" to "true", ".need-password" to "false|"), mapOf("remote-pending" to "true", ".need-password" to "false|")), actions.first().depends)
+        assertEquals(listOf(mapOf("connected" to "true", "pending" to "false|"), mapOf("controller" to "true")), actions.last().depends)
+    }
+
+    @Test
     fun aHiddenWindowGivesItsDialogItsLayoutAndNoTab() = runTest {
         val update = Router(
             mapOf(
@@ -384,6 +683,39 @@ class UiPacksTest {
     }
 
     @Test
+    fun aPanelButtonOfOneRowFillsTheHiddenIdOnItsHandler() = runTest {
+        val source = "[{name:'Interfaces',c:[{name:'Ethernet',title:'Ethernet',type:'map',path:[20,0],c:[{name:'Name',type:'string',id:'s1',width:80}," +
+            "{name:'Power Cycle',type:'contextmenu',globalbutton:1,mergeobjs:1,open:'Interfaces',tab:'Power Cycle',link:[{dst:'Interfaces',conv:'u32_u32vector'}]}]}," +
+            "{title:'Power Cycle',type:'doit',path:[20,0],hide:1,cmd:1005,multicmddst:'id',multicmdsrc:'Interfaces',c:[{name:'id',type:'number',id:'ufe0001',nonpublic:1}]}]}]"
+        val packs = uiWindowPacks(entries(source), RouterFacts(board = "x86"))
+        val link = packs.first { it.menu == listOf("Interfaces") }.paths.values.single().links.single()
+        assertEquals(listOf("id" to ".id"), link.fill.map { it.to to it.from })
+        assertTrue(!link.autostart)
+    }
+
+    @Test
+    fun anActionAndACommandTakeTheHiddenIdOfTheSelectedRow() = runTest {
+        val tools = "[{name:'Devices',c:[{name:'Devices',title:'Devices',type:'map',path:[20,0],c:[{name:'Name',type:'string',id:'s1',width:80}," +
+            "{name:'Test',type:'contextmenu',link:[{dst:'Interface'}],open:'Devices',tab:'Test'}," +
+            "{name:'Monitor',type:'contextmenu',link:[{dst:'Target',src:'Name'}],open:'Devices',tab:'Monitor'}," +
+            "{name:'Install',type:'contextmenu',link:[{dst:'Dummy ID'}],open:'Devices',tab:'Install'}]}," +
+            "{title:'Monitor',type:'query',path:[20,0],hide:1,startcmd:6,request:[{name:'Target',type:'number',id:'ufe0001'}]}," +
+            "{title:'Test',type:'action',path:[20,0],hide:1,startcmd:4,request:[{name:'Interface',type:'enm',id:'ufe0001',nonpublic:1,values:{type:'dynamic',path:[20,0]}}]}," +
+            "{title:'Install',type:'doit',path:[20,0],hide:1,cmd:5,c:[{name:'Dummy ID',type:'number',id:'ufe0001',nonpublic:1}]}]}]"
+        val packs = uiWindowPacks(entries(tools), RouterFacts(board = "x86"))
+        val menu = packs.first { it.menu == listOf("Devices") }.paths.values.single().menu
+        assertEquals(listOf("Test", "Monitor", "Install"), menu.map { it.title })
+        assertEquals(listOf("Target" to "Name"), menu[1].fill.map { it.to to it.from })
+        for (link in menu.filter { it.title != "Monitor" }) {
+            assertEquals(listOf("id" to ".id"), link.fill.map { it.to to it.from })
+            val query = assertNotNull(packs.single { it.window.title == link.title }.paths.values.single().native?.query)
+            assertEquals("id", query.request.single().name)
+            assertEquals(0xfe0001, query.request.single().key)
+            assertEquals(listOf("id"), query.required)
+        }
+    }
+
+    @Test
     fun thePasswordOfAUserIsChangedInTheWindowThatSavesWithItsOwnCommand() = runTest {
         val users = "[{name:'Users',group:'System',c:[{name:'User',title:'Users',type:'map',path:[13,1],nameval:'Name',c:[" +
             "{name:'id',type:'number',id:'ufe0001',nonpublic:1,ro:1},{name:'Name',type:'string',id:'s1',width:70}," +
@@ -401,6 +733,7 @@ class UiPacksTest {
         assertTrue(query.request.filter { it.name != "id" }.all { it.secret })
         val list = packs.first { it.menu == listOf("System", "Users") }.paths.values.single()
         assertEquals(listOf("Password..." to change.window.tabs.single().path), list.menu.map { it.title to it.path })
+        assertTrue(!list.menu.single().autostart)
         assertEquals(listOf("id" to ".id"), list.menu.single().fill.map { it.to to it.from })
         // the menu of the row opens it, so the panel has no button for it
         val links = withQueries(packs, emptyList()).first { it.menu == listOf("System", "Users") }.paths.values.single().links
@@ -566,6 +899,46 @@ class UiPacksTest {
         assertEquals(listOf("packets", "load"), path.groups)
     }
 
+    @Test
+    fun mangleShowsTheRateAndBurstOfEachLimitUnderItsOwnSwitch() = runTest {
+        val source = entries("[{name:'Firewall',group:'IP',c:[{name:'Mangle Rule',title:'Mangle',type:'map',path:[20,7],c:[" +
+            "{name:'Extra',type:'tab'},{name:'Limit',type:'group',id:'b1a0',c:[" +
+            "{name:'Rate',type:'not',id:'be4',c:[{type:'tuple',sep:'/',c:[{type:'bigunit',id:'q87'},{type:'number',id:'u11'}]}]}," +
+            "{name:'Burst',type:'unit',id:'u12'}]}," +
+            "{name:'Dst. Limit',type:'group',id:'b1a4',c:[" +
+            "{name:'Rate',type:'tuple',sep:'/',c:[{type:'unit',id:'u36'},{type:'number',id:'u39'}]}," +
+            "{name:'Burst',type:'unit',id:'u37'},{name:'Expire',type:'interval',id:'u38'}]}]}]}]")
+        val pack = uiWindowPacks(source, null).single()
+        val path = pack.paths.values.single()
+        val extra = pack.forms.values.single().tabs.single()
+        val fields = assertNotNull(path.native).fields.associateBy { it.name }
+        assertEquals("Extra", extra.title)
+        assertEquals(listOf("limit", "rate", "burst", "dst-limit", "rate-2", "burst-2", "expire"), extra.fields)
+        assertEquals(listOf(0x87, 0x11), fields.getValue("rate").parts.map { it.key })
+        assertEquals(listOf(0x36, 0x39), fields.getValue("rate-2").parts.map { it.key })
+        assertEquals(0x12, fields.getValue("burst").key)
+        assertEquals(0x37, fields.getValue("burst-2").key)
+        for (name in listOf("rate", "burst")) assertEquals(listOf(mapOf("limit" to "true")), fields.getValue(name).depends)
+        for (name in listOf("rate-2", "burst-2", "expire")) assertEquals(listOf(mapOf("dst-limit" to "true")), fields.getValue(name).depends)
+        assertTrue(extra.fields.all { fields.getValue(it).writable })
+    }
+
+    @Test
+    fun aGroupKeepsTheVisibleFieldsItsDescriptionProvides() = runTest {
+        val source = entries("[{name:'Gadgets',c:[{title:'Gadgets',type:'map',path:[7,1],c:[" +
+            "{name:'Limits',type:'group',id:'b1',c:[{name:'Total',type:'bigunit',id:'q2'}," +
+            "{name:'Hidden',type:'unit',id:'u3',hide:1},{name:'Internal',type:'unit',id:'u4',nonpublic:1}," +
+            "{name:'Script',type:'script',id:'s5'},{name:'Count',type:'number',id:'u6',ro:1}]}," +
+            "{name:'Traffic',type:'tuple',c:[{name:'Tx',type:'unit',id:'u7'},{name:'Rx',type:'unit',id:'u8'}]}]}]}]")
+        val pack = uiWindowPacks(source, null).single()
+        val path = pack.paths.values.single()
+        val fields = assertNotNull(path.native).fields.associateBy { it.name }
+        assertEquals(listOf("limits", "total", "script", "count", "traffic-tx", "traffic-rx"), pack.forms.values.single().tabs.single().fields)
+        assertFalse(fields.getValue("count").writable)
+        assertTrue(fields.getValue("traffic-tx").depends.isEmpty())
+        assertEquals(listOf(mapOf("limits" to "true")), fields.getValue("total").depends)
+    }
+
     private val lists = "{name:'CMR Rules',dname:'Rules',section:'Controller',c:[{name:'Rules',title:'Rules',type:'map',path:[167,60],ro:1,c:[" +
         "{name:'Status',type:'numflag',id:'u5',c:{0:[ 'stopped','S' ],2:[ 'running','R' ]}},{name:'Source',type:'script',id:'s11'},{name:'Log',type:'multilinestring',id:'s12',lines:4}," +
         "{name:'Local AS',type:'as',id:'u13'},{name:'LBT',type:'group',id:'b14',c:[{name:'Listen Time',type:'number',id:'u15'}]}," +
@@ -601,6 +974,35 @@ class UiPacksTest {
         assertEquals(listOf(0x16, 0x17), tuple.parts.first().members.map { it.key })
         assertEquals(PackNativeRef(listOf(167, 1), listOf(0x2009, 0x200a), "@"), tuple.parts.first().members.first().refers)
         assertNull(fields["secrets"])
+    }
+
+    @Test
+    fun containerDevicesUseTheHiddenHardwareNameAndKeepAnUnknownDeviceId() = runTest {
+        val container = "{name:'Container',c:[{name:'Container',title:'Container',type:'map',path:[146,1],c:[" +
+            "{name:'Envlists',type:'string',id:'s1',width:100},{name:'Devices',type:'multi',id:'M4e',width:100,c:[" +
+            "{type:'tuple',sep:':',separate:1,c:[{name:'HW Device',type:'enm',id:'ufa',values:{type:'dynamic',path:[6,2]}}," +
+            "{name:'Container Dev Name',type:'string',id:'sfb',opt:1}]}]},{name:'Tag',type:'string',id:'s2',width:100}]}]}"
+        val hardware = "{name:'Resources',c:[{name:'Hardware',title:'Hardware',type:'map',path:[6,2],nameval:'std_descr',ro:1,c:[" +
+            "{name:'Name',type:'string',id:'s3',width:100},{name:'std_descr',type:'string',id:'sfe0009',nonpublic:1}]}]}"
+        for (target in listOf(hardware, hardware.replace("type:'string',id:'sfe0009'", "type:'secret',id:'sfe0009'"), "")) {
+            val source = entries(listOf(container, target).filter { it.isNotEmpty() }.joinToString(",", "[", "]"))
+            val packs = uiWindowPacks(source, null)
+            val path = packs.single { it.menu == listOf("Container") }.paths.values.single()
+            assertEquals(listOf("envlists", "devices", "tag"), path.columns)
+            assertTrue("devices" in path.readonly)
+            val field = assertNotNull(path.native).fields.single { it.name == "devices" }
+            assertEquals(listOf("multi", 0x4e, "M", false), listOf(field.kind, field.key, field.letter, field.writable))
+            val tuple = field.parts.single()
+            assertEquals(listOf("tuple", ":", false), listOf(tuple.kind, tuple.separator, tuple.writable))
+            val (device, override) = tuple.parts
+            assertEquals(listOf("enm", 0xfa, "u"), listOf(device.kind, device.key, device.letter))
+            assertEquals(listOf("string", 0xfb, "s", true), listOf(override.kind, override.key, override.letter, override.optional))
+            if (target == hardware) {
+                assertEquals(PackNativeRef(listOf(6, 2), listOf(0xfe0009)), device.refers)
+                val resources = packs.single { it.menu == listOf("Resources") }
+                assertEquals(listOf("name"), resources.paths.values.single().native?.fields?.map { it.name })
+            } else assertNull(device.refers)
+        }
     }
 
     private val about = "{name:'Patch About',title:'Patch About',c:[{title:'Patch About',type:'item',path:[24,2],ro:1,c:[{type:'gridcell'},{name:'Patch',type:'tab',inline:1}," +
@@ -669,6 +1071,90 @@ class UiPacksTest {
         assertEquals(listOf(emptyList(), listOf(mapOf("mode" to "Router")), listOf(mapOf("mode" to "Bridge"))), native.fields.map { it.depends })
         assertEquals(listOf("Mode", "IP Address", "IP Address"), native.fields.map { path.labels.getValue(it.name) })
         assertEquals(listOf("mode", "ip-address", "ip-address-2"), pack.forms.getValue("native/120/6").tabs.single().fields)
+    }
+
+    @Test
+    fun aReadOnlyConditionKeepsTheFieldAndDoesNotHideTheRestOfTheTab() = runTest {
+        val source = entries("[{name:'Devices',c:[{title:'Device',type:'map',path:[20,1],c:[" +
+            "{name:'id',type:'number',id:'ufe0001',nonpublic:1,ro:1}," +
+            "{name:'Name',type:'string',id:'s1',on:'new'}," +
+            "{name:'Address',type:'ipaddr',id:'u2',on:'static'}," +
+            "{name:'State',type:'tab',on:'started'},{name:'Speed',type:'number',id:'u4',ro:1}," +
+            "{name:'running',type:'flag',id:'b3',hint:'R'},{type:'dynamic'}," +
+            "{type:'cond',name:'new',makero:1,c:[{on:'id',pred:{type:'number',value:[0]}}]}," +
+            "{type:'cond',name:'static',makero:1,c:[{on:'dynamic',pred:{type:'bool',value:0}}]}," +
+            "{type:'cond',name:'started',hide:1,c:[{on:'running',pred:{type:'bool',value:1}}]}]}]}]")
+        val pack = uiWindowPacks(source, null).single()
+        val path = pack.window.tabs.single().path
+        val form = pack.forms.getValue(path)
+        val fields = assertNotNull(pack.paths.getValue(path).native).fields.associateBy { it.name }
+        assertEquals(listOf("name", "address"), form.tabs.first().fields)
+        assertTrue(fields.getValue("address").depends.isEmpty())
+        assertEquals(listOf(mapOf(".id" to "0|")), form.editWhen["name"])
+        assertEquals(listOf(mapOf("dynamic" to "false|")), form.editWhen["address"])
+        assertEquals(listOf(mapOf("running" to "true")), fields.getValue("speed").depends)
+        assertTrue(form.only.isEmpty())
+    }
+
+    @Test
+    fun aBridgePortIsAColumnReadByMacAndTheActionReadsItsHiddenSwitch() = runTest {
+        val source = entries("[{name:'ARP',c:[{title:'ARP List',type:'map',path:[20,8],c:[" +
+            "{name:'MAC Address',type:'macaddr',id:'r2',width:100}," +
+            "{name:'Bridge Port',type:'lookup',path:[16,3],src:'MAC Address',dst:'MAC Address',val:'Interface',ro:1,width:80}," +
+            "{name:'Missing',type:'lookup',path:[16,4],src:'MAC Address',dst:'MAC Address',val:'Interface',ro:1,width:80}," +
+            "{name:'ready',type:'bool',id:'b3',nonpublic:1,ro:1}," +
+            "{name:'Check',type:'doit',cmd:8,on:'can-check'}," +
+            "{name:'can-check',type:'cond',hide:1,c:[{on:'ready',pred:{type:'bool',value:1}}]}]}]}," +
+            "{name:'Bridge',c:[{title:'Hosts',type:'map',path:[16,3],ro:1,c:[" +
+            "{name:'MAC Address',type:'macaddr',id:'r2',width:100},{name:'Interface',type:'enm',id:'u1',width:80}]}]}]")
+        val pack = uiWindowPacks(source, null).single { it.menu.last() == "ARP" }
+        val path = pack.window.tabs.single().path
+        val table = pack.paths.getValue(path)
+        val native = assertNotNull(table.native)
+        assertEquals(listOf("mac-address", "bridge-port"), table.columns)
+        assertEquals("Bridge Port", table.labels["bridge-port"])
+        assertTrue("bridge-port" in table.readonly)
+        assertEquals(listOf(PackLookup("bridge-port", listOf(16, 3), "mac-address", "mac-address", "interface")), native.lookups)
+        assertEquals(listOf("mac-address", ".ready"), native.fields.map { it.name })
+        assertEquals(listOf("mac-address"), pack.forms.getValue(path).tabs.single().fields)
+        assertEquals(listOf(mapOf(".ready" to "true")), table.actions.single().depends)
+    }
+
+    @Test
+    fun aReadOnlyWirelessTableCanLookUpAHostNameAndAnInvalidRowHasItsOwnFlag() = runTest {
+        val source = entries("[{name:'Wireless',c:[{title:'Registration',type:'map',path:[88,1],ro:1,c:[" +
+            "{name:'MAC Address',type:'macaddr',id:'r1',width:115}," +
+            "{name:'Host Name',type:'lookup',path:[23,1],src:'MAC Address',dst:'Active MAC Address',val:'Active Host Name',width:120}]}]}," +
+            "{name:'DHCP Server',c:[{title:'Leases',type:'map',path:[23,1],c:[" +
+            "{name:'Active MAC Address',type:'macaddr',id:'r70'},{name:'Active Host Name',type:'string',id:'s73'},{type:'invalid'}]}]}]")
+        val packs = uiWindowPacks(source, null)
+        val clients = packs.first().paths.values.single()
+        val leases = packs.last().paths.values.single()
+        val lookup = assertNotNull(clients.native).lookups.single()
+        assertEquals("host-name", lookup.name)
+        assertEquals(listOf("mac-address", "host-name"), clients.columns)
+        assertTrue("host-name" in clients.readonly)
+        assertEquals(listOf("invalid" to "I"), leases.flags.map { it.property to it.letter })
+        val invalid = assertNotNull(leases.native).fields.single { it.name == "invalid" }
+        assertEquals(0xFE0008, invalid.key)
+        assertFalse(invalid.writable)
+    }
+
+    @Test
+    fun formNotesKeepTheirPositionWithoutBecomingPropertiesOfTheRouter() = runTest {
+        val source = entries("[{name:'Settings',c:[{title:'Options',type:'item',path:[8,5],c:[" +
+            "{name:'Choose a disk',type:'label'},{name:'Check space',type:'label'}," +
+            "{name:'Internal',type:'label',nonpublic:1},{name:'Disk',type:'string',id:'s1'}," +
+            "{name:'Restart required',type:'label'}]}]}]")
+        val pack = uiWindowPacks(source, null).single()
+        val path = pack.window.tabs.single().path
+        val tab = pack.forms.getValue(path).tabs.single()
+        assertEquals(listOf("disk"), tab.fields)
+        assertEquals(listOf("Choose a disk", "Check space"), tab.notes["disk"])
+        assertEquals(listOf("Restart required"), tab.notes[""])
+        assertEquals(listOf("disk"), assertNotNull(pack.paths.getValue(path).native).fields.map { it.name })
+        val worded = pack.worded(mapOf("Restart required" to "Restart"))
+        assertEquals(listOf("Restart"), worded.forms.getValue(path).tabs.single().notes[""])
     }
 
     @Test

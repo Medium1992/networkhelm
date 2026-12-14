@@ -2,13 +2,16 @@ package com.vasmarfas.networkhelm.uidefs
 
 import com.vasmarfas.networkhelm.session.Stage
 import com.vasmarfas.networkhelm.session.Stages
+import com.vasmarfas.networkhelm.session.TextStore
 import com.vasmarfas.networkhelm.transport.ByteStream
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 private fun gzipped(text: String): ByteArray {
     val data = text.encodeToByteArray()
@@ -67,7 +70,66 @@ class UiLoaderTest {
     fun theListKeepsTheFilesOfDescriptionsThatHaveContent() = runTest {
         val files = assertNotNull(loadUiList(server.web().files(80)))
         assertEquals(listOf("roteros.jg", "wave2.jg", "broken.jg", "gone.jg"), files.map { it.name })
-        assertEquals("roteros.jg:1,wave2.jg:2,broken.jg:4,gone.jg:5", uiState(files))
+        assertEquals(listOf(1L, 2L, 4L, 5L), files.map { it.crc })
+        assertEquals(files.joinToString(",") { it.revision }, uiState(files))
+    }
+
+    @Test
+    fun aPartialMenuRetriesOnlyTheMissingDescriptionOnTheSameDevice() = runTest {
+        val saved = mutableMapOf<String, String>()
+        val store = object : TextStore {
+            override suspend fun read(name: String) = saved[name]
+            override suspend fun write(name: String, text: String) {
+                saved[name] = text
+            }
+        }
+        val files = assertNotNull(loadUiList(server.web().files(80))).take(2)
+        val asked = mutableListOf<String>()
+        var broken = true
+        val read: UiFiles = { name ->
+            asked += name
+            if (broken && name == "wave2-bb.jg") "[".encodeToByteArray() else "[{name:'$name'}]".encodeToByteArray()
+        }
+        val partial = loadUiDescriptions(read, files, store, "a")
+        assertFalse(partial.complete)
+        assertEquals(listOf("roteros-aa.jg"), partial.entries.map { it.name })
+        broken = false
+        asked.clear()
+        val full = loadUiDescriptions(read, files.reversed(), store, "a")
+        assertTrue(full.complete)
+        assertEquals(listOf("roteros-aa.jg", "wave2-bb.jg"), full.entries.map { it.name })
+        assertEquals(listOf("wave2-bb.jg"), asked)
+        for (replacement in listOf(
+            UiFile("wave2.jg", "wave2-bb.jg", 2, 81),
+            UiFile("wave2.jg", "wave2-bb.jg", 3, 81),
+            UiFile("wave2.jg", "wave2-cc.jg", 3, 81),
+        )) {
+            asked.clear()
+            val changed = listOf(files.first(), replacement)
+            assertTrue(loadUiDescriptions(read, changed, store, "a").complete)
+            assertEquals(listOf(replacement.unique), asked)
+            assertEquals(2, saved.size)
+        }
+        asked.clear()
+        assertTrue(loadUiDescriptions(read, files, store, "b").complete)
+        assertEquals(files.map { it.unique }, asked)
+        for (key in saved.keys.toList()) saved[key] = saved.getValue(key).substringBefore('\n') + "\n["
+        asked.clear()
+        assertTrue(loadUiDescriptions(read, files, store, "b").complete)
+        assertEquals(files.map { it.unique }, asked)
+    }
+
+    @Test
+    fun aBrokenStoreDoesNotHideTheMenuOrMakeAnEmptyMainDescriptionComplete() = runTest {
+        val store = object : TextStore {
+            override suspend fun read(name: String): String = error("read")
+            override suspend fun write(name: String, text: String): Unit = error("write")
+        }
+        val files = assertNotNull(loadUiList(server.web().files(80))).take(1)
+        assertFalse(loadUiDescriptions({ "[]".encodeToByteArray() }, files, store, "a").complete)
+        val read = loadUiDescriptions(server.web().files(80), files, store, "a")
+        assertTrue(read.complete)
+        assertEquals("Main", read.entries.single().name)
     }
 
     @Test

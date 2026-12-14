@@ -49,12 +49,14 @@ class UdpMacTelnetTransport(
     },
 ) : MacTelnetTransport {
     private val closed = AtomicBoolean(false)
+    @Volatile
     private var messageHandler: ((ByteArray, String, Int) -> Unit)? = null
     private val readerThread = Thread {
         val buffer = ByteArray(65535)
+        val packet = DatagramPacket(buffer, buffer.size)
         while (!closed.get()) {
             try {
-                val packet = DatagramPacket(buffer, buffer.size)
+                packet.length = buffer.size
                 socket.receive(packet)
                 val bytes = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
                 val source = packet.address?.hostAddress ?: continue
@@ -76,7 +78,7 @@ class UdpMacTelnetTransport(
     }
 
     override fun send(bytes: ByteArray, destination: String, port: Int) {
-        if (closed.get()) return
+        if (closed.get()) throw DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet socket is closed")
         val packet = DatagramPacket(bytes, bytes.size, InetAddress.getByName(destination), port)
         socket.send(packet)
     }

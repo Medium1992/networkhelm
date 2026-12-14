@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.openwrt
 
 import com.vasmarfas.networkhelm.Lab
+import com.vasmarfas.networkhelm.book.randomBytes
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.MenuPath
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
+import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -57,7 +60,7 @@ class RouterOsLayerLabTest {
     fun theMenusOfRouterOsShowWhatTheRouterHas() = layer { layer, session, lab ->
         assertTrue(listOf("interface", "ip", "system", "log", "tool").all { it in layer.describe(MenuPath.Root).children })
         assertEquals(
-            listOfNotNull("bridge", "l2tp-client", "list", "pppoe-client", "pptp-client", "vlan", "wireguard".takeIf { session.has("status/wireguard") }),
+            listOfNotNull("bridge", "l2tp-client", "list", "pppoe-client", "pptp-client", "vlan", "wireguard".takeIf { session.has(MenuPath.parse("network/wireguard_*")) }),
             layer.describe(MenuPath.parse("interface")).children.sorted(),
         )
         assertEquals(ErrorCategory.MissingItem, assertFailsWith<DeviceException> { layer.describe(MenuPath.parse("ip/hotspot")) }.category)
@@ -100,28 +103,36 @@ class RouterOsLayerLabTest {
 
     @Test
     fun aWireGuardInterfaceAndItsPeerGoIntoTheDraft() = layer { layer, session, _ ->
-        if (!session.has("status/wireguard")) return@layer
+        val keys = MenuPath.parse("status/wireguard-key")
+        val live = session.has(keys)
+        val name = "rdwg" + UUID.randomUUID().toString().take(8)
         val interfaces = MenuPath.parse("interface/wireguard")
         val peers = MenuPath.parse("interface/wireguard/peers")
-        val id = layer.add(interfaces, mapOf("name" to "rd_test_wg", "listen-port" to "51899"))
-        val added = layer.rows("interface/wireguard").single { it.id == id }
-        assertEquals(listOf("rd_test_wg", "51899", "false"), listOf(added["name"], added["listen-port"], added["disabled"]))
-        assertEquals(44, added["private-key"]?.length, "a key of 32 bytes in base64")
-        assertEquals(null, added["public-key"], "wg reports the key only once the interface is up")
-        val other = session.get(MenuPath.parse("status/wireguard-key"), null)?.get("public-key").orEmpty()
-        val peer = layer.add(
-            peers,
-            mapOf("interface" to "rd_test_wg", "public-key" to other, "allowed-address" to "192.0.2.10/32,198.51.100.0/24", "persistent-keepalive" to "25s", "comment" to "rd-test"),
-        )
-        val section = session.get(MenuPath.parse("network/wireguard_rd_test_wg"), peer)
-        assertEquals(listOf(other, "25", "rd-test"), listOf(section?.get("public_key"), section?.get("persistent_keepalive"), section?.get("description")))
-        val shown = layer.rows("interface/wireguard/peers").single { it.id == peer }
-        assertEquals(listOf("rd_test_wg", "192.0.2.10/32,198.51.100.0/24", "25s"), listOf(shown["interface"], shown["allowed-address"], shown["persistent-keepalive"]))
-        layer.set(peers, peer, mapOf("persistent-keepalive" to "1m"))
-        assertEquals("60s", layer.rows("interface/wireguard/peers").single { it.id == peer }["persistent-keepalive"])
-        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { layer.set(peers, peer, mapOf("interface" to "wan")) }.category)
-        layer.remove(interfaces, listOf(id))
-        assertTrue(layer.watch(peers).rows().drop(1).first().none { it["interface"] == "rd_test_wg" })
+        val values = mutableMapOf("name" to name, "listen-port" to "51899")
+        if (!live) values["private-key"] = Base64.encode(randomBytes(32))
+        val id = layer.add(interfaces, values)
+        try {
+            assertTrue(layer.has(peers))
+            val added = layer.rows("interface/wireguard").single { it.id == id }
+            assertEquals(listOf(name, "51899", "false"), listOf(added["name"], added["listen-port"], added["disabled"]))
+            assertEquals(44, added["private-key"]?.length, "a key of 32 bytes in base64")
+            assertEquals(null, added["public-key"], "wg reports the key only once the interface is up")
+            val other = if (live) session.get(keys, null)?.get("public-key").orEmpty() else Base64.encode(randomBytes(32))
+            val peer = layer.add(
+                peers,
+                mapOf("interface" to name, "public-key" to other, "allowed-address" to "192.0.2.10/32,198.51.100.0/24", "persistent-keepalive" to "25s", "comment" to "rd-test"),
+            )
+            val section = session.get(MenuPath.parse("network/wireguard_$name"), peer)
+            assertEquals(listOf(other, "25", "rd-test"), listOf(section?.get("public_key"), section?.get("persistent_keepalive"), section?.get("description")))
+            val shown = layer.rows("interface/wireguard/peers").single { it.id == peer }
+            assertEquals(listOf(name, "192.0.2.10/32,198.51.100.0/24", "25s"), listOf(shown["interface"], shown["allowed-address"], shown["persistent-keepalive"]))
+            layer.set(peers, peer, mapOf("persistent-keepalive" to "1m"))
+            assertEquals("60s", layer.rows("interface/wireguard/peers").single { it.id == peer }["persistent-keepalive"])
+            assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { layer.set(peers, peer, mapOf("interface" to "wan")) }.category)
+        } finally {
+            layer.remove(interfaces, listOf(id))
+        }
+        assertTrue(layer.watch(peers).rows().drop(1).first().none { it["interface"] == name })
     }
 
     @Test

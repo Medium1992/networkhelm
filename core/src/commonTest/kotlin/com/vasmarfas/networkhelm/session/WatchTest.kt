@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.testTimeSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.milliseconds
@@ -58,6 +59,128 @@ class WatchTest {
             ),
             rows,
         )
+    }
+
+    @Test
+    fun progressKeepsTheOrderOfIdsWithoutReusingItForTheSnapshot() = runTest {
+        val seen = flowOf(
+            ListEvent.Progress(2, 0, listOf(item("*2"), item("*1"))),
+            ListEvent.Progress(4, 0, listOf(item("*2", "edit"), item("*3"))),
+            ListEvent.Snapshot(listOf(item("*1"), item("*1"))),
+        ).tableRows(0.milliseconds).toList()
+        assertEquals(listOf("*2", "*1"), seen.first().ids)
+        assertEquals(listOf("*2", "*1", "*3"), seen[1].ids)
+        assertEquals(item("*2", "edit"), seen[1].items?.first())
+        assertEquals(null, seen.last().ids)
+        assertEquals(2, seen.last().items?.size)
+    }
+
+    @Test
+    fun aFinalPageExtendsTheIdsOnlyWhileTheirOrderAndUniquenessHold() = runTest {
+        val start = listOf(item("*2"), item("*1"))
+        suspend fun read(rows: List<Item>) = flowOf(
+            ListEvent.Progress(2, 0, start),
+            ListEvent.Snapshot(rows),
+        ).tableRows(0.milliseconds).toList()
+        val changed = listOf(item("*2", "latest"), item("*1"), item("*3"))
+        val seen = read(changed)
+        assertEquals(listOf("*2", "*1"), seen.first().ids)
+        assertEquals(listOf("*2", "*1", "*3"), seen.last().ids)
+        assertEquals(changed, seen.last().items)
+        assertEquals(listOf("*2", "*1"), read(start).last().ids)
+        for (different in listOf(start.reversed(), start.take(1), changed + item("*2"), changed + item("*3"))) {
+            val last = read(different).last()
+            assertEquals(null, last.ids)
+            assertEquals(different, last.items)
+        }
+    }
+
+    @Test
+    fun progressWithoutRowsKeepsTheLastPageUntilRestart() = runTest {
+        val seen = flowOf(
+            ListEvent.Progress(1, 3, listOf(item("*2"))),
+            ListEvent.Progress(2, 3),
+            ListEvent.Progress(0, 3),
+            ListEvent.Upsert(item("*3")),
+        ).tableRows(0.milliseconds).toList()
+        assertEquals(listOf(item("*2")), seen[1].items)
+        assertEquals(listOf("*2"), seen[1].ids)
+        assertEquals(null, seen[2].items)
+        assertEquals(listOf(item("*3")), seen[3].items)
+    }
+
+    @Test
+    fun aReadAfterReconnectStartsWithItsOwnRows() = runTest {
+        val rows = flowOf(
+            ListEvent.Snapshot(listOf(item("*1"))),
+            ListEvent.Progress(1, 3, listOf(item("*2"))),
+            ListEvent.Progress(0, 3),
+            ListEvent.Progress(1, 3, listOf(item("*3"))),
+        ).rowsSoFar().toList()
+        assertEquals(listOf(emptyList(), listOf(item("*1")), listOf(item("*2")), listOf(item("*3"))), rows)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun theLastPageDoesNotHoldTheSnapshotForAnotherPeriod() = runTest {
+        val seen = mutableListOf<TableRows>()
+        val sent = flow {
+            emit(ListEvent.Progress(1, 0, listOf(item("*1"))))
+            delay(20)
+            emit(ListEvent.Progress(2, 0, listOf(item("*2"))))
+            delay(20)
+            emit(ListEvent.Snapshot(listOf(item("*2"), item("*3"))))
+        }
+        val start = testTimeSource.markNow()
+        sent.tableRows(150.milliseconds, testTimeSource).collect {
+            seen += it
+            assertEquals(if (it.progress == null) 40.milliseconds else 0.milliseconds, start.elapsedNow())
+        }
+        assertEquals(listOf(1, null), seen.map { it.progress?.read })
+        assertEquals(listOf(item("*2"), item("*3")), seen.last().items)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun smallIncrementsOfALongTableArePublishedTogether() = runTest {
+        val rows = List(3_000) { item("*$it") }
+        val sent = flow {
+            emit(ListEvent.Progress(2_000, 0, rows.take(2_000)))
+            repeat(6) { index ->
+                delay(150)
+                val start = 2_000 + index * 10
+                emit(ListEvent.Progress(start + 10, 0, rows.subList(start, start + 10)))
+            }
+            delay(150)
+            emit(ListEvent.Progress(2_500, 0, rows.subList(2_060, 2_500)))
+            delay(10)
+            emit(ListEvent.Snapshot(rows))
+        }
+        val shown = sent.tableRows(150.milliseconds, testTimeSource).toList()
+        assertEquals(listOf(2_000, 2_060, 2_500, null), shown.map { it.progress?.read })
+        assertEquals(rows.take(2_500), shown[2].items)
+        assertEquals(rows, shown.last().items)
+        assertEquals(rows.map { it.id }, shown.last().ids)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aThrottledTableIncludesThePagesBetweenUpdates() = runTest {
+        val sent = flow {
+            emit(ListEvent.Progress(1, 5, listOf(item("*1"))))
+            delay(10)
+            emit(ListEvent.Progress(2, 5, listOf(item("*2"))))
+            delay(150)
+            emit(ListEvent.Progress(3, 5, listOf(item("*3"))))
+            delay(10)
+            emit(ListEvent.Progress(0, 1))
+            delay(10)
+            emit(ListEvent.Progress(1, 1, listOf(item("*9"))))
+        }
+        val shown = sent.tableRows(150.milliseconds, testTimeSource).toList()
+        assertEquals(listOf(1, 3, 0, 1), shown.map { it.progress?.read })
+        assertEquals(listOf(item("*1"), item("*2"), item("*3")), shown[1].items)
+        assertEquals(listOf(item("*9")), shown.last().items)
     }
 
     @Test

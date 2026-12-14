@@ -168,7 +168,7 @@
                 windows: 'Windows', windowsSub: 'Windows 10 and 11, 64-bit',
                 microsoftStore: 'Microsoft Store', setup: 'Installer', portable: 'Portable, no install', msi: 'MSI for deployment (Group Policy, Intune)',
                 arm: 'Windows on ARM', armPortable: 'Windows on ARM, portable', legacy: 'Windows 7 SP1 and 8', legacyPortable: 'Windows 7 SP1 and 8, portable',
-                windowsNote: 'If Windows says it protected your PC, press More info, then Run anyway.',
+                windowsNote: 'Microsoft signs the Store package. If Windows warns you about a downloaded installer, use Microsoft Store.',
                 mac: 'macOS', macSub: 'macOS 12 and newer',
                 macArm: 'Apple silicon', macIntel: 'Intel', appStore: 'App Store',
                 macNote: 'Which Mac you have: Apple menu, About This Mac, the Chip line says Apple M or Intel.',
@@ -198,7 +198,7 @@
                 windows: 'Windows', windowsSub: 'Windows 10 и 11, 64 бита',
                 microsoftStore: 'Microsoft Store', setup: 'Установщик', portable: 'Переносная, без установки', msi: 'MSI для развёртывания (GPO, Intune)',
                 arm: 'Windows на ARM', armPortable: 'Windows на ARM, переносная', legacy: 'Windows 7 SP1 и 8', legacyPortable: 'Windows 7 SP1 и 8, переносная',
-                windowsNote: 'Если Windows пишет, что защитила компьютер, нажмите "Подробнее", затем "Выполнить в любом случае".',
+                windowsNote: 'Пакет в магазине подписывает Microsoft. Если Windows предупреждает о скачанном установщике, установите приложение из Microsoft Store.',
                 mac: 'macOS', macSub: 'macOS 12 и новее',
                 macArm: 'Apple silicon', macIntel: 'Intel', appStore: 'App Store',
                 macNote: 'Какой у вас Mac: меню Apple, "Об этом Mac", в строке "Чип" написано Apple M или Intel.',
@@ -345,7 +345,7 @@
 
         if (!system) return
         if (system === 'windows') {
-            const choose = arm => show(arm ? [o.winArm, o.winArmPortable, o.winStore] : [o.winStore, o.winSetup, o.winPortable])
+            const choose = arm => show(arm ? [o.winStore, o.winArm, o.winArmPortable] : [o.winStore, o.winSetup, o.winPortable])
             const data = navigator.userAgentData
             if (data && data.getHighEntropyValues) data.getHighEntropyValues(['architecture']).then(v => choose(v.architecture === 'arm'), () => choose(false))
             else choose(false)

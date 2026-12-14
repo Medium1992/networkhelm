@@ -43,6 +43,25 @@ class PrintSchemaTest {
     }
 
     @Test
+    fun pingIsACommandWithoutAPrintProbe() = runTest {
+        val router = Router()
+        val schemas = PrintSchema(router)
+        for (name in listOf("ping", "tool/ping")) {
+            val path = MenuPath.parse(name)
+            assertEquals(NodeKind.Command, schemas.outline(path).kind)
+            val command = schemas.describe(path)
+            assertEquals(NodeKind.Command, command.kind)
+            assertIs<ValueType.Text>(command.argument("address")?.type)
+            assertIs<ValueType.YesNo>(command.argument("arp-ping")?.type)
+            assertIs<ValueType.Switch>(command.argument("do-not-fragment")?.type)
+            assertEquals(setOf("nd-ping"), command.lacks)
+            assertEquals(name == "ping", command.argument("routing-table") != null)
+            assertEquals(name == "tool/ping", command.argument("vrf") != null)
+        }
+        assertEquals(emptyList(), router.asked)
+    }
+
+    @Test
     fun countOnlyTellsWhatAPathIs() = runTest {
         val router = Router()
         val schemas = PrintSchema(router)

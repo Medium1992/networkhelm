@@ -7,10 +7,30 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
 import java.util.concurrent.ConcurrentHashMap
 
-class FileStorage(private val directory: File, private val replace: (File, File) -> Unit = ::replaceFile) : Storage {
+class FileStorage(private val directory: File, private val replace: (File, File) -> Unit = ::replaceFile) : LockingStorage {
     private val writing = ConcurrentHashMap<String, Mutex>()
+
+    // a replacement changes the file itself, so the lock stays on a separate file
+    override suspend fun <T> exclusive(name: String, action: suspend () -> T): T = withContext(Dispatchers.IO) {
+        directory.mkdirs()
+        RandomAccessFile(File(directory, "$name.lock"), "rw").use { file ->
+            var held: FileLock? = null
+            while (held == null) {
+                held = try {
+                    file.channel.tryLock()
+                } catch (e: OverlappingFileLockException) {
+                    null
+                }
+                if (held == null) delay(50)
+            }
+            held.use { action() }
+        }
+    }
 
     override suspend fun read(name: String): String? = withContext(Dispatchers.IO) {
         File(directory, name).takeIf { it.isFile }?.readText()

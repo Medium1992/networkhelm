@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=./pack.schema.json
+platform: swos
+menu: [System]
+window:
+  title: System
+  tabs:
+    - { title: System, path: system/resource }
+paths:
+  system/resource:
+    form: system
+forms:
+  system:
+    title: System
+    tabs:
+      - title: System
+        readonly: true
+        fields: [name, description, uptime, contact, location, object-id]
+labels:
+  object-id: Object ID

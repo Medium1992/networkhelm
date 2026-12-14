@@ -24,6 +24,7 @@ class ConsoleCallTest {
         assertEquals(whole(" where ((a=\"1\" && b=\"2\") || c) && !d"), call("/ip/address/print", "?a=1", "?b=2", "?#&", "?c", "?#|", "?-d").line)
         assertEquals(whole(" where !(a=\"1\") && b<\"5\" && c>\"7\""), call("/ip/address/print", "?a=1", "?#!", "?<b=5", "?>c=7").line)
         assertEquals(whole(" where .id=\"*4A\""), call("/ip/address/print", "?.id=*4A").line)
+        assertEquals(whole(" where .id=\"*4A\" && comment=\"*4a\""), call("/ip/address/print", "?.id=*4a", "?comment=*4a").line)
     }
 
     @Test
@@ -110,6 +111,17 @@ class ConsoleCallTest {
         assertEquals(":put [/ip/route/add fib=yes]", line("/ip/route/add", "=fib=yes"))
         assertEquals(":put [/routing table add name=office fib]", classicCall(listOf("/routing/table/add", "=name=office", "=fib=yes"), emptySet(), emptyMap(), switches = switches).line)
         assertEquals(":put [/routing table set numbers=*400 !fib]", classicCall(listOf("/routing/table/unset", "=.id=*400", "=value-name=fib"), emptySet(), emptyMap(), switches = switches).line)
+    }
+
+    @Test
+    fun removeTheMatcherWithoutLookingUpAnEmptyInterfaceName() {
+        val words = listOf("/ip/firewall/mangle/set", "=.id=*6", "=disabled=true", "=!in-interface=", "=!out-interface-list=")
+        val flags = setOf("disabled")
+        val args = "numbers=*6 disabled=yes !in-interface !out-interface-list"
+        assertEquals("/ip/firewall/mangle/set $args", consoleCall(words, flags).line)
+        assertEquals(":put [/ip firewall mangle set $args]", classicCall(words, flags, emptyMap()).line)
+        assertFailsWith<ApiTrapException> { consoleCall(words + "=!in-interface bad=", flags) }
+        assertFailsWith<ApiTrapException> { classicCall(words + "=!in-interface=value", flags, emptyMap()) }
     }
 
     @Test

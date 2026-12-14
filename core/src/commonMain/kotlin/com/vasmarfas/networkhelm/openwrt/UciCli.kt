@@ -8,11 +8,18 @@ fun uciCli(path: MenuPath, kind: EditKind, ids: List<String>, values: Map<String
     if (segments.size != 2 || segments[0] in outside) {
         return "# $path ${kind.name.lowercase()} " + (ids + values.map { (name, value) -> "$name=${value.orEmpty()}" }).joinToString(" ")
     }
-    val (config, type) = segments
-    fun assign(section: String, written: Map<String, String?>) = written.filterKeys { it != NAME }.flatMap { (option, value) ->
+    val (config, raw) = segments
+    val peer = config == "network" && raw == "wireguard_*"
+    val type = if (peer) values["interface"]?.let { "wireguard_$it" } ?: values[TYPE].orEmpty() else raw
+    if (peer && (kind == EditKind.Add || ids.isEmpty()) && !peerType.matches(type)) return ""
+    val skip = if (peer) WIREGUARD_SYNTHETIC else setOf(NAME)
+    fun assign(section: String, written: Map<String, String?>) = written.filterKeys { it !in skip }.flatMap { (option, value) ->
         when {
-            value == null -> listOf("uci delete $section.$option")
-            LIST in value -> listOf("uci -q delete $section.$option") + value.split(LIST).map { "uci add_list $section.$option=${quote(it)}" }
+            value.isNullOrEmpty() -> if (kind == EditKind.Add) emptyList() else listOf("uci delete $section.$option")
+            LIST in value || peer && option == "allowed_ips" -> {
+                val clear = if (peer && kind == EditKind.Add) emptyList() else listOf("uci -q delete $section.$option")
+                clear + value.split(LIST).map { "uci add_list $section.$option=${quote(it)}" }
+            }
             else -> listOf("uci set $section.$option=${quote(value)}")
         }
     }
@@ -26,4 +33,6 @@ fun uciCli(path: MenuPath, kind: EditKind, ids: List<String>, values: Map<String
 }
 
 private const val NAME = ".name"
+private const val TYPE = ".type"
+private val peerType = Regex("wireguard_[a-zA-Z0-9_]+")
 private val outside = setOf("status", "tool", "mixomo")

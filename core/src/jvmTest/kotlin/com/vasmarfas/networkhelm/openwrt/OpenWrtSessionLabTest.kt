@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.openwrt
 
 import com.vasmarfas.networkhelm.Lab
+import com.vasmarfas.networkhelm.book.randomBytes
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Filter
@@ -29,6 +30,8 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
+import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -52,7 +55,6 @@ class OpenWrtSessionLabTest {
                     try {
                         block(connectOpenWrt(ssh), ssh, lab)
                     } finally {
-                        ssh.exec("rm -rf /etc/config/rd_test /tmp/rd-uci /tmp/rd-apply")
                         ssh.close()
                     }
                 }
@@ -80,27 +82,31 @@ class OpenWrtSessionLabTest {
 
     @Test
     fun sectionsAreAddedChangedMovedAndRemovedInTheDraftThenApplied() = openwrt { session, ssh, _ ->
-        ssh.exec("touch /etc/config/rd_test")
-        val main = session.add(rdTest, mapOf(".name" to "main", "value" to "1"))
-        val anonymous = session.add(rdTest, mapOf("value" to "2"))
-        session.set(rdTest, main, mapOf("server" to "192.0.2.1\n192.0.2.2", "value" to null))
-        assertEquals(ValueType.Many(ValueType.Text(), LIST), session.describe(rdTest).argument("server")?.type)
-        session.move(rdTest, listOf(anonymous), before = main)
-        val items = session.watch(rdTest).take(1).toList().filterIsInstance<ListEvent.Snapshot>().single().items
-        assertEquals(listOf(anonymous, main), items.map { it.id })
-        assertEquals("192.0.2.1\n192.0.2.2", items.last()["server"])
-        assertEquals(null, items.last()["value"])
-        assertEquals(1, session.count(rdTest, Filter.Has(".name")))
-        session.remove(rdTest, listOf(anonymous))
-        assertEquals(listOf(main), session.watch(rdTest).rows().first { it.isNotEmpty() }.map { it.id })
-        val apply = session.safeMode
-        assertTrue(apply.actions.first() > 0)
-        assertTrue(apply.enter())
-        assertTrue(apply.active.first())
-        apply.commit()
-        val file = ssh.exec("cat /etc/config/rd_test").output
-        assertTrue("list server '192.0.2.2'" in file, file)
-        assertEquals(0, apply.actions.first())
+        check(ssh.exec("set -C; : > /etc/config/rd_test").exitStatus == 0)
+        try {
+            val main = session.add(rdTest, mapOf(".name" to "main", "value" to "1"))
+            val anonymous = session.add(rdTest, mapOf("value" to "2"))
+            session.set(rdTest, main, mapOf("server" to "192.0.2.1\n192.0.2.2", "value" to null))
+            assertEquals(ValueType.Many(ValueType.Text(), LIST), session.describe(rdTest).argument("server")?.type)
+            session.move(rdTest, listOf(anonymous), before = main)
+            val items = session.watch(rdTest).take(1).toList().filterIsInstance<ListEvent.Snapshot>().single().items
+            assertEquals(listOf(anonymous, main), items.map { it.id })
+            assertEquals("192.0.2.1\n192.0.2.2", items.last()["server"])
+            assertEquals(null, items.last()["value"])
+            assertEquals(1, session.count(rdTest, Filter.Has(".name")))
+            session.remove(rdTest, listOf(anonymous))
+            assertEquals(listOf(main), session.watch(rdTest).rows().first { it.isNotEmpty() }.map { it.id })
+            val apply = session.safeMode
+            assertTrue(apply.actions.first() > 0)
+            assertTrue(apply.enter())
+            assertTrue(apply.active.first())
+            apply.commit()
+            val file = ssh.exec("cat /etc/config/rd_test").output
+            assertTrue("list server '192.0.2.2'" in file, file)
+            assertEquals(0, apply.actions.first())
+        } finally {
+            ssh.exec("rm -f /etc/config/rd_test")
+        }
     }
 
     @Test
@@ -290,6 +296,42 @@ class OpenWrtSessionLabTest {
                 connectOpenWrt(OpenWrtLogin(lab.getValue("host"), "root", "rd-test-wrong", protocol), trust)
             }
             assertEquals(ErrorCategory.PermissionDenied, refused.category, protocol.toString())
+        }
+    }
+
+    @Test
+    fun wireguardPeersAreAddedChangedAndRemovedThroughTheWildcardPath() = openwrt { session, _, _ ->
+        val interfaces = MenuPath.parse("network/interface")
+        val peers = MenuPath.parse("network/wireguard_*")
+        val name = "rdwg" + UUID.randomUUID().toString().take(8)
+        val keys = MenuPath.parse("status/wireguard-key")
+        val live = session.has(keys)
+        val own = if (live) assertNotNull(session.get(keys, null)?.get("private-key")) else Base64.encode(randomBytes(32))
+        val other = if (live) assertNotNull(session.get(keys, null)?.get("public-key")) else Base64.encode(randomBytes(32))
+        val iface = session.add(interfaces, mapOf(".name" to name, "proto" to "wireguard", "private_key" to own, "listen_port" to "51898"))
+        try {
+            assertTrue(session.has(peers))
+            assertTrue(iface in session.describe(peers).argument("interface")?.choices.orEmpty())
+            val peer = session.add(
+                peers,
+                mapOf("interface" to iface, "description" to "rd-test", "public_key" to other, "allowed_ips" to "192.0.2.10/32\n198.51.100.0/24", "route_allowed_ips" to "1", "persistent_keepalive" to "25"),
+            )
+            try {
+                val shown = assertNotNull(session.get(peers, peer))
+                assertEquals(listOf(iface, "rd-test", other, "192.0.2.10/32\n198.51.100.0/24", "1", "25"), listOf("interface", "description", "public_key", "allowed_ips", "route_allowed_ips", "persistent_keepalive").map { shown[it] })
+                session.set(peers, peer, mapOf("disabled" to "1", "persistent_keepalive" to "45"))
+                val updated = assertNotNull(session.get(peers, peer))
+                assertEquals(listOf("1", "45"), listOf(updated["disabled"], updated["persistent_keepalive"]))
+                session.set(peers, peer, mapOf("disabled" to "0", "route_allowed_ips" to "0", "allowed_ips" to ""))
+                val enabled = assertNotNull(session.get(peers, peer))
+                assertEquals(listOf("0", "0", null), listOf(enabled["disabled"], enabled["route_allowed_ips"], enabled["allowed_ips"]))
+                assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { session.set(peers, peer, mapOf("interface" to "lan")) }.category)
+            } finally {
+                session.remove(peers, listOf(peer))
+            }
+            assertEquals(null, session.get(peers, peer))
+        } finally {
+            session.remove(interfaces, listOf(iface))
         }
     }
 }

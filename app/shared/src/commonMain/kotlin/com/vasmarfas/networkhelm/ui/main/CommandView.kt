@@ -37,6 +37,7 @@ import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
+import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.packs.GROUP_LINE
 import com.vasmarfas.networkhelm.packs.PackFormTab
 import com.vasmarfas.networkhelm.packs.hides
@@ -58,6 +59,7 @@ import com.vasmarfas.networkhelm.ui.kit.VerticalSplit
 import com.vasmarfas.networkhelm.ui.table.DataTable
 import com.vasmarfas.networkhelm.ui.table.RowTone
 import com.vasmarfas.networkhelm.ui.table.TableColumn
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import com.vasmarfas.networkhelm.ui.workspace.VerticalScrollbar
 import kotlin.math.roundToInt
@@ -112,11 +114,11 @@ internal fun ConsoleCommandView(session: DeviceSession, tab: WindowTab, schema: 
             if (first != null && !form.touched(name)) form.edit(name, first)
         }
     }
-    var rows by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var rows by remember(tab) { mutableStateOf(tab.samples.orEmpty()) }
     var running by remember { mutableStateOf<Job?>(null) }
     var runWith by remember { mutableStateOf(emptyMap<String, String>()) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var finished by remember { mutableStateOf(false) }
+    var finished by remember(tab) { mutableStateOf(tab.samples != null) }
     var asking by remember { mutableStateOf(false) }
     // torch sends nothing in a second without traffic, so the quiet seconds count as tables without flows
     var quiet by remember { mutableIntStateOf(0) }
@@ -130,7 +132,7 @@ internal fun ConsoleCommandView(session: DeviceSession, tab: WindowTab, schema: 
     }
     val traffic = remember(tab.path) { mutableStateListOf<Series>() }
     val history = remember(tab.path) { HashMap<Int, MutableList<String>>() }
-    val colors = listOf(palette.accent, palette.success, palette.warning, palette.danger)
+    val colors = listOf(Palette::accent, Palette::success, Palette::warning, Palette::danger)
 
     fun sample(item: Item) {
         for ((property, direction) in listOf("tx-bits-per-second" to "Tx", "rx-bits-per-second" to "Rx", "tx-current" to "Tx", "rx-current" to "Rx")) {
@@ -141,7 +143,12 @@ internal fun ConsoleCommandView(session: DeviceSession, tab: WindowTab, schema: 
         }
     }
 
-    fun arguments() = form.changes().mapNotNull { (name, value) -> value?.takeIf { it.isNotEmpty() }?.let { name to it } }.toMap()
+    val pingMillis = session.device.platform == Platform.RouterOs && tab.path.toString() == "ping"
+    val gates = tab.form?.gates { schema.argument(it) != null }.orEmpty()
+    fun arguments() = form.changes().mapNotNull { (name, value) ->
+        if (value.isNullOrEmpty() || gates.hides(name, form::value)) return@mapNotNull null
+        name to if (pingMillis && name == "interval" && value.all { it in '0'..'9' }) "${value}ms" else value
+    }.toMap()
 
     fun start() {
         val arguments = arguments()
@@ -163,7 +170,9 @@ internal fun ConsoleCommandView(session: DeviceSession, tab: WindowTab, schema: 
                 try {
                     execute(given)
                 } catch (e: DeviceException) {
-                    val missing = e.message.orEmpty().substringAfter("missing ", "").substringBefore(" (").split(' ', '=').filter { schema.argument(it) != null && it !in given }
+                    val missing = e.message.orEmpty().substringAfter("missing ", "").substringBefore(" (").split(' ', '=').filter {
+                        schema.argument(it) != null && it !in given && !gates.hides(it, arguments::get)
+                    }
                     if (missing.isEmpty()) throw e
                     attempt(given + missing.associateWith { "" })
                 }
@@ -181,7 +190,7 @@ internal fun ConsoleCommandView(session: DeviceSession, tab: WindowTab, schema: 
         job.start()
     }
 
-    LaunchedEffect(tab.path) { if (pack?.autostart == true || tab.start) start() }
+    LaunchedEffect(tab.path) { if (tab.samples == null && (pack?.autostart == true || tab.start)) start() }
     val wanted = arguments()
     LaunchedEffect(wanted) {
         if (pack?.autostart != true || running == null || wanted == runWith) return@LaunchedEffect
@@ -217,7 +226,6 @@ internal fun ConsoleCommandView(session: DeviceSession, tab: WindowTab, schema: 
                 CompositionLocalProvider(LocalLabelColumn provides remember(tab.path) { LabelColumn() }) {
                     var above = false
                     var line = false
-                    val gates = tab.form?.gates { schema.argument(it) != null }.orEmpty()
                     for (field in sections.getOrNull(section)?.second.orEmpty()) {
                         val argument = schema.argument(field)
                         if (argument == null) {

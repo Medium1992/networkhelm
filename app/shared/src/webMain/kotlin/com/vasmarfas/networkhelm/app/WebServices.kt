@@ -4,6 +4,7 @@
 package com.vasmarfas.networkhelm.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -12,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.vasmarfas.networkhelm.App
+import com.vasmarfas.networkhelm.Shell
 import com.vasmarfas.networkhelm.gateway.GatewayClient
 import com.vasmarfas.networkhelm.gateway.LoginForm
 import com.vasmarfas.networkhelm.gateway.LoginPage
@@ -41,12 +43,31 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.w3c.dom.WebSocket
+import org.w3c.dom.events.Event
+import org.w3c.dom.events.KeyboardEvent
 import org.w3c.fetch.Headers
 import org.w3c.fetch.RequestInit
 import org.w3c.fetch.Response
 import kotlin.js.Promise
 
 private val json = Json { ignoreUnknownKeys = true }
+
+@Composable
+private fun BrowserSession(services: Services) {
+    val scope = rememberCoroutineScope()
+    val shell = remember(services) { Shell(services, scope) }
+    if (shell.guideShown) DisposableEffect(shell) {
+        val escape: (Event) -> Unit = { event ->
+            if (event is KeyboardEvent && event.key == "Escape" && shell.guideShown) {
+                event.stopPropagation()
+                shell.guideStep = null
+            }
+        }
+        window.addEventListener("keydown", escape)
+        onDispose { window.removeEventListener("keydown", escape) }
+    }
+    App(shell)
+}
 
 @Composable
 fun WebApp() {
@@ -70,7 +91,7 @@ fun WebApp() {
     val opened = gateway
     val login = page
     when {
-        direct != null -> App(direct)
+        direct != null -> BrowserSession(direct)
         opened != null -> key(opened) {
             LaunchedEffect(opened) {
                 opened.ended.await()
@@ -80,7 +101,7 @@ fun WebApp() {
                     start()
                 }
             }
-            App(remember(opened) { gatewayServices(opened) })
+            BrowserSession(remember(opened) { gatewayServices(opened) })
         }
         login != null -> NetworkHelmTheme {
             GatewayLogin(login) { user, password, code ->

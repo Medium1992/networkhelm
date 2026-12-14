@@ -59,6 +59,7 @@ import com.vasmarfas.networkhelm.ui.kit.Calendar
 import com.vasmarfas.networkhelm.ui.kit.Checkbox
 import com.vasmarfas.networkhelm.ui.kit.ChoiceList
 import com.vasmarfas.networkhelm.ui.kit.Combo
+import com.vasmarfas.networkhelm.ui.kit.EvaSwitch
 import com.vasmarfas.networkhelm.ui.kit.IconButton
 import com.vasmarfas.networkhelm.ui.kit.Radios
 import com.vasmarfas.networkhelm.ui.kit.SecretField
@@ -67,6 +68,8 @@ import com.vasmarfas.networkhelm.ui.kit.Select
 import com.vasmarfas.networkhelm.ui.kit.TextField
 import com.vasmarfas.networkhelm.ui.kit.hand
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
+import com.vasmarfas.networkhelm.ui.theme.on
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import org.jetbrains.compose.resources.stringResource
@@ -93,9 +96,9 @@ fun FieldEditor(argument: Argument, value: String, onChange: (String) -> Unit, m
         }
         type == ValueType.Flag -> {
             val shown = value.ifEmpty { argument.default.orEmpty() }
-            Tick(shown == argument.word(true) || shown in ValueType.Flag.on, { onChange(argument.word(it)) }, beside, modifier)
+            Tick(shown == argument.word(true) || shown in ValueType.Flag.on, { onChange(argument.word(it)) }, beside, modifier, binary = true)
         }
-        type == ValueType.Switch -> Tick(value.isNotEmpty(), { onChange(if (it) "yes" else "") }, beside, modifier)
+        type == ValueType.Switch -> Tick(value.isNotEmpty(), { onChange(if (it) "yes" else "") }, beside, modifier, binary = true)
         type is ValueType.Enumeration && type.multiple && argument.choices.isNotEmpty() -> Flags(argument.choices, value, onChange, modifier, argument.labels)
         type is ValueType.Enumeration && type.closed && value.isNotEmpty() && value !in argument.choices -> Line(type, value, onChange, modifier, argument.choices)
         type is ValueType.Enumeration && argument.radio && argument.choices.size > 1 -> Radios(value.ifEmpty { argument.default.orEmpty() }, argument.choices, { argument.labels[it] ?: it }, onChange, modifier)
@@ -144,9 +147,10 @@ private fun NamesAndNumbers(argument: Argument, value: String, onChange: (String
 }
 
 @Composable
-private fun Tick(checked: Boolean, onChange: (Boolean) -> Unit, beside: String?, modifier: Modifier, unset: Boolean = false) {
+private fun Tick(checked: Boolean, onChange: (Boolean) -> Unit, beside: String?, modifier: Modifier, unset: Boolean = false, binary: Boolean = false) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, onChange, unset = unset)
+        if (binary && evangelionActive()) EvaSwitch(checked, onChange)
+        else Checkbox(checked, onChange, unset = unset)
         if (beside != null) Text(beside, Modifier.padding(start = 6.dp).clickable { onChange(!checked) }.hand(), style = Theme.type.body)
     }
 }
@@ -154,6 +158,8 @@ private fun Tick(checked: Boolean, onChange: (Boolean) -> Unit, beside: String?,
 @Composable
 fun NegationToggle(on: Boolean, onToggle: (Boolean) -> Unit) {
     val palette = Theme.palette
+    val eva = evangelionActive()
+    val fill = if (eva) palette.danger else palette.text
     val shape = RoundedCornerShape(Theme.metrics.radius)
     val description = stringResource(Res.string.form_negate)
     UnstyledButton(
@@ -162,8 +168,8 @@ fun NegationToggle(on: Boolean, onToggle: (Boolean) -> Unit) {
         modifier = Modifier
             .size(24.dp, Theme.metrics.control)
             .clip(shape)
-            .background(if (on) palette.text else palette.raised)
-            .border(1.dp, palette.line, shape)
+            .background(if (on) fill else palette.raised)
+            .border(if (eva) 1.5.dp else 1.dp, if (eva && on) fill else palette.line, shape)
             .hand()
             .semantics {
                 contentDescription = description
@@ -171,30 +177,47 @@ fun NegationToggle(on: Boolean, onToggle: (Boolean) -> Unit) {
             },
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("!", color = if (on) palette.surface else palette.faint, style = Theme.type.strong)
+            Text("!", color = if (!on) palette.faint else if (eva) palette.on(fill) else palette.surface, style = Theme.type.strong)
         }
     }
 }
 
+internal val ValueType.numericUnit: String?
+    get() = when (this) {
+        is ValueType.Integer -> unit
+        is ValueType.Decimal -> unit
+        else -> null
+    }
+
+internal fun String.withoutUnit(unit: String?): String {
+    if (unit.isNullOrEmpty()) return this
+    val text = trimEnd()
+    if (!text.endsWith(unit)) return this
+    val plain = text.dropLast(unit.length).trim()
+    return if (plain.lastOrNull()?.isDigit() == true) plain else this
+}
+
 @Composable
 private fun Line(type: ValueType, value: String, onChange: (String) -> Unit, modifier: Modifier, choices: List<String> = emptyList(), placeholder: String? = hint(type), notes: Map<String, String> = emptyMap()) {
-    val state = synced(value, onChange)
+    val unit = type.numericUnit
+    val state = synced(value.withoutUnit(unit), onChange)
+    val strip = if (unit == null) null else remember(unit) {
+        InputTransformation {
+            val plain = asCharSequence().toString().withoutUnit(unit)
+            if (plain.length < length) replace(0, length, plain)
+        }
+    }
     val mono = type is ValueType.Ip4 || type is ValueType.Ip4Prefix || type is ValueType.Ip4Range || type is ValueType.Ip6 ||
         type is ValueType.Ip6Prefix || type is ValueType.Ip || type is ValueType.Mac || type is ValueType.PortList || type is ValueType.Host || type == ValueType.Hex ||
         type == ValueType.RouteDistinguisher
     val invalid = value.isNotEmpty() && value !in choices && !fits(type, value)
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         if (choices.isEmpty()) {
-            TextField(state, Modifier.weight(1f), placeholder = placeholder, mono = mono, error = invalid)
+            TextField(state, Modifier.weight(1f), placeholder = placeholder?.withoutUnit(unit), mono = mono, error = invalid, inputTransformation = strip)
         } else {
             Offered(choices, value, Modifier.weight(1f), notes, { state.setTextAndPlaceCursorAtEnd(it) }) { opener ->
-                TextField(state, Modifier.fillMaxWidth(), placeholder = placeholder, mono = mono, error = invalid, trailing = opener)
+                TextField(state, Modifier.fillMaxWidth(), placeholder = placeholder?.withoutUnit(unit), mono = mono, error = invalid, inputTransformation = strip, trailing = opener)
             }
-        }
-        val unit = when (type) {
-            is ValueType.Integer -> type.unit
-            is ValueType.Decimal -> type.unit
-            else -> null
         }
         unit?.let { Text(it, Modifier.padding(horizontal = 4.dp), color = Theme.palette.muted) }
         if (type == ValueType.Date) Calendar(date(value)) { state.setTextAndPlaceCursorAtEnd(it.toString()) }
@@ -202,8 +225,8 @@ private fun Line(type: ValueType, value: String, onChange: (String) -> Unit, mod
 }
 
 internal fun fits(type: ValueType, value: String): Boolean = when (type) {
-    is ValueType.Integer -> type.number(value)?.let { number -> type.min?.let { number < it } != true && type.max?.let { number > it } != true } == true
-    is ValueType.Decimal -> value.removeSuffix(type.unit.orEmpty()).toDoubleOrNull()?.let { number -> type.min?.let { number < it } != true && type.max?.let { number > it } != true } == true
+    is ValueType.Integer -> type.number(value.withoutUnit(type.unit))?.let { number -> type.min?.let { number < it } != true && type.max?.let { number > it } != true } == true
+    is ValueType.Decimal -> value.withoutUnit(type.unit).toDoubleOrNull()?.let { number -> number.isFinite() && type.min?.let { number < it } != true && type.max?.let { number > it } != true } == true
     ValueType.Ip4, ValueType.Ip4Prefix, ValueType.Ip4Range -> families(value) == setOf(4)
     ValueType.Ip6, ValueType.Ip6Prefix -> families(value) == setOf(16)
     ValueType.Ip -> families(value) != null
@@ -322,7 +345,7 @@ private fun Offered(choices: List<String>, current: String, modifier: Modifier, 
         )
         field {
             Box(Modifier.fillMaxHeight().clickable(role = Role.Button) { open = !open }.hand().padding(start = 4.dp), contentAlignment = Alignment.Center) {
-                UnstyledIcon(Lucide.ChevronDown, description, Modifier.size(14.dp), tint = Theme.palette.muted)
+                UnstyledIcon(Lucide.ChevronDown, description, Modifier.size(14.dp), tint = if (evangelionActive()) Theme.palette.accent else Theme.palette.muted)
             }
         }
     }
@@ -351,10 +374,21 @@ private fun Lines(type: ValueType.Many, value: String, onChange: (String) -> Uni
             key(index) {
                 fun set(text: String) = onChange(lines.toMutableList().also { it[index] = text }.joinToString(separator))
                 val negated = type.negatable && line.startsWith("!")
-                val text = if (type.negatable) line.removePrefix("!") else line
+                val prefix = type.prefixes.firstOrNull { line.startsWith(it) }.orEmpty()
+                val text = when {
+                    type.negatable -> line.removePrefix("!")
+                    type.prefixes.isNotEmpty() -> line.removePrefix(prefix.ifEmpty { "=" })
+                    else -> line
+                }
+                fun signed(sign: String, typed: String): String =
+                    if (sign.isEmpty() && type.prefixes.isNotEmpty() && typed.firstOrNull() in listOf('=', '+', '-')) "=$typed" else sign + typed
                 // a lambda and not a reference to a local function: Compose remembers such a reference without the lines it captured
-                val write = { typed: String -> set((if (negated) "!" else "") + typed) }
+                val write = { typed: String -> set(signed(if (negated) "!" else prefix, typed)) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (type.prefixes.isNotEmpty()) {
+                        Segments(prefix, listOf("") + type.prefixes, { it.ifEmpty { "=" } }, { set(signed(it, text)) })
+                        Spacer(Modifier.width(4.dp))
+                    }
                     if (type.negatable) {
                         NegationToggle(negated) { set((if (it) "!" else "") + text) }
                         Spacer(Modifier.width(4.dp))
@@ -422,7 +456,8 @@ private fun Part(name: String, text: String, onChange: (String) -> Unit, width: 
 
 @Composable
 private fun Caption(text: String) {
-    Text(text, color = Theme.palette.muted)
+    if (evangelionActive()) Text(text, color = Theme.palette.accent, style = Theme.type.section)
+    else Text(text, color = Theme.palette.muted)
 }
 
 private val counted = ValueType.Integer(scaled = true)

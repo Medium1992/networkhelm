@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -41,12 +42,15 @@ import com.vasmarfas.networkhelm.nettools.pings
 import com.vasmarfas.networkhelm.nettools.tcpConnectMillis
 import com.vasmarfas.networkhelm.transport.openTcp
 import com.vasmarfas.networkhelm.ui.chart.roundTop
+import com.vasmarfas.networkhelm.ui.chart.sampleMark
+import com.vasmarfas.networkhelm.ui.chart.telemetryGrid
 import com.vasmarfas.networkhelm.ui.kit.Button
 import com.vasmarfas.networkhelm.ui.kit.Labeled
 import com.vasmarfas.networkhelm.ui.kit.Segments
 import com.vasmarfas.networkhelm.ui.kit.TextField
 import com.vasmarfas.networkhelm.ui.kit.Toggle
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -286,13 +290,15 @@ private fun mtuAdvice(kind: MtuKind): StringResource = when (kind) {
 private fun PingChart(replies: List<PingReply>, modifier: Modifier) {
     val palette = Theme.palette
     val measurer = rememberTextMeasurer()
-    val style = Theme.type.small.copy(color = palette.muted)
+    val eva = evangelionActive()
+    val style = if (eva) Theme.type.mono.copy(color = palette.accent) else Theme.type.small.copy(color = palette.muted)
     val top = roundTop(replies.maxOfOrNull { it.timeMillis ?: 0.0 } ?: 0.0)
     val label = stringResource(Res.string.tools_ms, millis(top))
     Canvas(modifier) {
         val text = measurer.measure(label, style)
         val head = text.size.height.toFloat()
-        for (line in listOf(head, (head + size.height) / 2, size.height - 1)) drawLine(palette.line, Offset(0f, line), Offset(size.width, line))
+        if (eva) telemetryGrid(palette, Rect(0f, head, size.width, size.height - 1), 2, 8)
+        else for (line in listOf(head, (head + size.height) / 2, size.height - 1)) drawLine(palette.line, Offset(0f, line), Offset(size.width, line))
         drawText(text, topLeft = Offset(size.width - text.size.width - 4.dp.toPx(), 0f))
         val path = Path()
         var drawing = false
@@ -301,12 +307,13 @@ private fun PingChart(replies: List<PingReply>, modifier: Modifier) {
             val time = reply.timeMillis
             if (time == null) {
                 drawLine(palette.danger.copy(alpha = 0.45f), Offset(x, head), Offset(x, size.height), 2.dp.toPx())
+                if (eva) sampleMark(palette.danger, Offset(x, head), 3.dp.toPx(), true)
                 drawing = false
             } else {
                 val y = head + (size.height - head) * (1 - (time / top).toFloat())
                 if (drawing) path.lineTo(x, y) else path.moveTo(x, y)
                 drawing = true
-                drawCircle(palette.accent, 2.dp.toPx(), Offset(x, y))
+                sampleMark(palette.accent, Offset(x, y), 2.dp.toPx(), eva)
             }
         }
         drawPath(path, palette.accent, style = Stroke(1.5.dp.toPx()))

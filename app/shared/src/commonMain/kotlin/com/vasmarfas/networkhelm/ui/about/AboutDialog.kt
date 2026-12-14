@@ -54,6 +54,7 @@ import networkhelm.app.shared.generated.resources.about_source
 import networkhelm.app.shared.generated.resources.about_summary
 import networkhelm.app.shared.generated.resources.about_support
 import networkhelm.app.shared.generated.resources.about_telegram
+import networkhelm.app.shared.generated.resources.guide_title
 import networkhelm.app.shared.generated.resources.networkhelm
 
 private const val SITE = "https://vasmarfas.com"
@@ -66,7 +67,7 @@ private const val SUPPORT = "https://github.com/vasmarfas/networkhelm/blob/maste
 fun appIcon(): Painter = painterResource(Res.drawable.networkhelm)
 
 @Composable
-fun AboutDialog(onNardy: () -> Unit = {}, onClose: () -> Unit) {
+fun AboutDialog(onNardy: () -> Unit = {}, onGuide: (() -> Unit)? = null, onClose: () -> Unit) {
     val palette = Theme.palette
     val links = LocalUriHandler.current
     var shown by remember { mutableIntStateOf(0) }
@@ -87,7 +88,8 @@ fun AboutDialog(onNardy: () -> Unit = {}, onClose: () -> Unit) {
             ScrollArea(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(Res.string.about_description))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(stringResource(Res.string.about_support), { links.openUri(SUPPORT) }, Modifier.testTag("about-support"), primary = true)
+                    if (onGuide != null) Button(stringResource(Res.string.guide_title), onGuide, Modifier.testTag("about-guide"), primary = true)
+                    Button(stringResource(Res.string.about_support), { links.openUri(SUPPORT) }, Modifier.testTag("about-support"))
                     Button(stringResource(Res.string.about_site), { links.openUri(SITE) }, Modifier.testTag("about-site"))
                     Button(stringResource(Res.string.about_source), { links.openUri(SOURCE) }, Modifier.testTag("about-source"))
                     Button(stringResource(Res.string.about_telegram), { links.openUri(TELEGRAM) }, Modifier.testTag("about-telegram"))

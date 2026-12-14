@@ -1,7 +1,9 @@
 package com.vasmarfas.networkhelm.routeros.console
 
 import com.vasmarfas.networkhelm.model.Capabilities
+import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.DeviceInfo
+import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.SafeModeKind
 import com.vasmarfas.networkhelm.routeros.RouterOsSession
@@ -18,7 +20,9 @@ import com.vasmarfas.networkhelm.session.Stage
 import com.vasmarfas.networkhelm.session.stage
 import com.vasmarfas.networkhelm.ssh.SshSession
 import com.vasmarfas.networkhelm.uidefs.WebAccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -27,7 +31,7 @@ import kotlinx.serialization.json.JsonObject
 internal const val CONSOLE_COLUMNS = 4000
 internal const val CONSOLE_ROWS = 100
 
-private val SERIALIZING = RouterOsVersion(7, 17)
+internal val SERIALIZING = RouterOsVersion(7, 17)
 private const val SERIALIZE_TRIES = 3
 
 suspend fun connectRouterOsConsole(
@@ -42,13 +46,32 @@ suspend fun connectRouterOsConsole(
     consoles: Int = CONSOLES,
 ): RouterOsSession? {
     stage(Stage.Console)
-    for (dialect in dialects) {
-        val client = ConsoleClient(size = consoles, dialect = dialect, encoding = encoding, alive = { ssh.connected }, open = { ssh.shell("xterm-256color", CONSOLE_COLUMNS, CONSOLE_ROWS) })
+    val open = suspend { ssh.shell("xterm-256color", CONSOLE_COLUMNS, CONSOLE_ROWS) }
+    if (dialects.isEmpty()) return null
+    val first = try {
+        ConsoleTerminal.open(open, encoding)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (e is DeviceException && e.category != ErrorCategory.ConnectionLost) throw e
+        ConsoleTerminal.open(open, encoding)
+    }
+    val version = first.version
+    val order = if (version != null && version < SERIALIZING && dialects == Dialect.entries) dialects.asReversed() else dialects
+    for ((index, dialect) in order.withIndex()) {
+        val client = ConsoleClient(size = consoles, dialect = dialect, encoding = encoding, alive = { ssh.connected }, first = first.takeIf { index == 0 }, open = open)
         val session = try {
-            if (understood(client, dialect)) {
+            val detected = when {
+                dialect == Dialect.Serialize -> deviceAtOnce(client, user, encoding)
+                version?.major == 6 -> classicDevice6(client, user, encoding)
+                else -> null
+            }
+            val resource = if (dialect == Dialect.Classic && detected == null) classicResource(client) else null
+            if (detected != null || resource != null || dialect == Dialect.Serialize && understandsSerialize(client)) {
                 stage(Stage.Device)
-                client.warm(scope)
-                val device = (if (dialect == Dialect.Serialize) deviceAtOnce(client, user, encoding) else null) ?: readDevice(client, user)
+                if (native?.sessionPort != null && (dialect == Dialect.Serialize || detected != null)) scope.launch { client.keep() }
+                else client.warm(scope)
+                val device = detected ?: readDevice(client, user, resource)
                 RouterOsSession(client, device, capabilities(device, dialect), ConsoleFilesSsh(ssh, ConsoleFiles(client, dialect, encoding)), schemaCache, scope = scope, web = web, native = native)
             } else {
                 null
@@ -76,14 +99,25 @@ internal fun knownRouterOs(
     consoles: Int = CONSOLES,
 ): RouterOsSession {
     val client = ConsoleClient(size = consoles, dialect = dialect, encoding = encoding, alive = { ssh.connected }, open = { ssh.shell("xterm-256color", CONSOLE_COLUMNS, CONSOLE_ROWS) })
+    if (native?.sessionPort != null) scope.launch { client.keep() }
     return RouterOsSession(client, device, capabilities(device, dialect), ConsoleFilesSsh(ssh, ConsoleFiles(client, dialect, encoding)), schemaCache, scope = scope, web = web, native = native)
 }
 
-internal suspend fun understood(client: ConsoleClient, dialect: Dialect): Boolean = when (dialect) {
-    // a router of 7.17 or later whose console missed a line is asked again: the classic dialect leaves its menus undescribed
-    Dialect.Serialize -> identified(client) || answers { serializes(client) } && (1 until SERIALIZE_TRIES).any { identified(client) }
-    Dialect.Classic -> answers { RouterOsVersion.parse(client.call("/system/resource/print").rows.firstOrNull()?.get("version").orEmpty())?.major in 6..7 }
+private suspend fun classicResource(client: ConsoleClient): Map<String, String>? {
+    repeat(2) {
+        val row = try {
+            client.call("/system/resource/print").rows.firstOrNull()
+        } catch (e: ApiTrapException) {
+            null
+        } ?: return@repeat
+        if (RouterOsVersion.parse(row["version"].orEmpty())?.major in 6..7 && "architecture-name" in row && "board-name" in row) return row
+    }
+    return null
 }
+
+// retry on 7.17 and later to keep menu descriptions on a missing reply
+internal suspend fun understandsSerialize(client: ConsoleClient) =
+    identified(client) || answers { serializes(client) } && (1 until SERIALIZE_TRIES).any { identified(client) }
 
 private suspend fun identified(client: ConsoleClient) = answers { client.call("/system/identity/print").rows.isNotEmpty() }
 
@@ -96,8 +130,7 @@ private suspend fun answers(probe: suspend () -> Boolean) = try {
 private suspend fun serializes(client: ConsoleClient) =
     RouterOsVersion.parse(client.call(listOf("/execute", "=script=:put [/system resource get version]")).done["ret"].orEmpty())?.let { it >= SERIALIZING } == true
 
-// one line asks what readDevice asks in seven, so a slow router pays one line. The console has answered in the dialect of 7.17 by then,
-// and a line it refuses or does not answer leaves the long way to readDevice
+// a complete answer also identifies the console, without probing print flags on system identity
 internal suspend fun deviceAtOnce(client: ConsoleClient, user: String, encoding: ApiEncoding): DeviceInfo? {
     val answer = try {
         client.call(listOf("/execute", "=script=" + deviceScript(quoted(user.substringBefore('+'), encoding)))).done["ret"]
@@ -113,12 +146,15 @@ internal suspend fun deviceAtOnce(client: ConsoleClient, user: String, encoding:
     } ?: return null
     val version = json["version"]?.let(::text) ?: return null
     if (RouterOsVersion.parse(version)?.let { it >= SERIALIZING } != true) return null
+    val identity = json["identity"]?.let(::text) ?: return null
+    val architecture = json["architecture"]?.let(::text) ?: return null
+    val board = json["board"]?.let(::text) ?: return null
     return DeviceInfo(
         platform = Platform.RouterOs,
-        identity = json["identity"]?.let(::text).orEmpty(),
+        identity = identity,
         version = version,
-        architecture = json["architecture"]?.let(::text).orEmpty(),
-        board = json["board"]?.let(::text).orEmpty(),
+        architecture = architecture,
+        board = board,
         packages = (json["packages"] as? JsonArray)?.mapNotNull(::text)?.toSet().orEmpty(),
         policies = json["policy"]?.let(::text).orEmpty().split(',').filter { it.isNotEmpty() && !it.startsWith("!") }.toSet(),
         deviceMode = (json["mode"] as? JsonObject)?.let(::row).orEmpty(),
@@ -155,4 +191,41 @@ private fun capabilities(device: DeviceInfo, dialect: Dialect): Capabilities {
         export = version != null && version.major >= 7,
         menuContents = dialect == Dialect.Serialize,
     )
+}
+
+private suspend fun classicDevice6(client: ConsoleClient, user: String, encoding: ApiEncoding): DeviceInfo? {
+    suspend fun ask(script: String) = try {
+        client.call("/execute", "=script=$script").done["ret"]?.takeIf { it.isNotBlank() }
+    } catch (e: ApiTrapException) {
+        null
+    }
+
+    return try {
+        val lines = ask(":put [/system resource get]; :put [/system identity get name]; :put [/system license get]")?.lines() ?: return null
+        if (lines.size != 3 || lines[1].isBlank()) return null
+        val resource = pairs(lines[0]).singleOrNull() ?: return null
+        val version = resource["version"] ?: return null
+        if (RouterOsVersion.parse(version)?.major != 6) return null
+        val architecture = resource["architecture-name"]?.takeIf { it.isNotBlank() } ?: return null
+        val board = resource["board-name"]?.takeIf { it.isNotBlank() } ?: return null
+        val license = pairs(lines[2]).singleOrNull() ?: return null
+        val id = license["software-id"]?.ifBlank { null } ?: license["system-id"] ?: return null
+        if (id.isBlank() || id.any { it.isWhitespace() }) return null
+        val packages = ask(":foreach i in=[/system package find where disabled=no] do={:put [/system package get \$i name]}")?.lines() ?: return null
+        val name = Regex("[A-Za-z0-9._-]+")
+        if (!packages.all(name::matches)) return null
+        val login = quoted(user.substringBefore('+'), encoding)
+        val group = ask(":put [/user get [find name=$login] group]")
+            ?: ask(":put [/user active get ([find name=$login]->0) group]") ?: return null
+        if ('\n' in group) return null
+        val policy = ask(":put [/user group get [find name=${quoted(group, encoding)}] policy]")?.split(';') ?: return null
+        if (!policy.all { name.matches(it.removePrefix("!")) }) return null
+        val rights = policy.filterNot { it.startsWith("!") }.toSet()
+        if (rights.isEmpty()) return null
+        DeviceInfo(Platform.RouterOs, lines[1], version, architecture, board, packages.toSet(), rights, id = id)
+    } catch (e: ApiConnectionClosedException) {
+        null
+    } catch (e: IllegalArgumentException) {
+        null
+    }
 }

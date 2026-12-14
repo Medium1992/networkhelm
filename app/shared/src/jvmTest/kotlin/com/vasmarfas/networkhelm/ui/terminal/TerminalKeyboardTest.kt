@@ -3,11 +3,14 @@ package com.vasmarfas.networkhelm.ui.terminal
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
@@ -24,17 +27,26 @@ import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import com.vasmarfas.networkhelm.app.LocalSnippets
+import com.vasmarfas.networkhelm.app.MemoryStorage
+import com.vasmarfas.networkhelm.app.Snippets
 import com.vasmarfas.networkhelm.ssh.ExecResult
 import com.vasmarfas.networkhelm.ssh.SftpClient
 import com.vasmarfas.networkhelm.ssh.ShellChannel
 import com.vasmarfas.networkhelm.ssh.SshSession
 import com.vasmarfas.networkhelm.transport.ByteStream
 import com.vasmarfas.networkhelm.ui.kit.HintHost
+import com.vasmarfas.networkhelm.ui.theme.Evangelion
+import com.vasmarfas.networkhelm.ui.theme.EvangelionDarkPalette
+import com.vasmarfas.networkhelm.ui.theme.EvangelionPalette
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import com.vasmarfas.networkhelm.ui.workspace.Workspace
 import com.vasmarfas.networkhelm.ui.workspace.WorkspaceState
 import kotlinx.coroutines.awaitCancellation
+import java.io.File
+import javax.imageio.ImageIO
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -89,6 +101,88 @@ class TerminalKeyboardTest {
         }
         waitForIdle()
         return workspace
+    }
+
+    @Test
+    fun evaRepaintsTheConsoleWithoutReopeningTheShell() = runDesktopComposeUiTest(800, 360) {
+        val typed = Typed("RouterOS\r\n\r\n[demo@lab] > /interface print\r\n\u001b[32m R  ether1    ether    1500\u001b[0m\r\n[demo@lab] > ")
+        var opened = 0
+        val ssh = object : SshSession by NoSsh {
+            override suspend fun shell(term: String, columns: Int, rows: Int): ShellChannel {
+                opened++
+                return typed
+            }
+        }
+        val snippets = Snippets(MemoryStorage())
+        val consoles = Consoles()
+        var dark by mutableStateOf(true)
+        try {
+            setContent {
+                NetworkHelmTheme(Evangelion, dark = dark) {
+                    CompositionLocalProvider(LocalSnippets provides snippets) {
+                        HintHost { TerminalView(ssh, consoles, 1L) { shell, modifier -> BossTerminal(shell, modifier) } }
+                    }
+                }
+            }
+            waitUntil(timeoutMillis = 5_000) { opened == 1 }
+            Thread.sleep(1500)
+            onRoot().performKeyInput { pressKey(Key.A) }
+            assertTrue(typed.got("a"))
+            val directory = File("build/screenshots").also { it.mkdirs() }
+            val image = captureToImage().toAwtImage()
+            ImageIO.write(image, "png", File(directory, "terminal-eva.png"))
+            assertEquals(EvangelionDarkPalette.workspace.toArgb(), image.getRGB(350, 260))
+            dark = false
+            waitUntil(timeoutMillis = 5_000) {
+                val light = captureToImage().toAwtImage()
+                light.getRGB(350, 260) == EvangelionPalette.workspace.toArgb() &&
+                    (40..125).any { y -> (8..180).any { x -> light.getRGB(x, y) == EvangelionPalette.accent.toArgb() } }
+            }
+            ImageIO.write(captureToImage().toAwtImage(), "png", File(directory, "terminal-eva-light.png"))
+            onRoot().performKeyInput { pressKey(Key.B) }
+            assertTrue(typed.got("ab"), "typed: ${typed.text}")
+            assertEquals(1, opened)
+        } finally {
+            consoles.closeAll()
+        }
+    }
+
+    @Test
+    fun evaKeepsFocusAndMouseSelectionInTheFirstOfTwoConsoles() = runDesktopComposeUiTest(920, 420) {
+        val first = Typed("Selected line of text\r\n")
+        val other = Typed("Second console\r\n")
+        var dark by mutableStateOf(true)
+        setContent {
+            NetworkHelmTheme(Evangelion, dark = dark) {
+                Row(Modifier.fillMaxSize()) {
+                    BossTerminal(first, Modifier.weight(1f).fillMaxSize().testTag("first"))
+                    BossTerminal(other, Modifier.weight(1f).fillMaxSize())
+                }
+            }
+        }
+        waitForIdle()
+        Thread.sleep(1500)
+        onNodeWithTag("first").performMouseInput {
+            moveTo(Offset(5f, 9f))
+            press()
+            moveBy(Offset(100f, 0f))
+            release()
+        }
+        waitForIdle()
+        val before = captureToImage().toAwtImage()
+        val directory = File("build/screenshots").also { it.mkdirs() }
+        ImageIO.write(before, "png", File(directory, "terminal-eva-selection.png"))
+        assertTrue((4..19).any { y -> (16..90).any { x -> before.getRGB(x, y) == EvangelionDarkPalette.selection.toArgb() } })
+        dark = false
+        waitUntil(timeoutMillis = 5_000) {
+            val light = captureToImage().toAwtImage()
+            (4..19).any { y -> (16..90).any { x -> light.getRGB(x, y) == EvangelionPalette.selection.toArgb() } }
+        }
+        ImageIO.write(captureToImage().toAwtImage(), "png", File(directory, "terminal-eva-selection-light.png"))
+        Thread.sleep(300)
+        onRoot().performKeyInput { pressKey(Key.D) }
+        assertTrue(first.got("d"), "first: ${first.text}, other: ${other.text}")
+        assertTrue("d" !in other.text)
     }
 
     @Test

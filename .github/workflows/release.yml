@@ -90,7 +90,7 @@ on:
         required: false
         default: ''
       version_code:
-        description: 'Android versionCode and Apple build number (empty = from the version: 1.4.12 is 1041299, 1.4.12-rc2 is 1041202)'
+        description: 'Build number for stores and desktop packages, 1000000 to 255999999. Leave empty to derive it from the version.'
         required: false
         default: ''
       require_ci:
@@ -131,6 +131,7 @@ jobs:
       build_android: ${{ steps.plan.outputs.build_android }}
       build_desktop: ${{ steps.plan.outputs.build_desktop }}
       build_windows: ${{ steps.plan.outputs.build_windows }}
+      verify_windows: ${{ steps.plan.outputs.verify_windows }}
       build_linux: ${{ steps.plan.outputs.build_linux }}
       build_macos: ${{ steps.plan.outputs.build_macos }}
       build_mac_app_store: ${{ steps.plan.outputs.build_mac_app_store }}
@@ -209,6 +210,8 @@ jobs:
           FORM_VIRUSTOTAL: ${{ inputs.virustotal }}
           FORM_DRY_RUN: ${{ inputs.dry_run }}
           HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+          HAS_WINDOWS_PFX: ${{ secrets.WINDOWS_PFX_BASE64 != '' }}
+          HAS_WINDOWS_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD != '' }}
           HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
           HAS_RUSTORE: ${{ secrets.RUSTORE_KEY_ID != '' && secrets.RUSTORE_PRIVATE_KEY != '' }}
           HAS_ASC: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' }}
@@ -248,12 +251,18 @@ jobs:
               exit 1
             fi
             if [ "$state" = draft ]; then echo "::notice::the draft of $tag is updated"; fi
-          elif [ "$STORES" = true ] && [ "$REUSE" = false ] && [ -n "$tagged" ] && [ "$tagged" != "$COMMIT" ]; then
+          elif [ "$STORES" = true ] && [ -n "$tagged" ] && [ "$tagged" != "$COMMIT" ]; then
+            if [ "$REUSE" = true ]; then
+              echo "::error::the selected builds are from $COMMIT, tag $tag points to $tagged"
+              exit 1
+            fi
             # commits that change only the release tooling build the same app
-            shipped=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tagged...$COMMIT" \
-              --jq '[.files[].filename | select((startswith(".github/") or startswith("tools/release/") or startswith("docs/") or endswith(".md")) | not)] | length')
-            if [ "$shipped" != 0 ]; then
-              echo "::error::$tag was released from $tagged and this run builds $COMMIT, which changes $shipped files of the app: start it from the tag $tag (Use workflow from, Tags) or give builds_from_run"
+            tooling=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tagged...$COMMIT" \
+              --jq '.status == "ahead" and (.files | length < 300) and
+                all(.files[] | .filename, (.previous_filename // empty);
+                  startswith(".github/") or startswith("tools/release/") or startswith("docs/") or endswith(".md"))')
+            if [ "$tooling" != true ]; then
+              echo "::error::cannot confirm that $COMMIT only updates release tooling since $tag. Start the run from $tag or choose builds from $tagged"
               exit 1
             fi
             echo "::notice::$tag was released from ${tagged:0:7}, this run builds ${COMMIT:0:7}, which changes only the release tooling"
@@ -319,6 +328,7 @@ jobs:
     uses: ./.github/workflows/build_web.yml
     with:
       version_name: ${{ needs.prepare.outputs.version }}
+      version_code: ${{ needs.prepare.outputs.code }}
 
   android:
     name: Build Android
@@ -361,16 +371,64 @@ jobs:
     uses: ./.github/workflows/build_gateway.yml
     with:
       version_name: ${{ needs.prepare.outputs.version }}
+      version_code: ${{ needs.prepare.outputs.code }}
+
+  verify_windows:
+    name: Check earlier Windows signatures
+    needs: prepare
+    if: needs.prepare.outputs.verify_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-windows-*
+          path: packages
+          merge-multiple: true
+          run-id: ${{ needs.prepare.outputs.builds_run }}
+          github-token: ${{ github.token }}
+
+      - name: Verify the installers and the launchers inside the portable archives
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $expected = @()
+          foreach ($flavor in '', '-arm64', '-legacy') {
+            $base = "NetworkHelm-$env:VERSION-windows$flavor"
+            $pair = @("$base-setup.exe", "$base-portable.zip")
+            if ($flavor -and !($pair | Where-Object { Test-Path -LiteralPath "packages/$_" })) { continue }
+            ./tools/release/sign_windows.ps1 -VerifyOnly -Package "packages/$base" -Msi:(!$flavor)
+            $expected += $pair
+            if (!$flavor) { $expected += "$base.msi" }
+          }
+          $found = Get-ChildItem packages -File | Where-Object { $_.Extension -in '.msi', '.exe', '.zip' }
+          if (Compare-Object $expected $found.Name -CaseSensitive) { throw 'Unexpected Windows packages' }
+
+      - name: Record the verified files
+        id: hash
+        shell: bash
+        working-directory: packages
+        run: |
+          set -euo pipefail
+          digest=$(sha256sum --binary -- *.exe *.msi *-windows*-portable.zip | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   # the files of a failed optional build (Windows legacy and the ARM builds) are only missing from the release
   gate:
     name: Builds ready
-    needs: [prepare, ci, web, android, desktop, ios, gateway]
+    needs: [prepare, ci, web, android, desktop, ios, gateway, verify_windows]
     if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       run: ${{ steps.check.outputs.run }}
+      windows_digest: ${{ needs.verify_windows.outputs.digest }}
+      apk_digest: ${{ steps.android.outputs.apk }}
+      bundle_digest: ${{ steps.android.outputs.bundle }}
     steps:
       - name: Check the builds and their files
         id: check
@@ -379,9 +437,14 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           RUN: ${{ needs.prepare.outputs.builds_run || github.run_id }}
           ARTIFACTS: ${{ needs.prepare.outputs.artifacts }}
+          VERIFY_WINDOWS: ${{ needs.prepare.outputs.verify_windows }}
         run: |
           set -euo pipefail
           failed=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key) \(.value.result)"' <<< "$NEEDS")
+          if [ "$VERIFY_WINDOWS" = true ] && ! jq -e '.verify_windows.result == "success" and (.verify_windows.outputs.digest | test("^[0-9a-f]{64}$"))' <<< "$NEEDS" > /dev/null; then
+            echo "::error::Windows signature check did not finish"
+            exit 1
+          fi
           if [ -n "$failed" ]; then
             echo "::error::nothing is published, not done: $(tr '\n' ',' <<< "$failed" | sed 's/,$//; s/,/, /g')"
             exit 1
@@ -402,6 +465,37 @@ jobs:
             awk '{ printf "| %s | %.1f |\n", $1, $2 / 1048576 }' <<< "$found"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Download Android files for signature verification
+        if: needs.prepare.outputs.github != 'skip' || needs.prepare.outputs.google_play == 'true' || needs.prepare.outputs.rustore == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: release-android
+          path: android
+          run-id: ${{ steps.check.outputs.run }}
+          github-token: ${{ github.token }}
+
+      - name: Check Android signatures
+        id: android
+        if: needs.prepare.outputs.github != 'skip' || needs.prepare.outputs.google_play == 'true' || needs.prepare.outputs.rustore == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLAY: ${{ needs.prepare.outputs.google_play }}
+        run: |
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$signer" verify "android/NetworkHelm-$VERSION.apk"
+          echo "apk=$(sha256sum "android/NetworkHelm-$VERSION.apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          if [ "$PLAY" = true ]; then
+            # Android upload certificates can be self-signed (4). Unsigned entries also set bit 16.
+            status=0
+            jarsigner -verify -strict "android/NetworkHelm-$VERSION.aab" || status=$?
+            if [ "$status" != 0 ] && [ "$status" != 4 ]; then
+              echo "::error::Android App Bundle signature not verified"
+              exit 1
+            fi
+            echo "bundle=$(sha256sum "android/NetworkHelm-$VERSION.aab" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          fi
+
   github_release:
     name: GitHub release draft
     needs: [prepare, gate]
@@ -421,6 +515,16 @@ jobs:
           merge-multiple: true
           run-id: ${{ needs.gate.outputs.run }}
           github-token: ${{ github.token }}
+
+      - name: Match the Windows files to the signature check
+        if: needs.prepare.outputs.verify_windows == 'true'
+        working-directory: artifacts
+        env:
+          VERIFIED: ${{ needs.gate.outputs.windows_digest }}
+        run: |
+          set -euo pipefail
+          digest=$(sha256sum --binary -- *.exe *.msi *-windows*-portable.zip | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          test "$digest" = "$VERIFIED"
 
       # the body opens with the table of downloads, linked to the files that were built. The notes and the changes since the last
       # release follow it
@@ -452,12 +556,14 @@ jobs:
       - name: Create or update the draft
         id: release
         env:
+          APK_DIGEST: ${{ needs.gate.outputs.apk_digest }}
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
           COMMIT: ${{ needs.prepare.outputs.commit }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
+          echo "$APK_DIGEST  artifacts/NetworkHelm-$VERSION.apk" | sha256sum -c -
           tag="v$VERSION"
           # GitHub refuses the token of a run a release with a target on a commit no branch head points at when its workflow
           # files differ, so a commit the branch has left needs its tag first, and a tag that is there decides the commit
@@ -469,13 +575,36 @@ jobs:
             exit 1
           fi
           if gh release view "$tag" > /dev/null 2>&1; then
+            draft=$(gh release view "$tag" --json isDraft,assets)
+            jq -e '.isDraft' <<< "$draft" > /dev/null
+            assets=$(jq -r '.assets[].name' <<< "$draft")
+            while IFS= read -r name; do
+              case "${name,,}" in
+                *.aab|*.msix|*.cer)
+                  echo "::error::The draft contains a store file. Check the draft assets before retrying."
+                  exit 1
+                  ;;
+                *.apk)
+                  if [ "$name" != "NetworkHelm-$VERSION.apk" ]; then
+                    echo "::error::The draft contains another APK. Check the draft assets before retrying."
+                    exit 1
+                  fi
+                  ;;
+                *.exe|*.msi|*.deb|*.rpm|*.appimage|*.dmg|*.jar|*.zip|*.tar.gz)
+                  if [[ "$name" == */* || ! -f "artifacts/$name" ]]; then
+                    echo "::error::The draft contains a package missing from this build. Check the draft assets before retrying."
+                    exit 1
+                  fi
+                  ;;
+              esac
+            done <<< "$assets"
             gh release edit "$tag" --title "$tag" "${target[@]}" --notes-file body.md --prerelease="$PRERELEASE"
           else
             gh release create "$tag" --draft --title "$tag" "${target[@]}" --notes-file body.md --prerelease="$PRERELEASE"
           fi
           # the AAB and the MSIX with its .cer stay in the run artifacts, they are for Google Play and the Microsoft Store
           shopt -s nullglob
-          files=(artifacts/*.apk artifacts/*.exe artifacts/*.msi artifacts/*.deb artifacts/*.rpm artifacts/*.AppImage
+          files=("artifacts/NetworkHelm-$VERSION.apk" artifacts/*.exe artifacts/*.msi artifacts/*.deb artifacts/*.rpm artifacts/*.AppImage
             artifacts/*.dmg artifacts/*.jar artifacts/*.zip artifacts/*.tar.gz)
           for attempt in 1 2 3; do
             if gh release upload "$tag" "${files[@]}" --clobber; then break; fi
@@ -514,10 +643,13 @@ jobs:
       - name: Prepare release notes
         id: notes
         env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUNDLE_DIGEST: ${{ needs.gate.outputs.bundle_digest }}
           NOTES_EN: ${{ needs.prepare.outputs.notes_en }}
           NOTES_RU: ${{ needs.prepare.outputs.notes_ru }}
         run: |
           set -eu
+          echo "$BUNDLE_DIGEST  out/NetworkHelm-$VERSION.aab" | sha256sum -c -
           mkdir -p whatsnew
           # dispatch inputs are single-line, \n in them stands for a line break
           printf '%b' "$NOTES_EN" > whatsnew/whatsnew-en-US
@@ -536,7 +668,7 @@ jobs:
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.vasmarfas.networkhelm
-          releaseFiles: out/*.aab
+          releaseFiles: out/NetworkHelm-${{ needs.prepare.outputs.version }}.aab
           mappingFile: ${{ steps.notes.outputs.mapping }}
           whatsNewDirectory: whatsnew
           track: ${{ needs.prepare.outputs.play_track }}
@@ -553,7 +685,7 @@ jobs:
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.vasmarfas.networkhelm
-          releaseFiles: out/*.aab
+          releaseFiles: out/NetworkHelm-${{ needs.prepare.outputs.version }}.aab
           mappingFile: ${{ steps.notes.outputs.mapping }}
           whatsNewDirectory: whatsnew
           track: ${{ needs.prepare.outputs.play_track }}
@@ -575,18 +707,22 @@ jobs:
           run-id: ${{ needs.gate.outputs.run }}
           github-token: ${{ github.token }}
 
-      # the calls repeat on a dropped connection or an answer 5xx, and the draft and the upload of a repeated run are found and reused
       - name: Upload to RuStore
         env:
+          APK_DIGEST: ${{ needs.gate.outputs.apk_digest }}
           RUSTORE_KEY_ID: ${{ secrets.RUSTORE_KEY_ID }}
           RUSTORE_PRIVATE_KEY: ${{ secrets.RUSTORE_PRIVATE_KEY }}
           PACKAGE_NAME: com.vasmarfas.networkhelm
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CODE: ${{ needs.prepare.outputs.code }}
           SUBMIT: ${{ needs.prepare.outputs.submit }}
           PUBLISH_TYPE: ${{ needs.prepare.outputs.release_after_review == 'true' && 'INSTANTLY' || 'MANUAL' }}
           NOTES: ${{ needs.prepare.outputs.notes_rustore }}
         run: |
           set -euo pipefail
-          api="https://public-api.rustore.ru"
+          apk="out/NetworkHelm-$VERSION.apk"
+          echo "$APK_DIGEST  $apk" | sha256sum -c -
+          api="https://public-api-m.rustore.ru"
           raw="$RUNNER_TEMP/rustore.raw"
           der="$RUNNER_TEMP/rustore.der"
           key="$RUNNER_TEMP/rustore.pem"
@@ -622,37 +758,69 @@ jobs:
           echo "::add-mask::$token"
 
           base="$api/public/v1/application/$PACKAGE_NAME"
-          # dispatch inputs are single-line, \n in them stands for a line break
-          whats_new=$(printf '%b' "$NOTES")
-          draft=$(curl -sS "${retry[@]}" -X POST "$base/version" -H "Public-Token: $token" -H 'Content-Type: application/json' \
-            -d "$(jq -n --arg type "$PUBLISH_TYPE" --arg notes "$whats_new" \
-              '{publishType: $type} + (if $notes == "" then {} else {whatsNew: $notes} end)')")
-          if [ "$(jq -r '.code' <<< "$draft")" = 'OK' ]; then
-            version_id=$(jq -r '.body' <<< "$draft")
-          else
-            version_id=$(jq -r '.message // ""' <<< "$draft" | grep -oE '[0-9]{3,}' | tail -n 1 || true)
-            if [ -z "$version_id" ]; then
-              echo "::error::RuStore draft was not created: $(jq -c '{code, message}' <<< "$draft")"
-              exit 1
-            fi
-            echo "::notice::reusing the existing RuStore draft $version_id, its release notes stay as they were"
-            # publishType is set when a draft is created, an older draft keeps its own unless the key may change it
-            settings=$(curl -sS "${retry[@]}" -X POST "$base/version/$version_id/publish-settings" -H "Public-Token: $token" \
-              -H 'Content-Type: application/json' -d "$(jq -n --arg type "$PUBLISH_TYPE" '{publishType: $type}')")
-            if [ "$(jq -r '.code' <<< "$settings")" != 'OK' ]; then
-              echo "::warning::RuStore kept the draft's publish type: $(jq -c '{code, message}' <<< "$settings")"
-            fi
+          bytes=$(stat -c %s "$apk")
+          name="NetworkHelm-$APK_DIGEST.apk"
+          header="Public-Token: $token"
+          drafts=$(curl -fsS "${retry[@]}" "$base/version?versionStatuses=DRAFT&filterTestingType=RELEASE" -H "$header")
+          if ! jq -e '.code == "OK" and (.body.content | type == "array") and
+              (.body.totalElements == (.body.content | length)) and .body.totalElements <= 1' <<< "$drafts" > /dev/null; then
+            echo "::error::cannot identify the RuStore draft. Check the drafts in the console"
+            exit 1
           fi
 
-          set -- out/*.apk
-          upload=$(curl -sS "${retry[@]}" -X POST "$base/version/$version_id/apk?servicesType=Unknown&isMainApk=true" \
-            -H "Public-Token: $token" -F "file=@$1")
-          if [ "$(jq -r '.code' <<< "$upload")" != 'OK' ]; then
-            # a rerun finds the file from the first attempt already in the draft
-            if jq -r '.message // ""' <<< "$upload" | grep -qi 'already uploaded'; then
-              echo "::notice::the build is already in RuStore draft $version_id"
-            else
+          check_draft() {
+            local detail
+            detail=$(curl -fsS "${retry[@]}" "$api/public/v2/application/$PACKAGE_NAME/version/$version_id" -H "$header")
+            if ! jq -e --argjson id "$version_id" --arg version "$VERSION" --argjson code "$CODE" \
+                --arg name "$name" --argjson bytes "$bytes" '
+                  .code == "OK" and (.body | .versionId == $id and .versionStatus == "DRAFT" and
+                  (.testingType == null or .testingType == "PRODUCTION") and (.packages | length == 1) and
+                  (.packages[0] | .isMainApk == true and .verName == $version and .verCode == $code and
+                    .fileName == $name and .size == $bytes))' <<< "$detail" > /dev/null; then
+              echo "::error::RuStore draft $version_id does not match the selected APK. Check it in the console"
+              exit 1
+            fi
+            mode=$(jq -r '.body.publishType' <<< "$detail")
+          }
+
+          # creating another draft replaces the current one
+          if [ "$(jq '.body.totalElements' <<< "$drafts")" = 0 ]; then
+            for kind in ALPHA BETA; do
+              other=$(curl -fsS "${retry[@]}" "$base/version?versionStatuses=DRAFT&filterTestingType=$kind" -H "$header")
+              if ! jq -e '.code == "OK" and .body.totalElements == 0 and .body.content == []' <<< "$other" > /dev/null; then
+                echo "::error::cannot rule out a RuStore $kind draft. Check the console before creating a release draft"
+                exit 1
+              fi
+            done
+            whats_new=$(printf '%s' "$NOTES" | jq -Rs 'gsub("\\\\n"; "\n")')
+            draft=$(curl -sS -X POST "$base/version" -H "$header" -H 'Content-Type: application/json' \
+              -d "$(jq -n --arg type "$PUBLISH_TYPE" --argjson notes "$whats_new" \
+                '{publishType: $type} + (if $notes == "" then {} else {whatsNew: $notes} end)')")
+            version_id=$(jq -er 'select(.code == "OK") | .body | numbers | select(. > 0 and . == floor)' <<< "$draft") || {
+              echo "::error::RuStore draft was not created: $(jq -c '{code, message}' <<< "$draft")"
+              exit 1
+            }
+            upload=$(curl -sS -X POST "$base/version/$version_id/apk?servicesType=Unknown&isMainApk=true" \
+              -H "$header" -F "file=@$apk;filename=$name")
+            if [ "$(jq -r '.code' <<< "$upload")" != 'OK' ]; then
               echo "::error::RuStore upload failed: $(jq -c '{code, message}' <<< "$upload")"
+              exit 1
+            fi
+          else
+            version_id=$(jq -er '.body.content[0] | select(.versionStatus == "DRAFT") | .versionId | numbers | select(. > 0 and . == floor)' <<< "$drafts")
+            echo "::notice::checking RuStore draft $version_id, its release notes stay as they were"
+          fi
+          check_draft
+          if [ "$mode" != "$PUBLISH_TYPE" ]; then
+            settings=$(curl -sS "${retry[@]}" -X POST "$base/version/$version_id/publish-settings" -H "$header" \
+              -H 'Content-Type: application/json' -d "$(jq -n --arg type "$PUBLISH_TYPE" '{publishType: $type}')")
+            if [ "$(jq -r '.code' <<< "$settings")" != 'OK' ]; then
+              echo "::error::RuStore publication settings failed: $(jq -c '{code, message}' <<< "$settings")"
+              exit 1
+            fi
+            check_draft
+            if [ "$mode" != "$PUBLISH_TYPE" ]; then
+              echo "::error::RuStore draft $version_id does not have the requested publication mode"
               exit 1
             fi
           fi
@@ -906,7 +1074,7 @@ jobs:
 
   summary:
     name: Summary
-    needs: [prepare, ci, web, android, desktop, ios, gateway, gate, github_release, google_play, rustore, app_store, mac_app_store, docker, pages, publish, apple_review, announce, virustotal]
+    needs: [prepare, ci, web, android, desktop, verify_windows, ios, gateway, gate, github_release, google_play, rustore, app_store, mac_app_store, docker, pages, publish, apple_review, announce, virustotal]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -921,7 +1089,7 @@ jobs:
         run: |
           set -eu
           names='{"prepare": "Parameters", "ci": "CI on this commit", "web": "Build web", "android": "Build Android",
-            "desktop": "Build desktop", "ios": "Build iOS", "gateway": "Build gateway", "gate": "Builds ready",
+            "desktop": "Build desktop", "verify_windows": "Verify Windows signatures", "ios": "Build iOS", "gateway": "Build gateway", "gate": "Builds ready",
             "github_release": "GitHub release draft", "google_play": "Google Play", "rustore": "RuStore",
             "app_store": "App Store upload", "mac_app_store": "Mac App Store upload", "docker": "Gateway image",
             "pages": "GitHub Pages", "publish": "Publish the GitHub release", "apple_review": "App Store Connect",

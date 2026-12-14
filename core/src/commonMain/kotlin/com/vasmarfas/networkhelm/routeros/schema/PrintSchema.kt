@@ -50,6 +50,22 @@ class PrintSchema(private val link: RouterOsLink) {
 
     private suspend fun probe(path: MenuPath): Pair<MenuSchema, Int?> {
         if (path == MenuPath.Root) throw unlisted(path)
+        val name = path.toString()
+        if (name == "ping" || name == "tool/ping") {
+            val arguments = buildList {
+                add(Argument("address", ValueType.Text()))
+                if (name == "tool/ping") add(Argument("vrf", ValueType.Text()))
+                add(Argument("interface", ValueType.Text()))
+                add(Argument("arp-ping", ValueType.YesNo))
+                add(Argument("count", ValueType.Integer(min = 1)))
+                add(Argument("interval", ValueType.Time))
+                add(Argument("src-address", ValueType.Text()))
+                for (field in listOf("size", "ttl", "dscp")) add(Argument(field, ValueType.Integer()))
+                if (name == "ping") add(Argument("routing-table", ValueType.Text()))
+                add(Argument("do-not-fragment", ValueType.Switch))
+            }
+            return MenuSchema(path, NodeKind.Command, emptyList(), emptyList(), arguments, lacks = setOf("nd-ping")) to null
+        }
         val count = try {
             link.call(listOf(path.apiCommand("print"), "=count-only=")).done["ret"]?.toIntOrNull()
         } catch (e: ApiTrapException) {

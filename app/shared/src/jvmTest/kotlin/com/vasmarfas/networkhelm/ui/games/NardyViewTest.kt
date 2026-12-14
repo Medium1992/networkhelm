@@ -84,6 +84,7 @@ class NardyViewTest {
         Locale.setDefault(Locale.ENGLISH)
         val shell = Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), TestScope())
         setContent { App(shell) }
+        onNodeWithTag("guide-skip").performClick()
         shell.about = true
         onNodeWithTag("about-icon").performMouseInput { doubleClick() }
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("nardy-dialog")).fetchSemanticsNodes().isNotEmpty() }

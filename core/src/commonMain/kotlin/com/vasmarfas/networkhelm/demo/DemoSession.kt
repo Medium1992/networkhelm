@@ -24,6 +24,7 @@ import com.vasmarfas.networkhelm.routeros.knownArguments
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.SafeMode
 import com.vasmarfas.networkhelm.ssh.SshSession
+import com.vasmarfas.networkhelm.ssh.TerminalSession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +34,9 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.time.Clock
 import kotlin.time.TimeSource
 
 typealias Live = (row: Item, tick: Int) -> Map<String, String>
@@ -61,6 +64,14 @@ class DemoSession internal constructor(
     private val menus: Map<MenuPath, DemoMenu>,
     private val ids: (Int) -> String,
 ) : DeviceSession {
+    private class Change(val path: MenuPath, val before: List<Item>, val after: List<Item>, val record: Item)
+    private class Journal(val changes: List<Change> = emptyList(), val undone: Int = 0)
+
+    private val lock = Mutex()
+    private val history = MenuPath.parse("system/history")
+    private var journal = Journal()
+    private var savedJournal = journal
+    private var serial = menus[history]?.rows.orEmpty().size
     private val lists = MutableStateFlow(menus.mapValues { (_, menu) -> menu.rows })
     private var created = menus.values.sumOf { it.rows.size }
     private val held = MutableStateFlow(false)
@@ -70,6 +81,9 @@ class DemoSession internal constructor(
 
     override val safeMode: SafeMode? = if (capabilities.safeMode == SafeModeKind.None) null else Hold()
     override val ssh: SshSession? = null
+    override val terminalSession = if (device.platform == Platform.RouterOs && capabilities.terminal) {
+        TerminalSession { _, _, _ -> DemoConsole(this) }
+    } else null
 
     private val shown: Map<MenuPath, Pair<PackPath, Pack>> by lazy {
         // the pack of another release, as the SNTP Client of RouterOS 6 beside the NTP Client of 7, does not speak for this one
@@ -119,18 +133,18 @@ class DemoSession internal constructor(
         return lists.value[path].orEmpty().count { filter?.matches(it) != false }
     }
 
-    override suspend fun add(path: MenuPath, values: Map<String, String>): String {
+    override suspend fun add(path: MenuPath, values: Map<String, String>): String = lock.withLock {
         writable(path)
         val id = ids(++created)
-        change(path) { it + Item(id, values) }
-        return id
+        change(path, "added") { it + Item(id, values) }
+        id
     }
 
-    override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) {
+    override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) = lock.withLock {
         writable(path)
         val rows = lists.value[path].orEmpty()
         if (rows.none { id == null || it.id == id }) throw DeviceException(ErrorCategory.MissingItem, "no such item: $id")
-        change(path) { all ->
+        change(path, "changed") { all ->
             all.map { row ->
                 if (id != null && row.id != id) return@map row
                 val merged = row.values.toMutableMap()
@@ -140,14 +154,14 @@ class DemoSession internal constructor(
         }
     }
 
-    override suspend fun remove(path: MenuPath, ids: List<String>) {
+    override suspend fun remove(path: MenuPath, ids: List<String>) = lock.withLock {
         writable(path)
-        change(path) { all -> all.filterNot { it.id in ids } }
+        change(path, "removed") { all -> all.filterNot { it.id in ids } }
     }
 
-    override suspend fun move(path: MenuPath, ids: List<String>, before: String?) {
+    override suspend fun move(path: MenuPath, ids: List<String>, before: String?) = lock.withLock {
         if (!writable(path).ordered) throw DeviceException(ErrorCategory.Unsupported, "$path keeps no order")
-        change(path) { all ->
+        change(path, "moved") { all ->
             val moving = all.filter { it.id in ids }
             val rest = all.filterNot { it.id in ids }
             val at = if (before == null) rest.size else rest.indexOfFirst { it.id == before }.takeIf { it >= 0 } ?: throw DeviceException(ErrorCategory.MissingItem, "no such item: $before")
@@ -156,6 +170,15 @@ class DemoSession internal constructor(
     }
 
     override fun run(path: MenuPath, command: String, arguments: Map<String, String>): Flow<Item> {
+        if (device.platform == Platform.RouterOs && path == MenuPath.Root && (command == "undo" || command == "redo")) return flow {
+            lock.withLock {
+                val undo = command == "undo"
+                val at = if (undo) journal.undone else journal.undone - 1
+                val change = journal.changes.getOrNull(at) ?: return@withLock
+                journal = Journal(journal.changes, if (undo) at + 1 else at)
+                publish(change.path, if (undo) change.before else change.after)
+            }
+        }
         menus[path.child(command)]?.command?.let { return it(arguments) }
         return when (command) {
             "reboot", "shutdown", "reset-configuration" -> flow { throw DeviceException(ErrorCategory.General, "this is a demo router: it restarts nothing and keeps nothing") }
@@ -201,9 +224,32 @@ class DemoSession internal constructor(
         if (!it.writable) throw DeviceException(ErrorCategory.PermissionDenied, "$path of a demo router is read only")
     }
 
-    private fun change(path: MenuPath, edit: (List<Item>) -> List<Item>) {
-        lists.update { all -> all + (path to edit(all[path].orEmpty())) }
-        if (held.value) edits.update { it + 1 }
+    private fun change(path: MenuPath, action: String, edit: (List<Item>) -> List<Item>) {
+        val before = lists.value[path].orEmpty()
+        val after = edit(before)
+        if (before == after) return
+        if (device.platform == Platform.RouterOs) {
+            val record = Item(ids(++serial), mapOf(
+                "time" to Clock.System.now().toString(), "action" to "${path.cli} $action", "by" to "demo", "policy" to "write",
+            ))
+            val change = Change(path, before, after, record)
+            journal = Journal(listOf(change) + journal.changes.drop(journal.undone).take(99))
+        }
+        publish(path, after)
+    }
+
+    private fun publish(path: MenuPath, rows: List<Item>) {
+        val next = lists.value.toMutableMap()
+        next[path] = rows
+        if (device.platform == Platform.RouterOs) {
+            val records = journal.changes.mapIndexed { index, change ->
+                val undone = index < journal.undone
+                change.record.copy(values = change.record.values + mapOf("undoable" to (!undone).toString(), "redoable" to undone.toString()))
+            }
+            next[history] = records + menus[history]?.rows.orEmpty().take(100 - records.size)
+        }
+        lists.value = next
+        if (held.value) edits.value++
     }
 
     // the buttons of a RouterOS or Linux pack are shown; a command the demo does not define does nothing
@@ -243,23 +289,31 @@ class DemoSession internal constructor(
         override val active: Flow<Boolean> = held.asStateFlow()
         override val actions: Flow<Int> = edits.asStateFlow()
 
-        override suspend fun enter(): Boolean {
+        override suspend fun enter(): Boolean = lock.withLock {
             if (!held.value) {
                 saved = lists.value
+                savedJournal = journal
                 edits.value = 0
                 held.value = true
             }
-            return true
+            true
         }
 
-        override suspend fun commit() {
+        override suspend fun commit() = lock.withLock { finish() }
+
+        override suspend fun rollback() = lock.withLock {
+            if (held.value) {
+                lists.value = saved
+                journal = savedJournal
+            }
+            finish()
+        }
+
+        private fun finish() {
+            saved = emptyMap()
+            savedJournal = Journal()
             held.value = false
             edits.value = 0
-        }
-
-        override suspend fun rollback() {
-            if (held.value) lists.value = saved
-            commit()
         }
     }
 }

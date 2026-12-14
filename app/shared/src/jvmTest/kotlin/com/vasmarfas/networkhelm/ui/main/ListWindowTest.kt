@@ -18,6 +18,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.doubleClick
@@ -32,7 +33,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -61,29 +64,43 @@ import com.vasmarfas.networkhelm.model.NodeKind
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.ValueType
 import com.vasmarfas.networkhelm.packs.MenuEntry
+import com.vasmarfas.networkhelm.packs.PackAction
+import com.vasmarfas.networkhelm.packs.PackNative
+import com.vasmarfas.networkhelm.packs.PackOpen
+import com.vasmarfas.networkhelm.packs.PackPath
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.ui.kit.HintHost
+import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.readText
 import com.vasmarfas.networkhelm.ui.table.CommentMode
 import com.vasmarfas.networkhelm.ui.table.RowTone
 import com.vasmarfas.networkhelm.ui.table.TableLayout
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
+import com.vasmarfas.networkhelm.ui.theme.Evangelion
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 
 @OptIn(ExperimentalTestApi::class)
 class ListWindowTest {
@@ -108,6 +125,300 @@ class ListWindowTest {
     }
 
     @Test
+    fun anInterfaceWithoutANameKeepsItsOwnPathAndId() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val path = MenuPath.parse("interface")
+        val item = Item("*9", mapOf("type" to "vlan", "mtu" to "1497"))
+        val router = FakeRouter(mapOf("interface" to listOf(item)))
+        val pack = PackPath(columns = listOf("mtu"), open = PackOpen("type", mapOf("vlan" to "interface/vlan")))
+        val spec = WindowSpec("Interfaces", listOf(WindowTab("Interface", path, pack)), 0)
+        val tables = TableLayouts(MemoryStorage())
+        var target: Pair<MenuPath, String?>? = null
+        setContent {
+            NetworkHelmTheme {
+                PathWindow(router, spec, tables, { _, menu, id, _, _, _, _ -> target = menu to id }, {}) {}
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("1497")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("1497").performMouseInput { doubleClick() }
+        waitUntil(timeoutMillis = 5_000) { target != null }
+        assertEquals(path to "*9", target)
+    }
+
+    @Test
+    fun wideNativeWindowKeepsActionsBesideTheTable() = runDesktopComposeUiTest(1150, 500) {
+        Locale.setDefault(Locale.ENGLISH)
+        val path = MenuPath.parse("native/20/1/firewall/filter")
+        val schema = MenuSchema(path, NodeKind.List, emptyList(), listOf("print", "reset-counters", "reset-all"), emptyList())
+        val router = FakeRouter(mapOf(path.toString() to rules), schemas = mapOf(path.toString() to schema))
+        val pack = PackPath(
+            columns = listOf("action", "chain", "protocol", "dst-port"),
+            native = PackNative(listOf(20, 1), emptyList()),
+            actions = listOf(PackAction("Reset Counters", "reset-counters", selection = true), PackAction("Reset All Counters", "reset-all")),
+        )
+        val spec = WindowSpec("Firewall", listOf(WindowTab("Filter Rules", path, pack)), 0)
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        var native by mutableStateOf(true)
+        setContent {
+            CompositionLocalProvider(LocalSettings provides Settings(winBoxMode = native)) {
+                NetworkHelmTheme(dark = true) { PathWindow(router, spec, tab.tables, tab::openItem, tab::open) {} }
+            }
+        }
+        waitUntil(timeoutMillis = 5000) { onAllNodes(hasText("accept")).fetchSemanticsNodes().isNotEmpty() }
+        val side = onNodeWithTag("table-actions").fetchSemanticsNode().boundsInRoot
+        assertTrue(side.left >= onNodeWithTag("table").fetchSemanticsNode().boundsInRoot.right)
+        onNodeWithText("Reset All Counters").assertIsEnabled()
+        onNodeWithText("Reset Counters").assertIsNotEnabled()
+        picture("native-firewall")
+        onNodeWithText("accept").performClick()
+        onNodeWithText("Reset Counters").assertIsEnabled()
+        native = false
+        onNodeWithTag("table-actions").assertDoesNotExist()
+        assertTrue(router.ran.isEmpty())
+    }
+
+    @Test
+    fun containerStartsWithNameAndUsesTheCurrentColumnOrder() = runDesktopComposeUiTest(1980, 360) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("container" to listOf(
+            Item("*1", mapOf("name" to "zulu", "auto-restart-interval" to "5s", "cpu-usage" to "10")),
+            Item("*2", mapOf("name" to "alpha", "devices" to "usb", "cpu-usage" to "0")),
+        )))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        tab.open(MenuEntry("Container", "container"))
+        val spec = tab.specs.values.single()
+        setContent { NetworkHelmTheme(Evangelion, dark = true) { PathWindow(router, spec, tab.tables, tab::openItem, tab::open) {} } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("alpha")).fetchSemanticsNodes().isNotEmpty() }
+        picture("container-eva")
+        val columns = listOf(
+            "Name \u25b2", "Root Dir", "Interface", "Mounts", "Mountlists", "Envlists", "Devices", "Tag", "Env Current",
+            "CPU Usage (%)", "Memory Current", "Swap Current", "App Size", "Data Size",
+        )
+        val positions = columns.map { onNode(hasText(it) and hasAnyAncestor(hasTestTag("table"))).fetchSemanticsNode().positionInRoot.x }
+        assertTrue(positions.zipWithNext().all { (left, right) -> left < right })
+        assertTrue(top("alpha") < top("zulu"))
+    }
+
+    @Test
+    fun rulesAppearBeforeTheFormIsReadyAndStayOnTheSameWatch() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val form = CompletableDeferred<Unit>()
+        var watches = 0
+        val session = object : DeviceSession by router {
+            override fun nativeStands(path: MenuPath) = false
+            override suspend fun describe(path: MenuPath): MenuSchema {
+                form.await()
+                return router.describe(path)
+            }
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> {
+                watches++
+                return router.watch(path, filter, properties)
+            }
+        }
+        val storage = MemoryStorage()
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
+        val spec = tab.specs.values.single()
+        setContent { NetworkHelmTheme { PathWindow(session, spec, tab.tables, tab::openItem, tab::open) {} } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+        form.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("New")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, watches)
+    }
+
+    @Test
+    fun nativeRowsArriveWhileTheOutlineIsBeingBuilt() = runDesktopComposeUiTest(1000, 620) {
+        val path = MenuPath.parse("native/20/35/firewall/address-lists")
+        val pack = PackPath(columns = listOf("action"), native = PackNative(listOf(20, 35), emptyList()))
+        val spec = WindowSpec("Firewall", listOf(WindowTab("Address Lists", path, pack)), 0)
+        val router = FakeRouter(mapOf(path.toString() to rules))
+        val outline = CompletableDeferred<Unit>()
+        val received = CompletableDeferred<Unit>()
+        var watches = 0
+        val session = object : DeviceSession by router {
+            override fun nativeStands(path: MenuPath) = true
+            override suspend fun outline(path: MenuPath): MenuSchema {
+                outline.await()
+                return MenuSchema(path, NodeKind.List, emptyList(), listOf("print"), listOf(Argument("action", ValueType.Text())))
+            }
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                watches++
+                emit(ListEvent.Snapshot(rules))
+                received.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val storage = MemoryStorage()
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { PathWindow(session, spec, tab.tables, tab::openItem, tab::open) {} } }
+        waitUntil(timeoutMillis = 5_000) { received.isCompleted }
+        outline.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, watches)
+    }
+
+    @Test
+    fun nativeReadStartsOnOpenAndIsClaimedOnce() = runDesktopComposeUiTest(1000, 620) {
+        val path = MenuPath.parse("native/20/35/firewall/address-lists")
+        val pack = PackPath(columns = listOf("action"), native = PackNative(listOf(20, 35), emptyList()))
+        val tab = WindowTab("Address Lists", path, pack)
+        var spec by mutableStateOf(WindowSpec("Firewall", listOf(tab), 0))
+        val received = CompletableDeferred<Unit>()
+        val remaining = CompletableDeferred<Unit>()
+        var watches = 0
+        val session = object : DeviceSession by FakeRouter() {
+            override fun nativeStands(path: MenuPath) = true
+            override suspend fun outline(path: MenuPath) =
+                MenuSchema(path, NodeKind.List, emptyList(), listOf("print"), listOf(Argument("action", ValueType.Text())))
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                watches++
+                emit(ListEvent.Progress(1, rules.size, rules.take(1)))
+                received.complete(Unit)
+                remaining.await()
+                emit(ListEvent.Snapshot(rules))
+                awaitCancellation()
+            }
+        }
+        val scope = CoroutineScope(Dispatchers.Default)
+        try {
+            spec.prepare(session, scope)
+            runBlocking { withTimeout(2000) { received.await() } }
+            val storage = MemoryStorage()
+            val router = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+            setContent { NetworkHelmTheme { PathWindow(session, spec, router.tables, router::openItem, router::open) {} } }
+            waitUntil(timeoutMillis = 5000) { onAllNodes(hasText("accept")).fetchSemanticsNodes().isNotEmpty() }
+            assertNull(spec.takeRead(session, tab))
+            spec = WindowSpec("Firewall", listOf(WindowTab("Address Lists", path, pack.copy())), 0)
+            waitForIdle()
+            remaining.complete(Unit)
+            waitUntil(timeoutMillis = 5000) { onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(1, watches)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun anEarlyErrorReachesTheTable() = runBlocking {
+        val path = MenuPath.parse("native/20/35/firewall/address-lists")
+        val shown = PackPath(native = PackNative(listOf(20, 35), emptyList()))
+        val tab = WindowTab("Address Lists", path, shown)
+        val spec = WindowSpec("Firewall", listOf(tab), 0)
+        val session = object : DeviceSession by FakeRouter() {
+            override fun nativeStands(path: MenuPath) = true
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                throw DeviceException(ErrorCategory.PermissionDenied, "denied")
+            }
+        }
+        spec.prepare(session, this)
+        val read = requireNotNull(spec.takeRead(session, tab))
+        try {
+            val failure = assertFailsWith<DeviceException> { withTimeout(2000) { read.rows.first() } }
+            assertEquals(ErrorCategory.PermissionDenied, failure.category)
+        } finally {
+            read.cancel()
+        }
+    }
+
+    @Test
+    fun changingTabCancelsUnclaimedReadAndSkipsFilteredList() = runBlocking {
+        val path = MenuPath.parse("native/20/35/firewall/address-lists")
+        val pack = PackPath(native = PackNative(listOf(20, 35), emptyList()))
+        val first = WindowTab("All", path, pack)
+        val second = WindowTab("Filtered", path, pack.copy(where = mapOf("action" to listOf("drop"))))
+        val spec = WindowSpec("Firewall", listOf(first, second), 0)
+        val started = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val session = object : DeviceSession by FakeRouter() {
+            override fun nativeStands(path: MenuPath) = true
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    stopped.complete(Unit)
+                }
+            }
+        }
+        spec.prepare(session, this)
+        withTimeout(2000) { started.await() }
+        spec.select(1, session, this)
+        withTimeout(2000) { stopped.await() }
+        assertNull(spec.takeRead(session, first))
+        assertNull(spec.takeRead(session, second))
+    }
+
+    @Test
+    fun recalledTablesHaveASharedRowLimit() {
+        val recall = Recall()
+        val page = List(RECALLED_ROWS) { rules.first() }
+        repeat(10) { recall.keep("window-$it", page) }
+        recall.keep("window-0", page)
+        recall.keep("window-10", page)
+        assertNull(recall.previous("window-1"))
+        assertNull(recall.age("window-1"))
+        assertEquals(page, recall.previous("window-0"))
+        assertEquals(page, recall.previous("window-10"))
+    }
+
+    @Test
+    fun onlyTheLastLargeTableCanBeRecalledForTenSeconds() {
+        val time = TestTimeSource()
+        val recall = Recall(time)
+        val many = List(RECALLED_ROWS + 1) { rules.first() }
+        recall.keep("connections", many)
+        recall.keep("small", rules)
+        assertEquals(many, recall.previous("connections"))
+        recall.keep("addresses", many)
+        assertNull(recall.previous("connections"))
+        time += 10.seconds
+        assertNull(recall.previous("addresses"))
+        assertEquals(rules, recall.previous("small"))
+        recall.keep("addresses", many)
+        recall.keep("addresses", List(50_000) { rules.first() })
+        assertNull(recall.previous("addresses"))
+        recall.keep("addresses", many)
+        recall.clear()
+        assertNull(recall.previous("addresses"))
+    }
+
+    @Test
+    fun recalledRowsDoNotStartCountersUntilTheRouterConfirmsThem() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val reply = CompletableDeferred<Unit>()
+        val session = object : DeviceSession by router {
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                reply.await()
+                emit(ListEvent.Snapshot(rules))
+                awaitCancellation()
+            }
+        }
+        val storage = MemoryStorage()
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
+        val spec = tab.specs.values.single()
+        val selected = spec.tabs[spec.selected]
+        val recall = requireNotNull(selected.recall)
+        recall.rows["${selected.path}|null"] = rules
+        recall.schemas[selected.path] = runBlocking { router.describe(selected.path) }
+        setContent { NetworkHelmTheme { PathWindow(session, spec, tab.tables, tab::openItem, tab::open) {} } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(router.polled.isEmpty())
+        onNodeWithText("${rules.size} (cached)").assertExists()
+        assertTrue(onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+        reply.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { router.polled.isNotEmpty() }
+        assertEquals(1, router.polled.size)
+        onNodeWithText("${rules.size} items").assertExists()
+        onNodeWithText("New").assertExists()
+    }
+
+    @Test
     fun aListStillLoadingIsNotEmpty() = runDesktopComposeUiTest(1000, 620) {
         Locale.setDefault(Locale.ENGLISH)
         val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
@@ -122,6 +433,41 @@ class ListWindowTest {
         picture("list-loading")
         assertTrue(onAllNodes(hasText("Loading…")).fetchSemanticsNodes().isNotEmpty())
         assertTrue(onAllNodes(hasText("0 items")).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun aPageShowsButOnlyTheFinishedListCanBeEditedAndRecalled() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val finish = CompletableDeferred<Unit>()
+        val session = object : DeviceSession by router {
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                emit(ListEvent.Progress(1, 3, rules.take(1)))
+                finish.await()
+                emit(ListEvent.Snapshot(rules))
+                awaitCancellation()
+            }
+        }
+        val storage = MemoryStorage()
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
+        val spec = tab.specs.values.single()
+        val recall = requireNotNull(spec.tabs[spec.selected].recall)
+        setContent { NetworkHelmTheme { PathWindow(session, spec, tab.tables, tab::openItem, tab::open) {} } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("accept")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(recall.rows.isEmpty())
+        assertTrue(onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+        onNodeWithText("Live").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Paused")).fetchSemanticsNodes().isNotEmpty() }
+        finish.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { recall.rows.isNotEmpty() }
+        assertTrue(onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+        assertTrue(onAllNodes(hasText("drop")).fetchSemanticsNodes().isEmpty())
+        assertTrue(onAllNodes(hasText("Loading\u2026 1 of 3")).fetchSemanticsNodes().isNotEmpty())
+        onNodeWithText("Paused").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("New")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty())
+        assertEquals(rules, recall.rows.values.single())
     }
 
     @Test
@@ -203,8 +549,10 @@ class ListWindowTest {
         val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
         var broken = true
         val falls = CompletableDeferred<Unit>()
+        val retry = CompletableDeferred<Unit>()
         val failing = object : DeviceSession by router {
             override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                if (!broken) retry.await()
                 emit(ListEvent.Snapshot(rules))
                 if (broken) {
                     falls.await()
@@ -221,9 +569,14 @@ class ListWindowTest {
         falls.complete(Unit)
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("the read fell over")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty(), "the rows read before stay")
+        onNodeWithText("${rules.size} (cached)").assertExists()
         broken = false
         onNodeWithTag("retry").performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("the read fell over")).fetchSemanticsNodes().isEmpty() }
+        onNodeWithText("${rules.size} (cached)").assertExists()
+        onNodeWithText("New").assertDoesNotExist()
+        retry.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("${rules.size} items")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(onAllNodes(hasTestTag("retry")).fetchSemanticsNodes().isEmpty())
         assertTrue(onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty())
     }
@@ -429,6 +782,212 @@ class ListWindowTest {
         onNode(hasText("Remove") and hasAnyAncestor(hasTestTag("confirm"))).performClick()
         waitUntil(timeoutMillis = 5_000) { router.removed.isNotEmpty() }
         assertEquals(listOf(listOf("*1")), router.removed)
+    }
+
+    @Test
+    fun tableTimesShowCountsWithoutValues() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("reject")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("table-tools").performClick()
+        onNodeWithText("Load times").performClick()
+        val report = onNodeWithTag("load-times").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        assertTrue("Rows  3" in report && "Full response" in report)
+        assertTrue("192.0.2.1" !in report && "forward" !in report && "reject" !in report)
+        onNodeWithTag("close-tool").performClick()
+        onNodeWithTag("tool-panel").assertDoesNotExist()
+    }
+
+    @Test
+    fun namedViewRestoresTheSearchAndSurvivesReopening() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("reject")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("find").performTextInput("forward")
+        onNodeWithTag("table-tools").performClick()
+        onNodeWithText("Saved views").performClick()
+        onNodeWithTag("view-name").performTextInput("WAN")
+        onNodeWithTag("save-view").performClick()
+        onNodeWithTag("close-tool").performClick()
+        onNodeWithTag("find").performTextReplacement("")
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("table-tools").performClick()
+        onNodeWithText("Saved views").performClick()
+        onNodeWithTag("apply-view-WAN").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("2 of 3 items")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("drop").assertDoesNotExist()
+        runBlocking { withTimeoutOrNull(900) { tab.tables.keep() } }
+        val again = TableLayouts(storage)
+        runBlocking { withTimeoutOrNull(300) { again.keep() } }
+        assertEquals("forward", again["views:ip/firewall/filter"]?.views?.get("WAN")?.query)
+    }
+
+    @Test
+    fun aFrozenTableSurvivesClosingItsPanel() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("reject")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("table-tools").performClick()
+        onNodeWithText("Table changes").performClick()
+        onNodeWithTag("pin-compare").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Frozen rows 3")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("close-tool").performClick()
+        onNodeWithTag("table-tools").performClick()
+        onNodeWithText("Table changes").performClick()
+        onNodeWithTag("pin-compare").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Added 0, removed 0, changed 0")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun clientDetailsOpenTheSourceWithItsFilter() = runDesktopComposeUiTest(1100, 700) {
+        Locale.setDefault(Locale.ENGLISH)
+        val mac = "01:02:03:04:05:06"
+        val client = Item("*1", mapOf("address" to "192.0.2.5", "mac-address" to mac, "interface" to "ether5"))
+        val lease = Item("*2", mapOf("address" to "192.0.2.5", "mac-address" to mac, "host-name" to "workstation"))
+        val device = FakeRouter(mapOf("ip/arp" to listOf(client), "ip/dhcp-server/lease" to listOf(lease)))
+        val router = object : DeviceSession by device {
+            private var requests = 0
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> {
+                if (path.toString() == "ip/dhcp-server/lease" && ++requests == 2) {
+                    return flow { throw DeviceException(ErrorCategory.PermissionDenied, "denied") }
+                }
+                return device.watch(path, filter, properties)
+            }
+        }
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("ARP", "ip/arp"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("192.0.2.5")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("192.0.2.5").performClick()
+        onNodeWithTag("table-tools").performClick()
+        onNodeWithText("Client details").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("workstation")).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { !onNodeWithTag("update-related").fetchSemanticsNode().config.contains(SemanticsProperties.Disabled) }
+        assertEquals(2, tab.workspace.windows.size)
+        assertEquals(1, tab.clients.size)
+        onNodeWithText("host-name=workstation", substring = true).assertDoesNotExist()
+        picture("client-overview")
+        onNodeWithText("Fields").performClick()
+        onNodeWithText("host-name=workstation", substring = true).assertExists()
+        onNodeWithTag("update-related").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Showing the previous result")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("host-name=workstation", substring = true).assertExists()
+        onNodeWithTag("related-ip/dhcp-server/lease").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("filter-value")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(mac, onNodeWithTag("filter-value").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        assertEquals(3, tab.workspace.windows.size)
+        assertEquals(1, tab.clients.size)
+    }
+
+    @Test
+    fun aWifiRowOpensTheSameWindowAsItsDhcpLease() = runDesktopComposeUiTest(1150, 720) {
+        Locale.setDefault(Locale.ENGLISH)
+        val mac = "02:22:33:44:55:66"
+        val wireless = "interface/wifi/registration-table"
+        val lease = "ip/dhcp-server/lease"
+        val registration = Item("*1", mapOf("mac-address" to mac, "interface" to "wifi2", "ssid" to "Test AP", "signal" to "-49",
+            "tx-rate" to "864.7Mbps", "rx-rate" to "720Mbps", "channel" to "5180/ax/Ceee"))
+        val device = Item("*2", mapOf("mac-address" to mac, "address" to "192.0.2.6", "host-name" to "mobile-test", "comment" to "Office phone"))
+        val storage = MemoryStorage()
+        val session = FakeRouter(mapOf(wireless to listOf(registration), lease to listOf(device)))
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("WiFi", wireless))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText(mac)).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText(mac).performClick()
+        onNodeWithTag("open-client").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("mobile-test")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Signal -49 dBm").assertExists()
+        onNodeWithText("5180 MHz").assertExists()
+        onNodeWithText("TX 864.7Mbps").assertExists()
+        onNodeWithText("RX 720Mbps").assertExists()
+        onNodeWithText("Office phone").assertExists()
+        picture("client-wifi")
+        val card = tab.workspace.windows.last()
+        tab.openItem("DHCP Leases", MenuPath.parse(lease), device.id, listed = device.values)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("open-client")).fetchSemanticsNodes().size == 2 }
+        onAllNodes(hasTestTag("open-client")).onLast().performClick()
+        waitUntil(timeoutMillis = 5_000) { tab.workspace.windows.last() === card }
+        assertEquals(1, tab.clients.size)
+        tab.workspace.close(card)
+        assertTrue(tab.clients.isEmpty())
+        assertEquals(1, tab.items.size)
+        assertTrue(session.changed.isEmpty())
+    }
+
+    @Test
+    fun aNarrowClientCardShowsThePortAndVlan() = runDesktopComposeUiTest(390, 844) {
+        Locale.setDefault(Locale.ENGLISH)
+        val host = Item("*2", mapOf("mac-address" to "02:22:33:44:55:66", "on-interface" to "ether9", "bridge" to "lan", "vid" to "100"))
+        val storage = MemoryStorage()
+        val session = FakeRouter(mapOf("interface/bridge/host" to listOf(host)))
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { CompositionLocalProvider(LocalCompact provides true) { MainScreen(tab, onDisconnect = {}) } } }
+        tab.open(clientEntries("Client details", "interface/bridge/host", host.values).single())
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("ether9")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("VLAN 100", substring = true).assertExists()
+        picture("client-narrow")
+        onNodeWithText("Fields").performClick()
+        onNodeWithTag("related-rows").performScrollToNode(hasTestTag("related-interface/bridge/host"))
+        onNodeWithText("on-interface=ether9", substring = true).assertExists()
+    }
+
+    @Test
+    fun checkingInterfaceUsageDoesNotRemoveAnything() = runDesktopComposeUiTest(1150, 720) {
+        Locale.setDefault(Locale.ENGLISH)
+        val port = Item("*1", mapOf("name" to "guest-vlan", "vlan-id" to "5", "interface" to "ether1"))
+        val address = Item("*2", mapOf("interface" to "guest-vlan", "address" to "192.0.2.1/24"))
+        val router = FakeRouter(mapOf("interface/vlan" to listOf(port), "ip/address" to listOf(address)))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("VLAN", "interface/vlan"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("guest-vlan")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("guest-vlan").performClick()
+        onNodeWithTag("table").performKeyInput { pressKey(Key.Delete) }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("usage-before-remove")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("usage-before-remove").performClick()
+        waitUntil(timeoutMillis = 5_000) { !onNodeWithTag("update-related").fetchSemanticsNode().config.contains(SemanticsProperties.Disabled) }
+        onNodeWithTag("related-rows").performScrollToNode(hasTestTag("related-ip/address"))
+        onNodeWithText("address=192.0.2.1/24", substring = true).assertExists()
+        onNodeWithTag("close-tool").performClick()
+        onNodeWithTag("confirm").assertDoesNotExist()
+        assertTrue(router.removed.isEmpty())
+    }
+
+    @Test
+    fun findNextFollowsTheSortedTable() = runDesktopComposeUiTest(1000, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("reject")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Action").performClick()
+        onNodeWithText("Action", substring = true).performClick()
+        waitUntil(timeoutMillis = 5_000) { top("reject") < top("accept") }
+        onNodeWithTag("find").performTextInput("forward")
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("2 of 3 items")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("find-next").performClick()
+        onNodeWithContentDescription("Remove").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Remove 1 item?")).fetchSemanticsNodes().isNotEmpty() }
+        onNode(hasText("Remove") and hasAnyAncestor(hasTestTag("confirm"))).performClick()
+        waitUntil(timeoutMillis = 5_000) { router.removed.isNotEmpty() }
+        assertEquals(listOf(listOf("*3")), router.removed)
     }
 
     @Test
@@ -963,13 +1522,19 @@ class ListWindowTest {
         val schema = MenuSchema(path, NodeKind.List, emptyList(), listOf("add", "print", "remove", "set"), listOf(Argument("name", ValueType.Text()), Argument("password", ValueType.Text())))
         val secrets = listOf(Item("*1", mapOf("name" to "rd-test", "password" to "rd-test-word")))
         val storage = MemoryStorage()
-        val tab = RouterTab(FakeRouter(mapOf(path.toString() to secrets), schemas = mapOf(path.toString() to schema)), "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        val layouts = TableLayouts(storage)
+        layouts[path.toString()] = TableLayout(columns = listOf("name", "password"))
+        val tab = RouterTab(FakeRouter(mapOf(path.toString() to secrets), schemas = mapOf(path.toString() to schema)), "192.0.2.1", bundledPacks().values, storage, layouts)
         var settings by mutableStateOf(Settings())
         setContent { CompositionLocalProvider(LocalSettings provides settings) { NetworkHelmTheme(dark = true) { MainScreen(tab, onDisconnect = {}) } } }
         tab.open(MenuEntry("PPP", path.toString()))
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("rd-test")).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detail").performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Password $HiddenValue")).fetchSemanticsNodes().isNotEmpty() }
+
+        onNodeWithTag("find").performTextInput("word")
+        onNodeWithText("Name rd-test").assertDoesNotExist()
+        onNodeWithTag("find").performTextReplacement("")
 
         onNodeWithText("Name rd-test").performMouseInput { doubleClick() }
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("field-password")).fetchSemanticsNodes().isNotEmpty() }

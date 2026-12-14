@@ -3,6 +3,9 @@ package com.vasmarfas.networkhelm.demo
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Item
+import com.vasmarfas.networkhelm.model.MenuPath
+import com.vasmarfas.networkhelm.routeros.api.pingCount
+import com.vasmarfas.networkhelm.routeros.api.pingInterval
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -71,20 +74,32 @@ internal fun counting(bytes: String = "bytes", packets: String = "packets"): Liv
 
 internal fun refusal(reason: String): Flow<Item> = flow { throw DeviceException(ErrorCategory.General, "this is a demo router: $reason") }
 
-internal fun monitorTraffic(arguments: Map<String, String>, uplink: String = "ether1"): Flow<Item> = flow {
-    val names = arguments["interface"].orEmpty().split(',').filter { it.isNotEmpty() }
-    var tick = 0
-    while (true) {
-        for (name in names) emit(Item("", mapOf("name" to name) + interfaceRates(name, name == uplink, true, tick)))
-        tick++
-        delay(1000)
+internal fun DemoBuilder.trafficMonitor(uplink: String = "ether1") {
+    val interfaces = MenuPath.parse("interface")
+    command("interface/monitor-traffic", text("interface")) { arguments ->
+        val ports = menus.getValue(interfaces).rows.associateBy { it["name"] }
+        val requested = arguments["interface"].orEmpty().split(',').mapNotNull { ports[it] }
+        flow {
+            var tick = 0
+            while (requested.isNotEmpty()) {
+                for (port in requested) {
+                    val name = port["name"] ?: continue
+                    val up = port["running"] != "false" && port["disabled"] != "true" && port["link"] != "down"
+                    val rates = interfaceRates(name, name == uplink, up, tick)
+                    emit(Item("", rates + mapOf("name" to name, ".section" to "$tick")))
+                }
+                tick++
+                delay(1000)
+            }
+        }
     }
 }
 
 internal fun ping(arguments: Map<String, String>): Flow<Item> = flow {
-    val host = arguments["address"] ?: arguments["host"].orEmpty()
-    val count = arguments["count"]?.toIntOrNull()
-    val interval = arguments["interval"]?.let(::milliseconds) ?: 1000L
+    val host = (arguments["address"] ?: arguments["host"])?.takeIf { it.isNotBlank() }
+        ?: throw DeviceException(ErrorCategory.ArgumentValue, "missing value of argument address")
+    val count = arguments["count"]?.let(::pingCount)
+    val interval = arguments["interval"]?.let(::pingInterval) ?: 1000L
     var sent = 0
     var total = 0L
     var min = Long.MAX_VALUE
@@ -105,7 +120,7 @@ internal fun ping(arguments: Map<String, String>): Flow<Item> = flow {
                 ),
             ),
         )
-        delay(interval)
+        if (count == null || sent < count) delay(interval)
     }
 }
 
@@ -141,9 +156,3 @@ internal fun traceroute(arguments: Map<String, String>): Flow<Item> = flow {
 private fun rtt(micros: Long) = "${micros / 1000}ms${micros % 1000}us"
 
 private fun millis(micros: Long) = "${micros / 1000}.${(micros % 1000) / 100}ms"
-
-private fun milliseconds(text: String): Long? = when {
-    text.endsWith("ms") -> text.dropLast(2).toLongOrNull()
-    text.endsWith("s") -> text.dropLast(1).toDoubleOrNull()?.let { (it * 1000).toLong() }
-    else -> text.toLongOrNull()
-}

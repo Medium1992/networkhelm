@@ -79,6 +79,23 @@ class PackFieldsTest {
     )
 
     @Test
+    fun aPingPackKeepsTheSwitchesAndLeavesOutUnsupportedFields() = runTest {
+        val router = object : DeviceSession by PrintedSession("7.12.1") {
+            override suspend fun describe(path: MenuPath) = MenuSchema(
+                path, NodeKind.Command, emptyList(), emptyList(),
+                listOf(Argument("arp-ping", ValueType.YesNo), Argument("size", ValueType.Integer()), Argument("ttl", ValueType.Integer())),
+                lacks = setOf("nd-ping"),
+            )
+        }
+        val session = PackFieldsSession(router, bundledPacks().values)
+        val form = session.describe(MenuPath.parse("tool/ping"))
+        assertNull(form.argument("nd-ping"))
+        assertEquals(ValueType.YesNo, form.argument("arp-ping")?.type)
+        assertEquals(ValueType.Integer(), form.argument("size")?.type)
+        assertEquals(ValueType.Integer(), form.argument("ttl")?.type)
+    }
+
+    @Test
     fun formFieldsOfTheRunningVersionComeAsTextAndReadOnlyPropertiesGo() = runTest {
         val session = PackFieldsSession(PrintedSession(), listOf(pack))
         val route = session.describe(MenuPath.parse("ip/route"))

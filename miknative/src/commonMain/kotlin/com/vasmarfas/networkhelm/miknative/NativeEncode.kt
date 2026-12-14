@@ -15,7 +15,7 @@ private val no = setOf("false", "no", "off", "0", "disabled")
 internal fun encoded(field: PackNativeField, text: String?, resolved: Map<Long, String>?): List<Pair<Int, M2Value>> {
     if (!field.writable) throw rejected(field, "is read-only")
     val fields = ArrayList<Pair<Int, M2Value>>()
-    var body = text?.trim()
+    var body = if (field.kind == "tags") text else text?.trim()
     field.negation?.let { key ->
         val negated = body?.startsWith("!") == true
         fields += key to M2Value.Bool(negated)
@@ -26,13 +26,14 @@ internal fun encoded(field: PackNativeField, text: String?, resolved: Map<Long, 
         if (body.isNullOrEmpty()) return fields
     }
     val typed = body ?: return fields + cleared(field)
-    if (field.kind == "union") fields += member(field, typed, resolved) else fields += valued(field, typed, resolved)
+    fields += valued(field, typed, resolved)
     return fields
 }
 
 // a value taken off goes out as the empty value of its type; the router drops it only when the key with that type comes in 0xFF0014 beside it
 internal fun cleared(field: PackNativeField): List<Pair<Int, M2Value>> {
-    if (field.kind == "union") return field.members.flatMap { cleared(it) }
+    if (field.kind == "union") return field.members.flatMap(::cleared).distinctBy { (key, value) -> key to M2Message.typeOf(value) }
+    if (field.kind == "tuple") return field.parts.flatMap(::cleared)
     val empty = when (field.letter) {
         "b" -> M2Value.Bool(false)
         "u" -> M2Value.U32(0)
@@ -58,6 +59,19 @@ internal fun cleared(field: PackNativeField): List<Pair<Int, M2Value>> {
 private fun valued(field: PackNativeField, text: String, resolved: Map<Long, String>?): List<Pair<Int, M2Value>> {
     val second = field.pair
     return when {
+        field.kind == "union" -> member(field, text, resolved)
+        field.kind == "tags" -> {
+            val label = field.parts.firstOrNull() ?: throw rejected(field, "missing label field")
+            val flags = field.parts.drop(1)
+            val tags = text.lines().map { line ->
+                val prefix = line.take(1).takeIf { it == "+" || it == "-" || it == "=" }.orEmpty()
+                val title = line.removePrefix(prefix)
+                if (title.isBlank() || prefix.isNotEmpty() && prefix != "=" && flags.none { it.name == prefix }) throw rejected(field, "invalid label")
+                val values = listOf(M2Field(label.key, M2Value.Text(title))) + flags.filter { it.name == prefix }.map { M2Field(it.key, M2Value.Bool(true)) }
+                M2Message(values)
+            }
+            listOf(field.key to M2Value.Messages(tags))
+        }
         field.kind == "multi" -> listOf(field.key to M2Value.Messages(listed(text).map { element -> M2Message(encoded(field.parts.single(), element, resolved).map { M2Field(it.first, it.second) }) }))
         // the parts of a tuple stand in the text as the reader joins them, Nth of a rule as 3 1
         field.kind == "tuple" -> {

@@ -15,9 +15,12 @@ import com.vasmarfas.networkhelm.packs.NativeMenu
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.ssh.SftpClient
 import com.vasmarfas.networkhelm.ssh.SshSession
+import com.vasmarfas.networkhelm.ssh.TerminalSession
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 interface DeviceSession {
     val device: DeviceInfo
@@ -43,6 +46,8 @@ interface DeviceSession {
 
     // the menu and every window are the router's own descriptions, read and written over the WinBox port, as WinBox shows them
     suspend fun ownWindows(): Boolean = false
+
+    suspend fun initialInterfaces(): List<Item> = emptyList()
 
     suspend fun forgetStructure() {}
 
@@ -71,6 +76,10 @@ interface DeviceSession {
 
     val link: Flow<LinkState> get() = flowOf(LinkState.Up)
 
+    val writeContext: CoroutineContext? get() = EmptyCoroutineContext
+
+    fun supportsWritePlan(path: MenuPath): Boolean = true
+
     suspend fun packs(store: TextStore? = null): List<Pack> = emptyList()
 
     suspend fun nativeMenu(): NativeMenu? = null
@@ -93,6 +102,8 @@ interface DeviceSession {
     val safeMode: SafeMode?
 
     val ssh: SshSession?
+
+    val terminalSession: TerminalSession? get() = ssh
 
     val fileChannel: SftpClient? get() = null
 

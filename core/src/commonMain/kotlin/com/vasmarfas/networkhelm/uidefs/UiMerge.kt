@@ -42,7 +42,8 @@ private fun described(bundled: Pack, made: List<Pack>): Pack {
         val into = paths[own.path] ?: continue
         paths[own.path] = into.copy(menu = into.menu + from.menu.filter { item -> into.menu.none { squeezed(it.title) == squeezed(item.title) } })
     }
-    return Pack(bundled.schema, bundled.platform, bundled.menu, PackWindow(bundled.window.title, tabs), paths, forms, bundled.labels, bundled.since, bundled.until, bundled.native, bundled.prio)
+    val window = PackWindow(bundled.window.title, tabs, bundled.window.selector || primary?.window?.selector == true)
+    return Pack(bundled.schema, bundled.platform, bundled.menu, window, paths, forms, bundled.labels, bundled.since, bundled.until, bundled.native, bundled.prio ?: primary?.prio, bundled.hidden)
 }
 
 private fun mergedTabs(have: List<PackTab>, all: List<PackTab>): List<PackTab> {
@@ -64,7 +65,9 @@ private fun mergedPath(have: PackPath, said: PackPath, form: String?) = have.cop
     columns = mergedColumns(have.columns, said.columns),
     readonly = (have.readonly + said.readonly).distinct(),
     form = form,
-    actions = have.actions + said.actions.filter { action -> have.actions.none { it.command == action.command } },
+    actions = have.actions + said.actions.filter { action ->
+        have.actions.none { it.command == action.command && it.selection == action.selection && it.beside == action.beside && it.below == action.below }
+    },
     // a link of the router with the title of a bundled one is that button, and the bundled one knows where it goes
     links = have.links + said.links.filter { link -> have.links.none { it.path == link.path || it.title == link.title } },
     menu = have.menu + said.menu.filter { item -> have.menu.none { it.title == item.title && it.path == item.path } },
@@ -93,7 +96,7 @@ private fun mergedForm(have: PackForm, said: PackForm): PackForm {
     val first = said.tabs.firstOrNull()?.takeIf { tab -> have.tabs.none { squeezed(it.title) == squeezed(tab.title) } }
     val firstOwn = have.tabs.firstOrNull()?.takeIf { own -> first != null && own.path == null && said.tabs.none { squeezed(it.title) == squeezed(own.title) } }
     val tabs = said.tabs.map { tab ->
-        val own = have.tabs.firstOrNull { squeezed(it.title) == squeezed(tab.title) } ?: firstOwn.takeIf { tab === first }
+        val own = have.tabs.firstOrNull { it !in used && squeezed(it.title) == squeezed(tab.title) } ?: firstOwn.takeIf { tab === first }
         if (own == null || own.path != null) return@map own?.also { used += it } ?: tab
         used += own
         val fields = tab.fields.toMutableList()
@@ -108,20 +111,21 @@ private fun mergedForm(have: PackForm, said: PackForm): PackForm {
             }
             fields.add(at, field)
         }
-        own.withTitle(tab.title, fields)
+        own.withTitle(tab.title, fields, tab)
     }
     val left = have.tabs.filter { it !in used }.mapNotNull { tab ->
         val kept = tab.fields.filter { it == GROUP_LINE || it !in named }
         when {
-            tab.path != null || tab.monitor != null || tab.chart || tab.graph != null -> tab
+            tab.path != null || tab.monitor != null || tab.chart || tab.graph != null || tab.graphs.isNotEmpty() -> tab
             kept.any { it != GROUP_LINE } -> tab.withTitle(tab.title, kept)
             else -> null
         }
     }
-    return PackForm(have.title, (tabs + left).map { tab -> tab.fields.tidied().let { if (it == tab.fields) tab else tab.withTitle(tab.title, it) } }, have.only, have.confirm, have.renamed)
+    return PackForm(have.title, (tabs + left).map { tab -> tab.fields.tidied().let { if (it == tab.fields) tab else tab.withTitle(tab.title, it) } }, have.only, have.confirm, have.renamed, have.editWhen + said.editWhen)
 }
 
 private fun List<String>.tidied(): List<String> =
     fold(mutableListOf<String>()) { out, field -> out.also { if (field != GROUP_LINE || out.isNotEmpty() && out.last() != GROUP_LINE) it += field } }.dropLastWhile { it == GROUP_LINE }
 
-private fun PackFormTab.withTitle(title: String, fields: List<String>) = PackFormTab(title, fields, readonly, since, until, path, monitor, chart, graph)
+private fun PackFormTab.withTitle(title: String, fields: List<String>, source: PackFormTab = this) =
+    PackFormTab(title, fields, readonly || source.readonly, since, until, path, monitor, chart, graph, inline || source.inline, source.graphs.ifEmpty { graphs }, source.notes.ifEmpty { notes })

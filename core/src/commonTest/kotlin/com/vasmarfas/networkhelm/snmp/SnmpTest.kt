@@ -310,6 +310,43 @@ class SnmpTest {
     }
 
     @Test
+    fun swOsJoinsBridgePortsToInterfaceIndicesAndNeverWrites() = runTest {
+        val agent = router().apply {
+            system()
+            this["1.3.6.1.2.1.17.1.4.1.2.7"] = integer(2)
+            this["1.3.6.1.2.1.17.4.3.1.2.0.0.94.0.83.255"] = integer(7)
+            this["1.3.6.1.2.1.17.4.3.1.3.0.0.94.0.83.255"] = integer(3)
+            this["1.3.6.1.2.1.17.4.3.1.2.0.0.94.0.83.254"] = integer(8)
+        }
+        val session = openSnmp(SnmpClient(agent, "rd-test"), "192.0.2.2", v3 = false, swOs = true)
+        assertEquals(Platform.SwOs, session.device.platform)
+        assertFalse(session.device.canWrite)
+        assertTrue(session.packs().isEmpty())
+        val ports = MenuPath.parse("interface")
+        val system = MenuPath.parse("system/resource")
+        for (path in listOf(ports, system)) {
+            val schema = session.describe(path)
+            assertTrue(schema.arguments.all { it.readOnly })
+            assertFalse("set" in schema.commands)
+        }
+        assertEquals("rack 3", session.get(system, null)?.get("location"))
+        val hosts = MenuPath.parse("interface/bridge/host")
+        val rows = (session.watch(hosts).first() as ListEvent.Snapshot).items
+        assertEquals(2, rows.size)
+        val host = rows.single { it["mac-address"] == "00:00:5E:00:53:FF" }
+        assertEquals("eth0", host["on-interface"])
+        assertEquals("learned", host["status"])
+        assertEquals("7", host["bridge-port"])
+        assertEquals(null, rows.single { it["bridge-port"] == "8" }["on-interface"])
+        assertFailsWith<DeviceException> { session.set(ports, "2", mapOf("disabled" to "true")) }
+        assertFailsWith<DeviceException> { session.set(system, null, mapOf("name" to "new")) }
+        assertFailsWith<DeviceException> { session.add(hosts, emptyMap()) }
+        assertFailsWith<DeviceException> { session.remove(hosts, listOf(host.id)) }
+        assertFailsWith<DeviceException> { session.get(MenuPath.parse("ip/route"), null) }
+        assertEquals("snr-sw", session.get(system, null)?.get("name"))
+    }
+
+    @Test
     fun interfacesAddressesRoutesAndNeighboursComeInTheNamesOfRouterOs() = runTest {
         val session = SnmpSession(SnmpClient(router(), "rd-test"), device)
         val interfaces = (session.watch(MenuPath.parse("interface")).first() as ListEvent.Snapshot).items

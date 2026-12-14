@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -43,11 +44,14 @@ import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.NodeKind
 import com.vasmarfas.networkhelm.model.ValueType
 import com.vasmarfas.networkhelm.packs.MenuEntry
+import com.vasmarfas.networkhelm.packs.PackForm
+import com.vasmarfas.networkhelm.packs.PackFormTab
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.theme.Legacy
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -93,6 +97,78 @@ class ItemDialogTest {
 
     private fun SkikoComposeUiTest.field(name: String) = onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("field-$name")))
 
+    private val vlan = MenuPath.parse("interface/vlan")
+    private val vlanSchema = MenuSchema(
+        vlan, NodeKind.List, emptyList(), listOf("add", "print", "set"), listOf(Argument("name", ValueType.Text())),
+    )
+    private val vlanForm = PackForm(tabs = listOf(PackFormTab("General", listOf("name"))))
+
+    @Test
+    fun anInterfaceOpenedByNameCannotBeAddedWhileLoadingOrAfterItDisappears() = runDesktopComposeUiTest(900, 600) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter()
+        val answer = CompletableDeferred<Unit>()
+        val slow = object : DeviceSession by router {
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                answer.await()
+                emit(ListEvent.Snapshot(emptyList()))
+            }
+        }
+        val spec = ItemSpec("VLAN", vlan, null, null, vlanForm, emptyMap(), name = "office")
+        setContent { NetworkHelmTheme { ItemForm(slow, spec, {}, {}, {}, {}, described = vlanSchema) } }
+        waitForIdle()
+        onNodeWithTag("note").assertExists()
+        onNodeWithText("OK").assertDoesNotExist()
+        answer.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("problem")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("the element is gone").assertExists()
+        onNodeWithTag("field-name").assertDoesNotExist()
+        onNodeWithText("OK").assertDoesNotExist()
+        assertTrue(router.added.isEmpty())
+    }
+
+    @Test
+    fun okKeepsEditsMadeDuringSetAndUsesTheIdFoundByName() = editWhileSaving(creating = false)
+
+    @Test
+    fun okKeepsEditsMadeDuringAddAndAddsOnlyOnce() = editWhileSaving(creating = true)
+
+    private fun editWhileSaving(creating: Boolean) = runDesktopComposeUiTest(900, 600) {
+        Locale.setDefault(Locale.ENGLISH)
+        val row = Item("*99", mapOf("name" to if (creating) "first" else "office"))
+        val router = FakeRouter(mapOf(vlan.toString() to listOf(Item("*4", mapOf("name" to "lab")), row)))
+        val answer = CompletableDeferred<Unit>()
+        val slow = object : DeviceSession by router {
+            override suspend fun add(path: MenuPath, values: Map<String, String>): String {
+                val id = router.add(path, values)
+                answer.await()
+                return id
+            }
+
+            override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) {
+                router.set(path, id, changes)
+                answer.await()
+            }
+        }
+        val spec = ItemSpec("VLAN", vlan, null, null, vlanForm, emptyMap(), name = if (creating) null else "office")
+        var closed = false
+        setContent { NetworkHelmTheme { ItemForm(slow, spec, {}, { closed = true }, {}, {}, described = vlanSchema) } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("field-name")).fetchSemanticsNodes().isNotEmpty() }
+        field("name").performTextReplacement("first")
+        onNodeWithText("OK").performClick()
+        waitUntil(timeoutMillis = 5_000) { router.added.isNotEmpty() || router.changed.isNotEmpty() }
+        field("name").performTextReplacement("second")
+        waitForIdle()
+        answer.complete(Unit)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Apply") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(!closed)
+        onNodeWithText("OK").performClick()
+        waitUntil(timeoutMillis = 5_000) { closed }
+        assertEquals(if (creating) listOf(mapOf("name" to "first")) else emptyList(), router.added.toList())
+        assertEquals(if (creating) listOf("second") else listOf("first", "second"), router.changed.map { it.second["name"] })
+        assertTrue(router.changed.all { it.first == row.id })
+    }
+
     private fun SkikoComposeUiTest.firewall(router: DeviceSession): RouterTab {
         Locale.setDefault(Locale.ENGLISH)
         val storage = MemoryStorage()
@@ -101,6 +177,41 @@ class ItemDialogTest {
         tab.open(MenuEntry("Firewall", path.toString()))
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("accept")).fetchSemanticsNodes().isNotEmpty() }
         return tab
+    }
+
+    @Test
+    fun hiddenJumpTargetStaysInTheDraftUntilJumpIsSelectedAgain() = runDesktopComposeUiTest(1100, 720) {
+        Locale.setDefault(Locale.ENGLISH)
+        val fields = listOf("chain", "action", "jump-target").map { Argument(it, ValueType.Text()) }
+        val schema = MenuSchema(path, NodeKind.List, emptyList(), listOf("add", "set"), fields)
+        val saved = mapOf("chain" to "input", "action" to "passthrough")
+        val router = FakeRouter(mapOf(path.toString() to listOf(Item("*99", saved))), schemas = mapOf(path.toString() to schema))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage)).windowTab("", path.toString())
+        val spec = ItemSpec("Rule", path, null, tab.shown, tab.form, tab.labels)
+        setContent { NetworkHelmTheme { ItemForm(router, spec, {}, {}, {}, {}, described = schema) } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Action")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Action").performClick()
+        val edits = checkNotNull(spec.edits)
+        runOnIdle {
+            edits.edit("chain", "input")
+            edits.edit("action", "jump")
+        }
+        onNodeWithTag("field-jump-target").assertExists()
+        runOnIdle {
+            edits.edit("jump-target", "lab")
+            edits.edit("action", "passthrough")
+        }
+        onNodeWithTag("field-jump-target").assertDoesNotExist()
+        onNodeWithText("Apply").performClick()
+        waitUntil(timeoutMillis = 5_000) { router.added.isNotEmpty() }
+        assertEquals(saved, router.added.single())
+        onNodeWithTag("form-review").assertDoesNotExist()
+        runOnIdle { edits.edit("action", "jump") }
+        onNodeWithText("lab").assertExists()
+        onNodeWithText("Apply").performClick()
+        waitUntil(timeoutMillis = 5_000) { router.changed.isNotEmpty() }
+        assertEquals(mapOf("action" to "jump", "jump-target" to "lab"), router.changed.single().second)
     }
 
     @Test

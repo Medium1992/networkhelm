@@ -8,6 +8,9 @@ on:
       version_name:
         type: string
         required: true
+      version_code:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -53,6 +56,7 @@ jobs:
       - name: Build the archive
         env:
           APP_VERSION_NAME: ${{ inputs.version_name }}
+          APP_VERSION_CODE: ${{ inputs.version_code }}
         run: sh tools/release/gradle.sh ${{ matrix.system == 'windows-arm64' && '--no-configuration-cache --max-workers=2' || '' }} -x :app:webApp:webAppBundle :server:gatewayArchive
 
       - name: Collect artifacts

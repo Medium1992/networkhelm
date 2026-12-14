@@ -11,12 +11,12 @@ private val nativeKinds = setOf(
     "ipaddr", "bytes", "bigbytes", "kbytes", "bitrate", "bigbitrate", "version", "ip6addr", "set", "numberrange", "unit", "bigunit", "numbar", "multibits",
     "multitristate", "packet", "raw", "network", "network6", "multibignumber", "stringarray", "multiraw", "netmask", "clocktime", "clockdate", "dateandtime", "timezone", "addr",
     "numberrangelist", "ipaddrandport", "hyperlink", "macnetwork", "multiipaddr", "multiip6addr", "script", "multilinestring", "as", "group", "numflag", "multinumberrange",
-    "multinetwork",
+    "multinetwork", "multinetwork6", "bigfixedpoint", "bignumberrange", "biginterval", "multitristatearray",
 )
 
 private val wrappers = setOf("opt", "not", "union")
 
-private val elementNamed = setOf("multinumber", "multibignumber", "multinetwork", "multitristate", "multibits")
+private val elementNamed = setOf("multinumber", "multibignumber", "multinetwork", "multitristate", "multitristatearray", "multibits")
 
 private const val MAX_WRAPPERS = 10
 
@@ -42,8 +42,12 @@ internal fun UiField.parts(): List<UiField>? {
     val words = label.split(' ')
     val slashed = words.indexOfFirst { '/' in it }.takeIf { at -> named.isEmpty() && words.size > 1 && at >= 0 && words[at].split('/').size == parts.size && parts.size > 1 }
     return parts.mapIndexed { at, part ->
-        val title = if (slashed != null) words.mapIndexed { index, word -> if (index == slashed) word.split('/')[at] else word }.joinToString(" ")
-        else "$base ${part.label.orEmpty().ifEmpty { named.getOrNull(at) ?: "${at + 1}".takeIf { parts.size > 1 }.orEmpty() }}".trim()
+        val suffix = part.label.orEmpty().ifEmpty { named.getOrNull(at) ?: "${at + 1}".takeIf { parts.size > 1 }.orEmpty() }
+        val title = when {
+            slashed != null -> words.mapIndexed { index, word -> if (index == slashed) word.split('/')[at] else word }.joinToString(" ")
+            suffix == base || suffix.startsWith("$base ") -> suffix
+            else -> "$base $suffix".trim()
+        }
         UiField(title, part.kind.orEmpty(), true, part.number("width")?.toInt() ?: node.number("width")?.toInt(), part.inheriting(node.text("postfix")), needs)
     }.takeIf { it.isNotEmpty() }
 }
@@ -54,19 +58,37 @@ private fun UiNode.inheriting(postfix: String?): UiNode =
 
 internal fun UiNode.handler(): List<Long>? = (attrs["path"] as? JgList)?.items?.map { (it as? JgNumber)?.value?.toLong() ?: return null }?.takeIf { it.isNotEmpty() }
 
-internal fun handlers(windows: List<UiNode>): Map<List<Long>, UiNode> = buildMap { windows.forEach { window -> window.handler()?.let { val _ = getOrPut(it) { window } } } }
+internal class UiReference(val names: PackNativeRef, val hidden: Boolean = false)
 
-internal fun nameOf(title: String): String? =
-    title.lowercase().map { if (it.isLetterOrDigit()) it else '-' }.joinToString("").replace(Regex("-+"), "-").trim('-').takeIf { it.isNotEmpty() }
+internal typealias UiReferences = Map<List<Long>, Lazy<UiReference?>>
+
+internal fun handlers(windows: List<UiNode>): UiReferences = buildMap {
+    for (window in windows) {
+        val handler = window.handler() ?: continue
+        val _ = getOrPut(handler) { lazy { reference(handler, window) } }
+    }
+}
+
+internal fun nameOf(title: String): String? = buildString(title.length) {
+    var gap = false
+    for (c in title.lowercase()) {
+        if (c.isLetterOrDigit()) {
+            if (gap) append('-')
+            append(c)
+            gap = false
+        } else gap = isNotEmpty()
+    }
+}.takeIf { it.isNotEmpty() }
 
 // the id of a field is a letter for the type and a number in hexadecimal; the letter is upper case for an array
 private fun idKey(id: String): Int? = id.drop(1).toIntOrNull(16)
 
 // the field that holds the id of the row, as User of Change Password
 internal const val ROW_ID = "ufe0001"
+internal const val ROW_IDS = "Ufe0001"
 
 // inside a list of messages a part may be a tuple of parts or an address that is the whole message, and neither has an id
-internal fun nativeField(field: UiField, name: String, windows: Map<List<Long>, UiNode>, inside: Boolean = false, editable: Boolean = false, writing: Set<String> = NATIVE_WRITABLE_KINDS): PackNativeField? {
+internal fun nativeField(field: UiField, name: String, windows: UiReferences, inside: Boolean = false, editable: Boolean = false, writing: Set<String> = NATIVE_WRITABLE_KINDS): PackNativeField? {
     // a flag up while the record holds a field, as Managed of the ports of a bridge
     field.node.text("hasid")?.takeIf { field.node.kind == "flag" }?.let { has -> return idKey(has)?.let { PackNativeField(name, it, PRESENCE, letter = "b") } }
     var node = field.node
@@ -94,10 +116,31 @@ internal fun nativeField(field: UiField, name: String, windows: Map<List<Long>, 
     }
     // a tuple behind the flag of an optional field or a negation, as Nth of a rule and Limit of its Connection Limit, reads as its parts
     if (node.kind == "tuple" && (inside || flag != null || negation != null)) {
-        val parts = node.children.map { nativeField(UiField(it.label.orEmpty(), it.kind.orEmpty(), true, null, it), name, windows, inside = true, editable = editable, writing = writing) ?: return null }
-        return parts.takeIf { it.isNotEmpty() }?.let { PackNativeField(name, NATIVE_NO_KEY, "tuple", flag = flag, negation = negation, parts = it, separator = node.text("sep"), writable = editable && it.all { part -> part.writable }) }
+        // the writer expects every part, but a device in a container can omit its name
+        val edit = editable && !(inside && node.children.any { it.flag("opt") })
+        val parts = node.children.map { nativeField(UiField(it.label.orEmpty(), it.kind.orEmpty(), true, null, it), name, windows, inside = true, editable = edit, writing = writing) ?: return null }
+        return parts.takeIf { it.isNotEmpty() }?.let { PackNativeField(name, NATIVE_NO_KEY, "tuple", flag = flag, negation = negation, parts = it, separator = node.text("sep"), writable = edit && it.all { part -> part.writable }) }
     }
     if (inside && node.kind == "addr" && node.text("id") == null) return PackNativeField(name, NATIVE_NO_KEY, "addr", refers = INTERFACE_NAMES, flag = flag, negation = negation)
+    if (node.kind == "tags") {
+        val id = node.text("id")?.takeIf { it.startsWith('M') } ?: return null
+        val tag = node.children.singleOrNull()?.takeIf { it.kind == "tag" && it.children.size == 2 } ?: return null
+        val label = tag.children.singleOrNull { it.kind == "string" && it.text("id")?.startsWith('s') == true } ?: return null
+        val part = nativeField(UiField("Label", "string", true, null, label), "Label", windows, inside = true) ?: return null
+        val options = tag.children.singleOrNull { it.kind == "enmbools" }?.attrs?.get("bools") as? JgList ?: return null
+        val signs = options.items.map { uiNode(it as? JgObject ?: return null) }
+        if (signs.firstOrNull()?.name != "" || signs.first().text("id") != null || (node.number("min") ?: 0) > 1) return null
+        val flags = signs.drop(1).map { sign ->
+            val prefix = sign.name?.takeIf { it == "+" || it == "-" } ?: return null
+            val key = sign.text("id")?.takeIf { it.startsWith('b') }?.let(::idKey) ?: return null
+            PackNativeField(prefix, key, "bool", letter = "b")
+        }
+        if (flags.isEmpty() || flags.distinctBy { it.key }.size != flags.size || flags.distinctBy { it.name }.size != flags.size) return null
+        return PackNativeField(
+            name, idKey(id) ?: return null, "tags", part.names, letter = "M", flag = flag, negation = negation,
+            parts = listOf(part) + flags, writable = editable && "tags" in writing, optional = node.flag("opt"), choices = part.choices,
+        )
+    }
     if (node.kind == "multi") {
         val id = node.text("id") ?: return null
         val element = node.children.singleOrNull() ?: return null
@@ -122,33 +165,40 @@ internal fun nativeField(field: UiField, name: String, windows: Map<List<Long>, 
     val dynamic = dynamicOf(values)
     // the rows of a window behind a name for all or a list of names stand where the router describes it, and a window it does not describe leaves the names alone
     val behind = dynamic != null && dynamic !== values
+    val lookup = dynamic?.let { reference(it.fields["path"], windows) }
+    val missing = dynamic != null && !behind && lookup == null && kind != "string" && kind != "multistring"
+    if (missing && !(inside && kind == "enm" && id.startsWith('u'))) return null
     val refers = when {
         // a string already holds the text, the other window is only where the choices of the dropdown come from
-        dynamic != null && kind != "string" && kind != "multistring" -> reference(dynamic.fields["path"], windows) ?: if (behind) null else return null
-        kind == "hyperlink" -> reference(node.attrs["path"], windows)
+        dynamic != null && kind != "string" && kind != "multistring" -> lookup?.names
+        kind == "hyperlink" -> reference(node.attrs["path"], windows)?.names
         kind == "addr" -> INTERFACE_NAMES
         else -> null
     }
     // the second value of a pair field lies under its own id: the mask of a network, the top of a range, the port of an address
-    val pair = (node.text("maskid") ?: node.text("highid") ?: node.text("portid"))?.let(::idKey)
+    val pair = (node.text("maskid") ?: node.text("highid") ?: node.text("portid") ?: node.text("oid").takeIf { kind == "multitristatearray" })?.let(::idKey)
     val shown = when {
         kind != "multinumberrange" -> kind
         child?.kind == "community" -> "multicommunity"
         intervals != null -> "multiintervalrange"
         else -> kind
     }
-    val names = if (kind == "numflag") flagLetters(node) else valueNames(values)
+    val names = when {
+        kind == "numflag" -> flagLetters(node)
+        kind == "flag" && node.flag("inv") -> mapOf(0L to "true", 1L to "false")
+        else -> valueNames(values)
+    }
     // a word after a number stands a space apart, 31 p/s as WinBox shows it, and a rate takes the prefix of its unit right before it
     val postfix = node.text("postfix")?.let { unit -> if (kind != "unit" && kind != "bigunit" && unit.firstOrNull()?.isLetter() == true) " $unit" else unit }
     // a group is set or not as a whole, as WinBox opens and closes it
     val optional = node.flag("opt") || field.node.flag("opt") || kind == "group"
     return PackNativeField(
         name, key, shown, names, (described.number("scale") ?: node.number("scale"))?.toInt(), postfix, refers, id.take(1), flag, pair,
-        described.flag("range"), negation, separator = intervals?.text("sep"), writable = editable && shown in writing,
+        described.flag("range"), negation, separator = intervals?.text("sep"), writable = editable && shown in writing && !missing && lookup?.hidden != true,
         offered = dynamic != null && (kind == "string" || kind == "multistring"),
         optional = optional,
         default = if (flag == null && !optional) defaultOf(node.attrs["def"], kind, names, postfix) else null,
-        choices = if (dynamic != null && (kind == "string" || kind == "multistring")) reference(dynamic.fields["path"], windows) else null,
+        choices = if (kind == "string" || kind == "multistring") lookup?.names else null,
         secret = secret,
     )
 }
@@ -207,9 +257,12 @@ private fun staticNames(map: JgValue?): Map<Long, String> = when (map) {
     else -> emptyMap()
 }
 
-private fun reference(path: JgValue?, windows: Map<List<Long>, UiNode>): PackNativeRef? {
+private fun reference(path: JgValue?, windows: UiReferences): UiReference? {
     val handler = (path as? JgList)?.items?.map { (it as? JgNumber)?.value?.toLong() ?: return null } ?: return null
-    val target = windows[handler] ?: return null
+    return windows[handler]?.value
+}
+
+private fun reference(handler: List<Long>, target: UiNode): UiReference? {
     val (titles, separator) = when (val named = target.attrs["nameval"]) {
         is JgString -> listOf(named.text) to ""
         is JgObject -> listOfNotNull((named.fields["first"] as? JgString)?.text, (named.fields["second"] as? JgString)?.text) to ((named.fields["sep"] as? JgString)?.text ?: "")
@@ -217,5 +270,10 @@ private fun reference(path: JgValue?, windows: Map<List<Long>, UiNode>): PackNat
     }
     val fields = uiForm(target).tabs.flatMap { tab -> tab.items.filterNotNull() }
     val keys = titles.mapNotNull { title -> fields.firstOrNull { it.label == title && it.kind == "string" }?.node?.text("id")?.let(::idKey) }
-    return keys.takeIf { it.isNotEmpty() }?.let { PackNativeRef(handler, it, separator) }
+    if (keys.isNotEmpty()) return UiReference(PackNativeRef(handler, keys, separator))
+    // Resources/Hardware names a device by std_descr, which has no place on its tabs
+    val title = target.text("nameval") ?: return null
+    val field = target.children.singleOrNull { it.name == title && it.flag("nonpublic") && it.kind == "string" } ?: return null
+    val key = field.text("id")?.takeIf { it.startsWith('s') }?.let(::idKey) ?: return null
+    return UiReference(PackNativeRef(handler, listOf(key)), hidden = true)
 }

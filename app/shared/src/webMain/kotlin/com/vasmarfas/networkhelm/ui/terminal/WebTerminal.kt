@@ -36,6 +36,7 @@ import com.composeunstyled.Text
 import com.vasmarfas.networkhelm.app.LocalSettings
 import com.vasmarfas.networkhelm.ssh.ShellChannel
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.CancellationException
@@ -54,7 +55,8 @@ import kotlin.math.roundToInt
 // canvas and shows through a cleared hole, so the windows and menus drawn over the console cover it, and rises while it holds the keyboard
 @Composable
 fun WebTerminal(shell: ShellChannel, modifier: Modifier) {
-    val palette = Theme.palette
+    val palette = terminalPalette()
+    val cursor = if (evangelionActive()) palette.success else palette.text
     val lines = LocalSettings.current.terminalLines
     val size = with(LocalDensity.current) { Theme.type.mono.fontSize.toPx() } / window.devicePixelRatio.toFloat()
     // the console of a window lives as long as the console, so the window comes back as it was left
@@ -104,7 +106,7 @@ fun WebTerminal(shell: ShellChannel, modifier: Modifier) {
             xterm.write(buildString(read) { for (i in 0 until read) append((buffer[i].toInt() and 0xFF).toChar()) })
         }
     }
-    LaunchedEffect(xterm, palette, size, lines) { xterm?.style(palette.text.css(), palette.surface.css(), palette.selection.css(), size.toDouble(), lines) }
+    LaunchedEffect(xterm, palette, cursor, size, lines) { xterm?.style(palette.text.css(), palette.surface.css(), palette.selection.css(), cursor.css(), size.toDouble(), lines) }
     Box(
         modifier.focusRequester(focus)
             .onFocusChanged {
@@ -173,7 +175,7 @@ private external interface Xterm : JsAny {
 
     fun scroll(lines: Int)
 
-    fun style(foreground: String, background: String, selection: String, size: Double, lines: Int)
+    fun style(foreground: String, background: String, selection: String, cursor: String, size: Double, lines: Int)
 
     fun dispose()
 }
@@ -212,8 +214,8 @@ private fun openXterm(modules: JsAny, host: HTMLElement, typed: (String) -> Unit
         write: text => term.write(Uint8Array.from(text, c => c.charCodeAt(0))),
         focus: () => term.focus(),
         scroll: lines => term.scrollLines(lines),
-        style: (foreground, background, selection, size, lines) => {
-            term.options.theme = { foreground: foreground, background: background, cursor: foreground, cursorAccent: background, selectionBackground: selection };
+        style: (foreground, background, selection, cursor, size, lines) => {
+            term.options.theme = { foreground: foreground, background: background, cursor: cursor, cursorAccent: background, selectionBackground: selection };
             term.options.fontSize = size;
             term.options.scrollback = lines;
             term.element.querySelector('.xterm-viewport').style.backgroundColor = background;

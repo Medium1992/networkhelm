@@ -27,6 +27,7 @@ import com.vasmarfas.networkhelm.app.FileStorage
 import com.vasmarfas.networkhelm.app.MemoryStorage
 import com.vasmarfas.networkhelm.app.Services
 import com.vasmarfas.networkhelm.app.drawsInMemory
+import com.vasmarfas.networkhelm.app.softwareDisplay
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
@@ -149,6 +150,22 @@ class SettingsDialogTest {
     }
 
     @Test
+    fun virtualXDisplaysWithoutAGraphicsDeviceUseSoftwareRendering() {
+        val devices = createTempDirectory("networkhelm-devices").toFile()
+        val local = mapOf("DISPLAY" to ":191")
+        assertTrue(softwareDisplay(local, devices))
+        assertFalse(softwareDisplay(mapOf("DISPLAY" to "localhost:10.0"), devices))
+        assertFalse(softwareDisplay(local + ("WAYLAND_DISPLAY" to "wayland-0"), devices))
+        assertFalse(softwareDisplay(local + ("VGL_DISPLAY" to ":0"), devices))
+        assertTrue(devices.resolve("dxg").createNewFile())
+        assertFalse(softwareDisplay(mapOf("DISPLAY" to ":0"), devices))
+        assertTrue(softwareDisplay(local, devices))
+        assertTrue(devices.resolve("dri").mkdir())
+        assertFalse(softwareDisplay(local, devices))
+        assertTrue(softwareDisplay(local + ("LIBGL_ALWAYS_SOFTWARE" to "1"), devices))
+    }
+
+    @Test
     fun drawingWithoutTheGraphicsCardIsReadFromTheFileBeforeTheNextStart() = runDesktopComposeUiTest(900, 1000) {
         Locale.setDefault(Locale.ENGLISH)
         val file = File(createTempDirectory("networkhelm-settings").toFile(), "settings.json")
@@ -157,6 +174,9 @@ class SettingsDialogTest {
         assertFalse(drawsInMemory(file))
         onNodeWithTag("software-rendering").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { drawsInMemory(file) }
+        onNodeWithTag("software-rendering").performClick()
+        waitUntil(timeoutMillis = 5_000) { !drawsInMemory(file) }
+        assertFalse(settings.current.softwareRendering)
         file.writeText("{")
         assertFalse(drawsInMemory(file))
     }
@@ -270,6 +290,38 @@ class SettingsDialogTest {
         assertEquals(1, systems(), "Legacy has no look of the system, only the language has")
         onAllNodes(hasText("Dark")).onLast().performClick()
         waitUntil(timeoutMillis = 5_000) { settings.current.dark == true }
+    }
+
+    @Test
+    fun aSavedEvangelionChoiceIsShownAsEva() = runDesktopComposeUiTest(900, 700) {
+        Locale.setDefault(Locale.ENGLISH)
+        val settings = AppSettings(MemoryStorage())
+        runBlocking { settings.change { it.copy(theme = "Evangelion") } }
+        setContent { NetworkHelmTheme(settings.theme, settings.current.dark ?: false) { SettingsDialog(settings) {} } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("EVA")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, onAllNodes(hasText("Evangelion")).fetchSemanticsNodes().size)
+        assertNull(settings.current.dark)
+        assertEquals(true, settings.theme.evangelion)
+    }
+
+    @Test
+    fun evaCanFollowTheSystemOrKeepTheLookChosenInSettings() = runDesktopComposeUiTest(900, 700) {
+        Locale.setDefault(Locale.ENGLISH)
+        val settings = AppSettings(MemoryStorage())
+        setContent { NetworkHelmTheme(settings.theme, settings.current.dark ?: false) { SettingsDialog(settings) {} } }
+        onNodeWithTag("theme").performClick()
+        assertEquals(0, onAllNodes(hasText("North")).fetchSemanticsNodes().size)
+        onNodeWithText("EVA").performClick()
+        waitUntil(timeoutMillis = 5_000) { settings.current.theme == "Evangelion" }
+        assertNull(settings.current.dark)
+        onNodeWithTag("look").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Dark")).fetchSemanticsNodes().isNotEmpty() }
+        onAllNodes(hasText("Dark")).onLast().performClick()
+        waitUntil(timeoutMillis = 5_000) { settings.current.dark == true }
+        onNodeWithTag("look").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Light")).fetchSemanticsNodes().isNotEmpty() }
+        onAllNodes(hasText("Light")).onLast().performClick()
+        waitUntil(timeoutMillis = 5_000) { settings.current.dark == false }
     }
 
     @Test

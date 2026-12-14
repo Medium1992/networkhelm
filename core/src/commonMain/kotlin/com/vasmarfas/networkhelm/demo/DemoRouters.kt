@@ -5,6 +5,7 @@ import com.vasmarfas.networkhelm.session.DeviceSession
 
 val demoHosts: Map<Platform, String> = mapOf(
     Platform.RouterOs to "routeros.demo",
+    Platform.SwOs to "swos.demo",
     Platform.OpenWrt to "openwrt.demo",
     Platform.Opnsense to "opnsense.demo",
     Platform.Pfsense to "pfsense.demo",
@@ -15,6 +16,7 @@ val demoHosts: Map<Platform, String> = mapOf(
 
 fun demoRouter(host: String): DeviceSession? = when (host.lowercase()) {
     demoHosts.getValue(Platform.RouterOs) -> routerOsDemo()
+    demoHosts.getValue(Platform.SwOs) -> swOsDemo()
     demoHosts.getValue(Platform.OpenWrt) -> openWrtDemo()
     demoHosts.getValue(Platform.Opnsense) -> opnsenseDemo()
     demoHosts.getValue(Platform.Pfsense) -> pfsenseDemo()

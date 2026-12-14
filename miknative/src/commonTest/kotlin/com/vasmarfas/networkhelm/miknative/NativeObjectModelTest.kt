@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.miknative
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.model.Filter
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.packs.NATIVE_NO_KEY
 import com.vasmarfas.networkhelm.packs.PackNative
@@ -10,6 +11,8 @@ import com.vasmarfas.networkhelm.packs.PackNativeRef
 import com.vasmarfas.networkhelm.session.RouterFacts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
@@ -214,8 +217,9 @@ class NativeObjectModelTest {
     }
 
     @Test
-    fun aFileWhoseSizeHasTheHighBitUpIsNotRead() = files(marks = true, size = M2Value.U64(Long.MIN_VALUE)) { model, _ ->
+    fun aFileWhoseSizeHasTheHighBitUpIsClosedWithoutReading() = files(marks = true, size = M2Value.U64(Long.MIN_VALUE)) { model, router ->
         assertNull(model.resource("roteros-aa.jg.gz"))
+        assertEquals(listOf(1L), router.closed)
     }
 
     private fun asked(router: SystemRouter, block: suspend CoroutineScope.(RouterFacts?) -> Unit) = runTest {
@@ -233,6 +237,41 @@ class NativeObjectModelTest {
     @Test
     fun theFactsOfARouterComeFromItsSystemInfoAndTheWordOfTheQuickSetHandler() = asked(SystemRouter(64)) { facts ->
         assertEquals(RouterFacts("CHR", "x86", "i386", listOf(0x24481C87, 0x20102010, 0x7FBF8C00, 0x11000), 64), facts)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun onlyTheNextMenuCanUseTheSystemInfoOfAFreshLoginOnItsConnection() = runTest {
+        val system = SystemRouter(64)
+        val device = ControllerRouter(
+            mapOf(23L to emptyList()),
+            holders = mapOf(1L to M2Message.of(0xC to M2Value.Text("lab")), 65L to M2Message.of(0x1 to M2Value.Text("id"))),
+        )
+        var asked = 0
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") {
+            if (it.number(M2Key.Command) == 7L) asked++
+            with(system) { handle(it) }
+            with(device) { handle(it) }
+        }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val login = NativeObjectModel(connection, owned = false, time = testTimeSource)
+            val menu = NativeObjectModel(connection, time = testTimeSource)
+            assertEquals("lab", login.mark()?.identity)
+            assertEquals("CHR", menu.facts()?.board)
+            assertEquals(1, asked)
+            assertEquals("CHR", menu.facts()?.board)
+            assertEquals(2, asked)
+            repeat(2) { assertEquals("lab", login.mark()?.identity) }
+            assertEquals(4, asked)
+            delay(1000)
+            assertEquals("CHR", menu.facts()?.board)
+            assertEquals(5, asked)
+        } finally {
+            connection.close()
+            fake.close()
+        }
     }
 
     @Test
@@ -360,6 +399,268 @@ class NativeObjectModelTest {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun anAutomaticReadKeepsOnlyAWholeFreshTableForItsFirstWatch() = runTest {
+        val pages = mutableMapOf(DEVICES to listOf(listOf(device(1, "gw-1"))))
+        val router = ControllerRouter(pages)
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection, time = testTimeSource)
+            val spec = PackNative(listOf(167, DEVICES), listOf(PackNativeField("name", 0x2009, "string")), autostart = true)
+            suspend fun names() = checkNotNull(model.readTable(spec) {}).map { it["name"] }
+            assertTrue(model.answers(spec))
+            assertEquals(mapOf(1L to "gw-1"), model.names(PackNativeRef(spec.handler, listOf(0x2009))))
+            assertEquals(listOf("gw-1"), names())
+            assertEquals(1, router.asked.size)
+            pages[DEVICES] = listOf(listOf(device(2, "gw-2")))
+            assertEquals(listOf("gw-2"), names())
+            assertTrue(model.answers(spec))
+            delay(1000)
+            pages[DEVICES] = listOf(listOf(device(3, "gw-3")), listOf(device(4, "gw-4")))
+            assertEquals(listOf("gw-3", "gw-4"), names())
+            val before = router.asked.size
+            assertTrue(model.answers(spec))
+            assertEquals(before + 2, router.asked.size)
+            assertEquals(listOf("gw-3", "gw-4"), names())
+            assertEquals(before + 2, router.asked.size)
+            pages[DEVICES] = pages.getValue(DEVICES) + listOf(listOf(device(5, "gw-5")))
+            assertTrue(model.answers(spec))
+            assertEquals(before + 4, router.asked.size)
+            assertEquals(listOf("gw-3", "gw-4", "gw-5"), names())
+            assertEquals(before + 7, router.asked.size)
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun anInterfaceReadSavedByTheMenuShowsNamesBeforeLookingUpVrf() = runTest {
+        val router = ControllerRouter(mapOf(0L to listOf(listOf(device(1, "one"))), DEVICES to listOf(listOf(device(1, "main")))))
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection)
+            val name = PackNativeField("name", 0x2009, "string")
+            val vrf = PackNativeField("vrf", 0xFE0001, "enm", refers = PackNativeRef(listOf(167, DEVICES), listOf(0x2009)))
+            val spec = PackNative(listOf(20, 0), listOf(name, vrf), autostart = true)
+            assertTrue(model.answers(spec))
+            val pages = ArrayList<List<Item>>()
+            val rows = model.readTable(spec) {
+                assertEquals(1, router.asked.size)
+                pages += it
+            }
+            assertEquals(mapOf("name" to "one"), pages.single().single().values)
+            assertEquals("main", rows?.single()?.get("vrf"))
+            assertEquals(rows, model.readTable(spec.copy()) { error("unexpected preview") })
+            assertEquals(2, router.asked.size)
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun theInterfacePreviewIsReplacedByTheFullReadAndOnlyThatReadIsShared() = runTest {
+        val base = ControllerRouter(mapOf(0L to listOf(listOf(device(1, "one"), device(2, "gone")))))
+        val full = ControllerRouter(mapOf(0L to listOf(listOf(device(1, "renamed")), listOf(device(3, "new")))))
+        val owners = ControllerRouter(mapOf(DEVICES to listOf(listOf(device(1, "vrf-1"), device(3, "vrf-3")))))
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") {
+            val router = when {
+                it.numbers(M2Key.To)?.last() == DEVICES -> owners
+                it.number(0xFE000C) == 0x10000005L -> base
+                else -> full
+            }
+            with(router) { handle(it) }
+        }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection, directTcp = true)
+            val name = PackNativeField("name", 0x2009, "string")
+            val vrf = PackNativeField("vrf", 0xFE0001, "enm", refers = PackNativeRef(listOf(167, DEVICES), listOf(0x2009)))
+            val spec = PackNative(listOf(20, 0), listOf(name, vrf), mask = 0x1004000F, autostart = true)
+            val pages = ArrayList<List<Item>>()
+            val result = model.readTable(spec) { page ->
+                assertTrue(owners.asked.isEmpty())
+                pages.add(page)
+            }
+            assertEquals(listOf("one", "gone"), pages.single().map { it["name"] })
+            assertTrue(pages.single().none { "vrf" in it.values })
+            assertEquals(listOf("renamed", "new"), result?.map { it["name"] })
+            assertEquals(listOf("vrf-1", "vrf-3"), result?.map { it["vrf"] })
+            assertEquals(result, model.readTable(spec.copy()) { error("unexpected preview") })
+            assertEquals(1, base.asked.size)
+            assertEquals(2, full.asked.size)
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun aLargeInterfaceListPreviewsOnePageAndClosesItsCursorBeforeReadingTheCounters() = runTest {
+        val ports = (1..257).map { M2Message.of(0xFE0001 to M2Value.U32(it.toLong()), 0x2009 to M2Value.Text("ether$it")) }
+        val base = RouteRouter(listOf(ports.take(128), ports.drop(128)))
+        val full = ControllerRouter(mapOf(0L to listOf(ports.take(129), ports.drop(129))))
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") {
+            if (it.number(0xFE000C) == 0x10000005L || it.number(M2Key.Command) == 0xFE0018L) with(base) { handle(it) }
+            else with(full) { handle(it) }
+        }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection, directTcp = true)
+            val name = PackNativeField("name", 0x2009, "string")
+            val spec = PackNative(listOf(20, 0), listOf(name), mask = 0x1004000F, autostart = true)
+            val pages = ArrayList<List<Item>>()
+            val rows = model.readTable(spec) { page ->
+                if (pages.isEmpty()) assertTrue(full.asked.isEmpty())
+                pages.add(page)
+            }
+            assertEquals(1, base.asked.size)
+            assertEquals(0xFFFFF001L, base.stopped.single().number(0xFE0003))
+            assertEquals(2, full.asked.size)
+            assertEquals(listOf(128, 1), pages.map { it.size })
+            assertEquals((1..129).map { "ether$it" }, pages.flatten().map { it["name"] })
+            assertEquals((1..257).map { "ether$it" }, rows.orEmpty().map { it["name"] })
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun aLostCursorDuringStartupKeepsTheWindowWithoutSavingTheFirstPage() = runTest {
+        val pages = mutableMapOf(DEVICES to listOf(listOf(device(1, "one")), listOf(device(2, "two"))))
+        val router = ControllerRouter(pages, gone = 1)
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection)
+            val spec = PackNative(listOf(167, DEVICES), listOf(PackNativeField("name", 0x2009, "string")), autostart = true)
+            assertTrue(model.answers(spec))
+            assertEquals(2, router.asked.size)
+            pages[DEVICES] = listOf(listOf(device(3, "three")))
+            assertEquals("three", checkNotNull(model.readTable(spec) {}).single()["name"])
+            assertEquals(3, router.asked.size)
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun automaticTabsShareCompletePagesAndDecodeTheirOwnFieldsUntilAWriteOrExpiry() = runTest {
+        val pages = mutableMapOf(DEVICES to listOf(listOf(device(1, "one")), listOf(device(2, "two"))))
+        val router = ControllerRouter(pages)
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") {
+            if (it.number(M2Key.Command) == GET_ALL) with(router) { handle(it) } else reply(it)
+        }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection, time = testTimeSource)
+            val first = PackNative(listOf(167, DEVICES), listOf(PackNativeField("name", 0x2009, "string", writable = true)), autostart = true)
+            val second = first.copy(fields = listOf(PackNativeField("port", 0x2009, "string")))
+            suspend fun rows(spec: PackNative) = checkNotNull(model.readTable(spec) {})
+            assertEquals(listOf("one", "two"), rows(first).map { it["name"] })
+            assertEquals(listOf("one", "two"), rows(second).map { it["port"] })
+            assertEquals(2, router.asked.size)
+            pages[DEVICES] = listOf(listOf(device(3, "three")))
+            assertEquals("three", rows(second).single()["port"])
+            model.change(first, "*3", mapOf("name" to "four"))
+            pages[DEVICES] = listOf(listOf(device(3, "four")))
+            assertEquals("four", rows(first).single()["name"])
+            delay(1000)
+            pages[DEVICES] = listOf(listOf(device(3, "five")))
+            assertEquals("five", rows(second).single()["port"])
+            pages[DEVICES] = listOf(listOf(device(3, "six")))
+            assertEquals("six", rows(first.copy(mask = 42)).single()["name"])
+            assertEquals(6, router.asked.size)
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun aTypeFilterSkipsOtherTabsReferencesAndKeepsTheOriginalPositions() = runTest {
+        val one = M2Message.of(2 to M2Value.U8(1), 3 to M2Value.U8(8))
+        val two = M2Message.of(2 to M2Value.U8(2))
+        val router = ControllerRouter(mapOf(DEVICES to listOf(listOf(one), listOf(two)), RESOURCES to emptyList()))
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection)
+            val type = PackNativeField(".type", 2, "number")
+            val ref = PackNativeField("ref", 3, "number", refers = PackNativeRef(listOf(167, RESOURCES), listOf(4)))
+            val spec = PackNative(listOf(167, DEVICES), listOf(type, ref), autostart = true)
+            val filter = Filter.And(listOf(Filter.Or(listOf(Filter.Equals(".type", "2")))))
+            val rows = checkNotNull(model.readTable(spec, filter) { error("the first page belongs to another tab") })
+            assertEquals("#1", rows.single().id)
+            assertEquals("2", rows.single()[".type"])
+            val other = spec.copy(fields = listOf(type))
+            assertEquals("#0", checkNotNull(model.readTable(other, Filter.Equals(".type", "1")) {}).single().id)
+            assertEquals(2, router.asked.size)
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun aMonitorReadsItsOwnCommandAndKeepsTheSettingsReadSeparate() = runTest {
+        val commands = mutableListOf<Long?>()
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") {
+            commands += it.number(M2Key.Command)
+            reply(it, 1 to M2Value.U8(7))
+        }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection)
+            val spec = PackNative(listOf(20, 51), listOf(PackNativeField("used", 1, "number")), single = true, monitor = true)
+            assertTrue(model.answers(spec))
+            assertEquals("7", model.read(spec)?.single()?.get("used"))
+            assertEquals("7", model.read(spec.copy(monitor = false))?.single()?.get("used"))
+            assertEquals(listOf<Long?>(4, 4, GET_SINGLETON), commands)
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun aProbeAndAnEmptyTableReadNoNamesAndTwoWindowsShareTheFirstRead() = runTest {
+        val pages = mutableMapOf(RESOURCES to listOf(listOf(resource(1, 3, 14))), DEVICES to listOf(listOf(device(1, "gw-1"))))
+        val router = ControllerRouter(pages)
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection)
+            assertTrue(model.answers(resources))
+            pages[RESOURCES] = listOf(emptyList())
+            assertTrue(checkNotNull(model.read(resources)).isEmpty())
+            assertEquals(2, router.asked.size)
+            pages[RESOURCES] = listOf(listOf(resource(1, 3, 14)))
+            val names = List(2) { async { model.read(resources)?.single()?.get("device") } }.awaitAll()
+            assertTrue(names.all { it == "gw-1" })
+            assertEquals(1, router.asked.count { it.numbers(M2Key.To)?.last() == DEVICES })
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
     fun theNamesOfAListAreKeptAndReadAgainWhereANumberIsNotAmongThem() = runTest {
         val pages = mutableMapOf(RESOURCES to listOf(listOf(resource(1, 3, 14))), DEVICES to listOf(listOf(device(1, "gw-1"))))
         val router = ControllerRouter(pages)
@@ -432,7 +733,7 @@ class NativeObjectModelTest {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun dumped(router: SubscribedRouter, expected: Int, block: suspend CoroutineScope.(List<Item>?, List<List<Item>>) -> Unit) = runTest {
+    private fun dumped(router: SubscribedRouter, expected: Int?, block: suspend CoroutineScope.(List<Item>?, List<List<Item>>) -> Unit) = runTest {
         val (client, server) = pipe()
         val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
         val connection = NativeConnection.open(client, "admin", "secret", this)
@@ -450,6 +751,27 @@ class NativeObjectModelTest {
     private fun commands(router: SubscribedRouter) = router.asked.map { it.number(M2Key.Command) }
 
     @Test
+    fun duplicateAndRemovedRowsInOnePageStayOutOfTheResultAndTheTail() {
+        val router = SubscribedRouter(listOf(device(1, "old"), device(1, "new"), device(2, "gone")), gone = listOf(2))
+        dumped(router, 3) { items, pages ->
+            assertEquals(listOf("new"), items?.map { it["identity"] })
+            assertEquals(listOf("new"), pages.flatten().map { it["identity"] })
+        }
+    }
+
+    @Test
+    fun aLongSubscriptionRefillsItsWindowAfterHalfTheRows() {
+        val records = (1L..1004L).map { M2Message.of(0xFE0001 to M2Value.U32(it), 0x2009 to M2Value.Text("d$it")) }
+        val router = SubscribedRouter(records, counted = true)
+        dumped(router, records.size) { items, _ ->
+            assertEquals(records.size, items?.size)
+            assertEquals(1000L, router.asked.first().number(0xFF0012))
+            val refills = router.asked.filter { it.number(M2Key.Command) == 0xFE0017L }
+            assertEquals(listOf<Long?>(502, 502), refills.map { it.number(0xFF0012) })
+        }
+    }
+
+    @Test
     fun aSubscriptionGivesTheTableInPagesAndAPageOfGetallFromTheLastIdEndsIt() {
         val router = SubscribedRouter((1L..5L).map { device(it, "d$it") })
         dumped(router, 5) { items, pages ->
@@ -457,6 +779,16 @@ class NativeObjectModelTest {
             assertEquals(listOf(2, 2, 1), pages.map { it.size })
             assertEquals(listOf(SUBSCRIBE, UNSUBSCRIBE, GET_ALL), commands(router))
             assertEquals(5L, router.asked.last().number(0xFE0003))
+        }
+    }
+
+    @Test
+    fun anUncountedTableReadsTheTailAfterTheLastPage() {
+        val router = SubscribedRouter((1L..8L).map { device(it, "d$it") }, dumped = 3)
+        dumped(router, null) { items, pages ->
+            assertEquals(8192L, router.asked.first().number(0xFF0012))
+            assertEquals((1..8).map { "d$it" }, items?.map { it["identity"] })
+            assertEquals(listOf(2, 1, 5), pages.map { it.size })
         }
     }
 
@@ -562,6 +894,55 @@ class NativeObjectModelTest {
     private val routePages = listOf(listOf(route(1, 1), route(2, 2)), listOf(route(3, 3)), listOf(route(4, 4)))
 
     @Test
+    fun aNativeWindowGetsTheFirstPageBeforeTheSecondRequest() = runTest {
+        val router = RouteRouter(routePages)
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            var first = emptyList<Item>()
+            val rows = NativeObjectModel(connection).readTable(routeTable) { page ->
+                assertEquals(1, router.asked.size)
+                first = page
+            }
+            assertEquals(listOf("*1", "*2"), first.map { it.id })
+            assertEquals(listOf("*1", "*2", "*3", "*4"), rows.orEmpty().map { it.id })
+            assertTrue(router.stopped.isEmpty())
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aSlowReadPublishesMorePagesWithoutLosingTheFirstRows() = runTest {
+        val router = RouteRouter(routePages)
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") {
+            delay(180)
+            with(router) { handle(it) }
+        }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val pages = ArrayList<List<String?>>()
+            val rows = NativeObjectModel(connection, time = testTimeSource).readTable(routeTable) { page ->
+                pages += page.map { it.id }
+                if (pages.size == 2) {
+                    delay(200)
+                    assertEquals(3, router.asked.size)
+                }
+            }
+            assertEquals(listOf("*1", "*2"), pages.first())
+            assertTrue(pages.size >= 2)
+            assertEquals(listOf("*1", "*2", "*3", "*4"), rows.orEmpty().map { it.id })
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
     fun aReadTheRouterKeepsGoesOnUnderItsFirstCursorToAnEmptyPage() {
         val router = RouteRouter(routePages)
         routes(router) { items ->
@@ -573,6 +954,17 @@ class NativeObjectModelTest {
     @Test
     fun aReadTheRouterKeepsEndsWithNoMoreObjectsAndNotWithAChangedTable() = routes(RouteRouter(routePages, ending = 0xFE0004)) { items ->
         assertEquals(listOf("*1", "*2", "*3", "*4"), items.orEmpty().map { it.id })
+    }
+
+    @Test
+    fun aCursorOnTheFirstPageIsStoppedEvenWhenThatPageExceedsTheLimit() {
+        val router = RouteRouter(routePages)
+        routes(router, limit = 1) { items ->
+            assertNull(items)
+            delay(100)
+            assertEquals(1, router.asked.size)
+            assertEquals(0xFFFFF001L, router.stopped.single().number(0xFE0003))
+        }
     }
 
     @Test
@@ -612,11 +1004,29 @@ class NativeObjectModelTest {
     fun aCommandTheHandlerDoesNotImplementIsUnsupported() = unsupportedWith(0xFE0003)
 
     @Test
+    fun nativeFormsKeepTheScaleTheOtherEndOfARangeAndTheNamesOfExcludedTopics() {
+        val offset = PackNativeField("offset", 1, "bigfixedpoint", scale = 1000, postfix = " ms")
+        assertEquals("-0.015 ms", written(offset, M2Value.U64(-15), null))
+        assertEquals("-9223372036854775.808 ms", written(offset, M2Value.U64(Long.MIN_VALUE), null))
+        val range = PackNativeField("range", 1, "bignumberrange", pair = 2)
+        assertEquals("4294967296..4294967300", written(range, M2Value.U64(4294967296), null, M2Value.U64(4294967300)))
+        val topics = PackNativeField("topics", 1, "multitristatearray", pair = 2)
+        val names = mapOf(1L to "info", 2L to "debug")
+        assertEquals("info,9,!debug", written(topics, M2Value.U32s(longArrayOf(1, 9)), names, M2Value.U32s(longArrayOf(2))))
+        val addresses = M2Value.Address6s(listOf(ByteArray(16), ByteArray(16).also { it[15] = 1 }))
+        val nets = PackNativeField("networks", 1, "multinetwork6", pair = 2)
+        assertEquals("::/0,::1/128", written(nets, addresses, null, M2Value.U32s(longArrayOf(0, 128))))
+        assertEquals("::/64,::1", written(nets, addresses, null, M2Value.U32s(longArrayOf(64))))
+    }
+
+    @Test
     fun valuesAreWrittenOutTheWayTheConsoleWritesThem() {
         fun write(field: PackNativeField, value: M2Value) = written(field, value, null)
         assertEquals("stable", write(PackNativeField("channel", 1, "enm", names = mapOf(3L to "stable")), M2Value.U8(3)))
         assertEquals("4d2h37m32s", write(PackNativeField("uptime", 1, "interval"), M2Value.U32(355_052)))
         assertEquals("1d", write(PackNativeField("age", 1, "interval", scale = 1000), M2Value.U32(86_400_000)))
+        assertEquals("1d", write(PackNativeField("ttl", 4, "interval", postfix = " s"), M2Value.U32(86_400)))
+        assertEquals("500ms", write(PackNativeField("timeout", 1, "interval", scale = 1000, postfix = " ms"), M2Value.U32(500)))
         assertEquals("500ms", write(PackNativeField("timeout", 1, "interval", scale = 1000), M2Value.U32(500)))
         assertEquals("1m1s500ms", write(PackNativeField("timeout", 1, "interval", scale = 1000), M2Value.U32(61_500)))
         assertEquals("2s50ms", write(PackNativeField("timeout", 1, "interval", scale = 100), M2Value.U32(205)))

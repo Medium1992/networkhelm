@@ -384,7 +384,7 @@ internal fun decodeAgreements(text: String?): Map<String, List<Map<String, Strin
     emptyMap()
 }
 
-private fun Filter.properties(): Set<String> = when (this) {
+internal fun Filter.properties(): Set<String> = when (this) {
     is Filter.Equals -> setOf(property)
     is Filter.Has -> setOf(property)
     is Filter.Lacks -> setOf(property)

@@ -10,6 +10,7 @@ import com.vasmarfas.networkhelm.model.NodeKind
 import com.vasmarfas.networkhelm.model.ValueType
 import com.vasmarfas.networkhelm.packs.MIRROR_TIME
 import com.vasmarfas.networkhelm.packs.Pack
+import com.vasmarfas.networkhelm.packs.PackLookup
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackPath
@@ -38,6 +39,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -71,7 +73,7 @@ class NativeWindowsTest {
         }
     }
 
-    private class Router(private val answer: (spec: PackNative, served: Int) -> List<Item>?) : NativeSide {
+    private class Router(override val directTcp: Boolean = false, private val answer: (spec: PackNative, served: Int) -> List<Item>?) : NativeSide {
         var opened = 0
         var reading = 0
         var overlap = 0
@@ -139,6 +141,66 @@ class NativeWindowsTest {
     }
 
     @Test
+    fun aLookupFollowsTheFirstSnapshotIsBoundedAndNeverGuessesAVlan() = runTest {
+        val mac = "FE:00:00:00:00:04"
+        val address = PackNativeField("mac-address", 2, "macaddr")
+        val column = PackLookup("bridge-port", listOf(16, 3), address.name, address.name, "interface")
+        val arp = PackNative(listOf(20, 8), listOf(address), lookups = listOf(column))
+        val hosts = PackNative(column.handler, listOf(address, PackNativeField("interface", 1, "enm"), PackNativeField("vid", 3, "number"), PackNativeField("secret", 4, "string", secret = true)))
+        val tab = PackTab("Hosts", "native/16/3")
+        val pack = Pack(menu = listOf("Bridge"), window = PackWindow("Bridge", listOf(tab)), paths = mapOf(tab.path to PackPath(native = hosts)))
+        fun host(vid: String, port: String) = Item(vid, mapOf(address.name to mac, "vid" to vid, "interface" to port))
+        val rows = listOf(
+            Item("*1", mapOf(address.name to mac.lowercase(), "vid" to "10")),
+            Item("*2", mapOf(address.name to mac, "vid" to "30")),
+            Item("*3", mapOf(address.name to mac)),
+        )
+        var reads = 0
+        val objects = object : NativeObjects {
+            override suspend fun read(spec: PackNative, limit: Int?): List<Item>? {
+                if (spec.handler == arp.handler) return rows
+                assertEquals(column.handler, spec.handler)
+                assertTrue(limit != null && limit in 1..500)
+                assertTrue(spec.whole && spec.fields.none { it.secret })
+                return when (++reads) {
+                    1 -> listOf(host("10", "ether1"), host("20", "ether2"))
+                    2 -> listOf(host("10", "ether3"))
+                    3 -> throw DeviceException(ErrorCategory.PermissionDenied, "hosts")
+                    else -> null
+                }
+            }
+
+            override fun close() = Unit
+        }
+        val windows = native(Side(objects), time = testTimeSource)
+        windows.keep(listOf(pack))
+        val schema = windows.schema(MenuPath.parse("native/20/8"), arp)
+        assertTrue(schema.argument(column.name)?.readOnly == true)
+        val touched = MutableStateFlow(emptyMap<String, Int>())
+        val changes = mutableListOf<List<String?>>()
+        val job = launch {
+            windows.list(arp, touched = touched).collect { event ->
+                if (event is ListEvent.Snapshot) {
+                    if (changes.isEmpty()) assertEquals(0, reads)
+                    changes += event.items.map { it[column.name] }
+                }
+            }
+        }
+        advanceTimeBy(9.seconds)
+        assertEquals(1, reads)
+        assertEquals(listOf(listOf(null, null, null), listOf("ether1", null, null)), changes)
+        touched.value = mapOf(tab.path to 1)
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf("ether3", null, "ether3"), changes.last())
+        job.cancel()
+        val filtered = windows.list(arp, Filter.Equals(column.name, "ether1")).take(1).toList()
+        assertEquals(listOf<ListEvent>(ListEvent.Snapshot(emptyList())), filtered)
+        val events = windows.list(arp).take(1).toList()
+        assertEquals(listOf<ListEvent>(ListEvent.Snapshot(rows)), events)
+        assertEquals(3, reads)
+    }
+
+    @Test
     fun anEnumerationOffersTheNamesTheRouterGivesAndNotTheBlankOfAFieldNotSet() = runTest {
         val mode = PackNative(listOf(120, 6), listOf(PackNativeField("mode", 0x1, "enm", names = mapOf(0L to "", 1L to "Router", 2L to "Bridge"))), single = true, edit = true)
         assertEquals(listOf("Router", "Bridge"), native(Side()).schema(MenuPath.parse("native/120/6"), mode).arguments.single().choices)
@@ -156,6 +218,17 @@ class NativeWindowsTest {
     }
 
     @Test
+    fun nativeDnsFieldsKeepTheirNumericUnits() = runTest {
+        val size = PackNativeField("cache-size", 4, "number", postfix = " KiB", writable = true, default = "2048 KiB")
+        val timeout = PackNativeField("query-server-timeout", 12, "fixedpoint", scale = 1000, postfix = " s", writable = true)
+        val spec = PackNative(listOf(14, 2), listOf(size, timeout), single = true, edit = true)
+        val (cache, seconds) = native(Side()).schema(MenuPath.parse("native/14/2"), spec).arguments
+        assertEquals(ValueType.Integer(unit = "KiB"), cache.type)
+        assertEquals("2048 KiB", cache.default)
+        assertEquals(ValueType.Decimal(unit = "s"), seconds.type)
+    }
+
+    @Test
     fun aListOfAFormIsALineForEachValueWithTheChoicesOfItsElement() = runTest {
         val days = PackNativeField("day", 0x2, "enm", names = mapOf(1L to "mon", 2L to "tue"))
         val form = PackNative(
@@ -168,6 +241,16 @@ class NativeWindowsTest {
         assertEquals(ValueType.Many(ValueType.Enumeration(closed = true), separator = ", "), each.type)
         assertEquals(listOf("mon", "tue"), each.choices)
         assertEquals(ValueType.Many(ValueType.Ip4), servers.type)
+    }
+
+    @Test
+    fun aSettingsReadNeedsNoIdButAListReadStillRequiresOne() = runTest {
+        val settings = row("#0", "online")
+        val windows = native(Side(Script(rows(settings))))
+        assertEquals(settings, windows.item(spec.copy(single = true), null))
+        assertEquals(settings, windows.item(spec.copy(single = true), "#0"))
+        assertNull(windows.item(spec.copy(single = true), "*5"))
+        assertNull(windows.item(spec, null))
     }
 
     @Test
@@ -190,6 +273,127 @@ class NativeWindowsTest {
         val refusing = Router { read, _ -> if (read === dead) throw DeviceException(ErrorCategory.General, "the router refused the request") else listOf(row("*1", "paired")) }
         assertEquals(listOf(listOf("Devices", "1"), listOf("1")), titles(native(refusing, time = testTimeSource).alive(listOf(pack(true, live, dead), pack(false, dead), pack(false, live)))))
         assertEquals(listOf(listOf("1")), titles(native(Router { _, _ -> throw dropped }, time = testTimeSource).alive(listOf(pack(false, live)))))
+    }
+
+    @Test
+    fun onlyNeighborsWithTheLldpBitAppearInTheLldpWindow() = runTest {
+        val all = listOf("1", "2", "3", "4").map { Item("*$it", mapOf(".discovered-by" to it)) }
+        val windows = native(Side(Script({ all })))
+        val lldp = spec.copy(filter = mapOf(".discovered-by" to listOf("&2=2")))
+        assertEquals(ListEvent.Snapshot(all.subList(1, 3)), windows.list(lldp).take(1).toList().single())
+        assertEquals(2, windows.count(lldp))
+    }
+
+    @Test
+    fun onlyColdChecksOnDirectTcpUseTheLargerWindow() = runTest {
+        val tabs = (1..15).map { PackTab("$it", "native/167/$it") }
+        val pack = Pack(
+            menu = listOf("Controller"),
+            window = PackWindow("Controller", tabs),
+            paths = tabs.mapIndexed { index, tab -> tab.path to PackPath(native = other(index + 1L).copy(autostart = true)) }.toMap(),
+        )
+        for (direct in listOf(false, true)) {
+            val router = Router(direct) { _, _ -> emptyList() }
+            val windows = native(router)
+            val found = ArrayList<WindowVerdicts>()
+            assertEquals(tabs, windows.alive(listOf(pack)) { found += it }.single().window.tabs)
+            assertEquals(if (direct) 12 else 6, router.overlap)
+            router.overlap = 0
+            val read = async { windows.count(other(1)) }
+            runCurrent()
+            assertNull(windows.recheck(listOf(pack), found.single()))
+            assertFalse(read.isCompleted)
+            assertEquals(0, read.await())
+            router.overlap = 0
+            assertNull(windows.recheck(listOf(pack), found.single()))
+            assertEquals(1, router.overlap)
+        }
+    }
+
+    @Test
+    fun readyWindowsCanBeReadBeforeTheLastProbeButWritesAndIncompleteWindowsWait() = runTest {
+        val live = other(1)
+        val late = other(2)
+        val refused = other(3)
+        var writes = 0
+        val objects = object : NativeObjects {
+            override suspend fun read(spec: PackNative, limit: Int?) = listOf(row("*1", "ready"))
+
+            override suspend fun answers(spec: PackNative): Boolean {
+                if (spec === late) delay(2_000)
+                return spec !== refused
+            }
+
+            override suspend fun change(spec: PackNative, id: String?, values: Map<String, String?>) {
+                writes++
+            }
+
+            override fun close() = Unit
+        }
+        fun pack(title: String, vararg entries: PackNative): Pack {
+            val tabs = entries.map { PackTab(it.handler.last().toString(), "native/167/${it.handler.last()}") }
+            return Pack(menu = listOf(title), window = PackWindow(title, tabs), paths = tabs.mapIndexed { i, tab -> tab.path to PackPath(native = entries[i]) }.toMap())
+        }
+        val first = pack("Interfaces", live)
+        val second = pack("Combined", live, late)
+        val all = listOf(first, second, pack("None", refused))
+        val windows = native(Side(objects))
+        val previews = ArrayList<List<Pack>>()
+        val found = ArrayList<WindowVerdicts>()
+        val reading = async {
+            windows.alive(all, preview = {
+                assertEquals(1, windows.count(live))
+                previews += it
+            }) { found += it }
+        }
+        advanceTimeBy(500)
+        assertEquals(listOf(first), previews.single())
+        assertFalse(reading.isCompleted)
+        assertTrue(found.isEmpty())
+        val change = async { windows.change(live, "*1", mapOf("name" to "new")) }
+        runCurrent()
+        assertEquals(0, writes)
+        assertEquals(listOf(first, second), reading.await())
+        change.await()
+        assertEquals(1, writes)
+        assertEquals(1, previews.size)
+        assertEquals(3, found.single().stands.size)
+    }
+
+    @Test
+    fun aMissingTableDoesNotHideTheSettingsOfTheSameHandler() = runTest {
+        val settings = spec.copy(single = true, autostart = true)
+        val objects = object : NativeObjects {
+            val asked = mutableListOf<Boolean>()
+
+            override suspend fun read(spec: PackNative, limit: Int?) = listOf(row("*1", "paired"))
+
+            override suspend fun answers(spec: PackNative): Boolean {
+                asked += spec.single
+                return spec.single
+            }
+
+            override fun close() = Unit
+        }
+        val pack = Pack(
+            menu = listOf("Resources"),
+            window = PackWindow("Resources", listOf(PackTab("Settings", "native/settings"), PackTab("Rows", "native/rows"))),
+            paths = mapOf("native/settings" to PackPath(native = settings), "native/rows" to PackPath(native = spec)),
+        )
+        val windows = native(Side(objects))
+        val found = ArrayList<WindowVerdicts>()
+        val kept = windows.alive(listOf(pack)) { found += it }
+        assertEquals(listOf("Settings"), kept.single().window.tabs.map { it.title })
+        assertEquals(1, windows.count(settings))
+        assertEquals(ErrorCategory.Unsupported, assertFailsWith<DeviceException> { windows.count(spec) }.category)
+        assertEquals(2, objects.asked.size)
+        val recent = decodeVerdicts(encodeVerdicts(found.single()))
+        assertEquals(null, windows.recheck(listOf(pack), recent))
+        assertEquals(3, objects.asked.size)
+        assertTrue(objects.asked.last())
+        val old = WindowVerdicts(found.single().stands, found.single().silent, 1)
+        assertEquals(found.single().stands, windows.recheck(listOf(pack), old)?.stands)
+        assertEquals(5, objects.asked.size)
     }
 
     @Test
@@ -277,6 +481,9 @@ class NativeWindowsTest {
         windows.act(buttons, "4", "*A")
         assertEquals(listOf(3 to null, 4 to "*A"), objects.pressed)
         assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { windows.act(buttons, "renew", null) }.category)
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { windows.act(buttons, "7", null) }.category)
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { windows.act(buttons.copy(arrayCommands = listOf(4)), "4", null) }.category)
+        assertEquals(2, objects.pressed.size)
     }
 
     @Test
@@ -288,6 +495,115 @@ class NativeWindowsTest {
         assertEquals(1, side.opened)
         assertEquals(8291, side.port)
         assertEquals(3, objects.reads)
+    }
+
+    @Test
+    fun aNativeTableKeepsTheRowsBeyondTheMirrorLimitAndFiltersItsFirstPage() = runTest {
+        val first = listOf(row("*1", "paired"), row("*2", "lost"))
+        val all = first + row("*3", "paired")
+        val objects = object : NativeObjects {
+            override suspend fun read(spec: PackNative, limit: Int?) = all.takeIf { limit == null || all.size <= limit }
+            override suspend fun readTable(spec: PackNative, typeFilter: Filter?, page: suspend (List<Item>) -> Unit): List<Item> {
+                assertNull(typeFilter)
+                page(all.take(2))
+                return all
+            }
+            override fun close() = Unit
+        }
+        val events = native(Side(objects)).list(spec.copy(most = 1), Filter.Equals("pairing-status", "paired")).take(2).toList()
+        assertEquals(ListEvent.Progress(1, 0, listOf(first.first())), events.first())
+        assertEquals(ListEvent.Snapshot(listOf(first.first(), all.last())), events.last())
+    }
+
+    @Test
+    fun connectionsUseTheInitialSubscriptionAndFallBackWhenItIsMissing() = runTest {
+        val rows = listOf(row("*1", "paired"), row("*2", "lost"), row("*3", "paired"))
+        var supported = true
+        val objects = object : NativeObjects {
+            override suspend fun dump(spec: PackNative, expected: Int?, page: suspend (List<Item>) -> Unit): List<Item>? {
+                assertEquals(null, expected)
+                if (!supported) return null
+                page(rows.take(2))
+                page(rows.drop(2))
+                return rows
+            }
+
+            override suspend fun read(spec: PackNative, limit: Int?): List<Item> {
+                assertFalse(supported)
+                return rows
+            }
+
+            override fun close() = Unit
+        }
+        val table = spec.copy(handler = listOf(20, 32))
+        val flow = native(Side(objects)).list(table, Filter.Equals("pairing-status", "paired"))
+        val expected = listOf(rows.first(), rows.last())
+        assertEquals(
+            listOf(ListEvent.Progress(1, 0, expected.take(1)), ListEvent.Progress(2, 0, expected.drop(1)), ListEvent.Snapshot(expected)),
+            flow.take(3).toList(),
+        )
+        supported = false
+        val fallback = native(Side(objects)).list(table, Filter.Equals("pairing-status", "paired"))
+        assertEquals(listOf(ListEvent.Snapshot(expected)), fallback.take(1).toList())
+    }
+
+    @Test
+    fun theNextWindowChoosesTheReadByTheWholeTableBeforeFiltering() = runTest {
+        val calls = mutableListOf<String>()
+        var size = 800
+        val objects = object : NativeObjects {
+            override suspend fun dump(spec: PackNative, expected: Int?, page: suspend (List<Item>) -> Unit): List<Item> {
+                calls += "subscription"
+                return List(size) { row("*$it", "lost") }
+            }
+
+            override suspend fun read(spec: PackNative, limit: Int?): List<Item> {
+                calls += "pages"
+                if (spec.handler == listOf(20L, 35L)) delay(600)
+                return List(size) { row("*$it", "lost") }
+            }
+
+            override fun close() = Unit
+        }
+        val windows = native(Side(objects), time = testTimeSource)
+        val connections = windows.list(spec.copy(handler = listOf(20, 32)), Filter.Equals("pairing-status", "paired"))
+        val addresses = windows.list(spec.copy(handler = listOf(20, 35)))
+        connections.take(1).toList()
+        size = 3000
+        connections.take(1).toList()
+        connections.take(1).toList()
+        size = 800
+        addresses.take(1).toList()
+        addresses.take(1).toList()
+        assertEquals(listOf("subscription", "pages", "subscription", "pages", "subscription"), calls)
+    }
+
+    @Test
+    fun slowConnectionsSuggestASubscriptionUntilTheAddressListHasItsOwnTiming() = runTest {
+        val calls = mutableListOf<String>()
+        val connection = spec.copy(handler = listOf(20, 32))
+        val address = spec.copy(handler = listOf(20, 35))
+        val objects = object : NativeObjects {
+            override suspend fun dump(spec: PackNative, expected: Int?, page: suspend (List<Item>) -> Unit): List<Item>? {
+                calls += "subscription"
+                if (spec == address) return null
+                delay(600)
+                return List(3000) { row("*$it", "lost") }
+            }
+
+            override suspend fun read(spec: PackNative, limit: Int?): List<Item> {
+                calls += "pages"
+                return List(800) { row("*$it", "lost") }
+            }
+
+            override fun close() = Unit
+        }
+        val windows = native(Side(objects), time = testTimeSource)
+        repeat(2) {
+            windows.list(connection).take(1).toList()
+            windows.list(address).take(1).toList()
+        }
+        assertEquals(listOf("subscription", "subscription", "pages", "subscription", "pages"), calls)
     }
 
     @Test
@@ -567,6 +883,33 @@ class NativeWindowsTest {
     }
 
     @Test
+    fun aChannelUpdateCannotBringBackThePreviousTableDuringARead() = runTest {
+        val side = Side(Script(rows(row("*1", "paired")), rows(row("*1", "lost"), row("*2", "paired"))))
+        val next = Item("*2", mapOf("identity" to "b"))
+        val page = ListEvent.Progress(1, 2, listOf(next))
+        val console = flow {
+            emit(ListEvent.Snapshot(listOf(Item("*1", mapOf("identity" to "a")))))
+            delay(1.seconds)
+            emit(ListEvent.Progress(0, 2))
+            emit(page)
+            delay(4.seconds)
+            emit(ListEvent.Snapshot(listOf(next)))
+            awaitCancellation()
+        }
+        val seen = mutableListOf<ListEvent>()
+        val job = launch { native(side).joined(console, spec).toList(seen) }
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        assertEquals(page, seen.last())
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        val row = (seen.last() as ListEvent.Snapshot).items.single()
+        assertEquals("*2", row.id)
+        assertEquals("paired", row["pairing-status"])
+        job.cancel()
+    }
+
+    @Test
     fun aLostChannelIsOpenedAgainLaterAndTheFieldsComeThen() = runTest {
         val side = Side(Script(failure(ErrorCategory.ConnectionLost)), Script(rows(row("*1", "paired"))))
         val console = flow {
@@ -633,7 +976,8 @@ class NativeWindowsTest {
                 return listOf(row("*9", "read"))
             }
 
-            override suspend fun dump(spec: PackNative, expected: Int, page: suspend (List<Item>) -> Unit): List<Item>? {
+            override suspend fun dump(spec: PackNative, expected: Int?, page: suspend (List<Item>) -> Unit): List<Item>? {
+                assertEquals(2, expected)
                 page(listOf(row("*1", "paired")))
                 page(listOf(row("*2", "lost")))
                 return listOf(row("*1", "paired"), row("*2", "lost"))

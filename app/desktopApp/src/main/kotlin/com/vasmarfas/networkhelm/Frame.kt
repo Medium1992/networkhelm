@@ -22,6 +22,9 @@ import org.jetbrains.jewel.window.styling.TitleBarColors
 import org.jetbrains.jewel.window.styling.TitleBarMetrics
 import org.jetbrains.jewel.window.styling.TitleBarStyle
 
+internal val darkFrame by lazy(LazyThreadSafetyMode.PUBLICATION) { JewelTheme.darkThemeDefinition() }
+internal val lightFrame by lazy(LazyThreadSafetyMode.PUBLICATION) { JewelTheme.lightThemeDefinition() }
+
 @Composable
 internal fun titleBarStyle(palette: Palette, toolbar: Dp, scale: Float): TitleBarStyle {
     val dark = palette.raised.luminance() < 0.5f
@@ -65,7 +68,7 @@ internal fun Frame(scale: Float, content: @Composable () -> Unit) {
     val dark = palette.raised.luminance() < 0.5f
     val titleBar = titleBarStyle(palette, Theme.metrics.toolbar, scale)
     IntUiTheme(
-        if (dark) JewelTheme.darkThemeDefinition() else JewelTheme.lightThemeDefinition(),
+        if (dark) darkFrame else lightFrame,
         ComponentStyling.default().decoratedWindow(titleBarStyle = titleBar),
         content = content,
     )

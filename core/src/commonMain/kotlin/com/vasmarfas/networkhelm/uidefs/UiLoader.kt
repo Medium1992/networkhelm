@@ -2,7 +2,11 @@ package com.vasmarfas.networkhelm.uidefs
 
 import com.vasmarfas.networkhelm.offline.gunzip
 import com.vasmarfas.networkhelm.session.Stage
+import com.vasmarfas.networkhelm.session.TextStore
+import com.vasmarfas.networkhelm.session.keep
+import com.vasmarfas.networkhelm.session.peek
 import com.vasmarfas.networkhelm.session.stage
+import com.vasmarfas.networkhelm.sync.recordId
 import com.vasmarfas.networkhelm.transport.ByteStream
 import com.vasmarfas.networkhelm.transport.httpRequest
 import kotlinx.coroutines.CancellationException
@@ -14,7 +18,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
-class UiFile(val name: String, val unique: String, val crc: Long, val size: Int)
+class UiFile(val name: String, val unique: String, val crc: Long, val size: Int) {
+    internal val revision = recordId(name, unique, crc.toString(), size.toString())
+}
 
 fun parseUiList(text: String): List<UiFile> = (parseJg("[$text]") as JgList).items.mapNotNull { item ->
     val fields = (item as? JgObject)?.fields ?: return@mapNotNull null
@@ -69,30 +75,49 @@ suspend fun loadUiList(files: UiFiles): List<UiFile>? {
     return list.filter { it.name.endsWith(".jg") && it.size > 0 }.takeIf { found -> found.any { it.name == MAIN_FILE } }
 }
 
-fun uiState(files: List<UiFile>): String = files.joinToString(",") { "${it.name}:${it.crc}" }
+fun uiState(files: List<UiFile>): String = files.joinToString(",") { it.revision }
 
-suspend fun loadUiEntries(files: UiFiles, list: List<UiFile>): List<UiNode> {
+internal class UiDescriptions(val entries: List<UiNode>, val complete: Boolean)
+
+private fun UiFile.parsed(text: String): List<UiNode>? = try {
+    (parseJg(text) as? JgList)?.let(::uiNodes)?.takeIf { name != MAIN_FILE || it.isNotEmpty() }
+} catch (e: IllegalArgumentException) {
+    null
+}
+
+suspend fun loadUiEntries(files: UiFiles, list: List<UiFile>): List<UiNode> =
+    loadUiDescriptions(files, list, null, null).entries
+
+internal suspend fun loadUiDescriptions(files: UiFiles, list: List<UiFile>, store: TextStore?, device: String?): UiDescriptions {
     val limit = Semaphore(4)
     val total = list.sumOf { it.size.toLong() }
     var loaded = 0L
     val counted = Mutex()
-    return coroutineScope {
+    suspend fun read(file: UiFile): List<UiNode>? {
+        val name = if (store != null && !device.isNullOrBlank()) "ui-source-${recordId(device, file.name)}.txt" else null
+        val stamp = file.revision + "\n"
+        if (name != null) {
+            val saved = store?.peek(name)
+            if (saved != null && saved.startsWith(stamp)) file.parsed(saved.substring(stamp.length))?.let { return it }
+        }
+        val text = files(file.unique)?.decodeToString() ?: return null
+        val nodes = file.parsed(text) ?: return null
+        if (name != null) store?.keep(name, stamp + text)
+        return nodes
+    }
+    val parts = coroutineScope {
         list.sortedBy { it.name != MAIN_FILE }.map { file ->
             async {
                 limit.withPermit {
-                    val body = files(file.unique)
+                    val nodes = read(file)
                     counted.withLock {
                         loaded += file.size
                         stage(Stage.Descriptions(loaded, total))
                     }
-                    if (body == null) return@withPermit emptyList()
-                    try {
-                        uiNodes(parseJg(body.decodeToString()))
-                    } catch (e: IllegalArgumentException) {
-                        emptyList()
-                    }
+                    nodes
                 }
             }
-        }.awaitAll().flatten()
+        }.awaitAll()
     }
+    return UiDescriptions(parts.filterNotNull().flatten(), null !in parts)
 }

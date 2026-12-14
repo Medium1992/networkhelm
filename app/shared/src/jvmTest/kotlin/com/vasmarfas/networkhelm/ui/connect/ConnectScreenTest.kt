@@ -1,5 +1,6 @@
 package com.vasmarfas.networkhelm.ui.connect
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTextExactly
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -155,6 +157,48 @@ class ConnectScreenTest {
     }
 
     @Test
+    fun headerButtonsHaveTheSameCenter() = runDesktopComposeUiTest(1300, 780) {
+        val storage = MemoryStorage()
+        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets()) { _, _, _ -> router }
+        setContent {
+            NetworkHelmTheme {
+                ConnectScreen(services, SavedRouters(storage), rememberCoroutineScope(), TableLayouts(storage),
+                    onFleet = {}, onAssistant = {}) { _, _, _ -> }
+            }
+        }
+        val centers = listOf("assistant-open", "fleet-open", "tools", "about", "settings").map {
+            onNodeWithTag(it).fetchSemanticsNode().boundsInRoot.center.y
+        }
+        assertTrue(centers.max() - centers.min() <= 1f, centers.toString())
+        picture("login-header")
+    }
+
+    @Test
+    fun aPhoneShowsConnectBeforeTheGroupAndComment() = runDesktopComposeUiTest(360, 800) {
+        val locale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.ENGLISH)
+            val storage = MemoryStorage()
+            val services = Services(storage, MemoryTrustStore(), null, connectTcp8291 = { _, _, _, _, _, _, _ -> router })
+            setContent {
+                NetworkHelmTheme {
+                    CompositionLocalProvider(LocalCompact provides true) {
+                        ConnectScreen(services, SavedRouters(storage), rememberCoroutineScope(), TableLayouts(storage),
+                            onFleet = {}, onAssistant = {}) { _, _, _ -> }
+                    }
+                }
+            }
+            val connect = onNodeWithText("Connect").assertIsDisplayed().fetchSemanticsNode()
+            assertTrue(connect.boundsInRoot.height >= connect.size.height - 0.5f)
+            picture("login-phone-actions")
+            val comment = onNodeWithTag("connect-comment").performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+            assertTrue(comment.boundsInRoot.top > onNodeWithText("Connect").fetchSemanticsNode().boundsInRoot.bottom)
+        } finally {
+            Locale.setDefault(locale)
+        }
+    }
+
+    @Test
     fun aNewCertificateIsAskedAboutAndTheSessionOpens() = runDesktopComposeUiTest(1100, 760) {
         Locale.setDefault(Locale.ENGLISH)
         val trust = MemoryTrustStore()
@@ -211,7 +255,10 @@ class ConnectScreenTest {
         assertEquals("p;w", runBlocking { secrets.get(passwordKey("192.0.2.21", "rd-test")) })
 
         onNodeWithText("192.0.2.21").performClick()
-        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasSetTextAction() and hasText("p;w")).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("password") and hasText("\u2022".repeat(3))).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(onAllNodes(hasText("p;w")).fetchSemanticsNodes().isEmpty())
+        onNodeWithContentDescription("Show the value").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("password") and hasText("p;w")).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test
@@ -506,6 +553,27 @@ class ConnectScreenTest {
     }
 
     @Test
+    fun theSavedListUpdatesBothLabelsWhenTheProtocolChanges() = runDesktopComposeUiTest(1900, 760) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets()) { _, _, _ -> router }
+        val tables = TableLayouts(storage)
+        setContent {
+            NetworkHelmTheme { ConnectScreen(services, saved, rememberCoroutineScope(), tables) { _, _, _ -> } }
+        }
+        waitForIdle()
+        val host = SavedRouter("192.0.2.41", "rd-test", Access.Ssh)
+        runBlocking { saved.save(host) }
+        onNodeWithText("Linux / SSH host").assertIsDisplayed()
+        onNodeWithText("SSH only (22)").assertIsDisplayed()
+        runBlocking { saved.save(host.copy(protocol = Access.Vyos)) }
+        onNodeWithText("VyOS").assertIsDisplayed()
+        onNodeWithText("HTTP API with a key (443)").assertIsDisplayed()
+        onNodeWithText("SSH only (22)").assertDoesNotExist()
+    }
+
+    @Test
     fun theSavedListComesBackSortedAsItWasLeftEvenWhenItsLayoutIsReadLate() = runDesktopComposeUiTest(1100, 760) {
         Locale.setDefault(Locale.ENGLISH)
         val storage = MemoryStorage()
@@ -660,7 +728,7 @@ class ConnectScreenTest {
         setContent { NetworkHelmTheme(dark = true) { ConnectScreen(services, saved, rememberCoroutineScope(), TableLayouts(services.storage)) { _, _, _ -> } } }
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("192.0.2.50")).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("192.0.2.50").performClick()
-        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasSetTextAction() and hasText("rd-test-stored")).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("password") and hasText("\u2022".repeat("rd-test-stored".length))).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("Remember the password").performClick()
         onNodeWithText("Connect").performClick()
         waitUntil(timeoutMillis = 5_000) { login != null }
@@ -838,20 +906,136 @@ class ConnectScreenTest {
     }
 
     @Test
-    fun opnsenseTellsThatItTakesTheKeyOfItsApi() = runDesktopComposeUiTest(1100, 760) {
+    fun opnsenseUsesTheKeyAndSecretFromTheApiFile() = runDesktopComposeUiTest(1100, 760) {
         Locale.setDefault(Locale.ENGLISH)
         val storage = MemoryStorage()
         val saved = SavedRouters(storage)
-        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets()) { _, _, _ -> router }
+        val secrets = MemorySecrets()
+        var login: Login? = null
+        val services = Services(storage, MemoryTrustStore(), null, secrets, connectLogin = { given, _ ->
+            login = given
+            router
+        })
         setContent { NetworkHelmTheme(dark = true) { ConnectScreen(services, saved, rememberCoroutineScope(), TableLayouts(services.storage)) { _, _, _ -> } } }
         onNodeWithTag("platform").performClick()
         onAllNodes(hasText("OPNsense")).onLast().performClick()
         onNodeWithText("REST with an API key (443)").assertExists()
-        onNodeWithText("User is the key of an API key", substring = true).assertExists()
+        onNodeWithText("API key").assertExists()
+        onNodeWithText("API secret").assertExists()
+        onNodeWithText("key= and secret=", substring = true).assertExists()
         onNodeWithTag("address").performTextInput("192.0.2.43")
+        onNodeWithTag("user").performTextInput("rd-test-key")
+        onNodeWithText("Connect").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Enter both the API key and API secret", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        assertNull(login)
+        onNodeWithTag("password").performTextInput("rd-test-secret")
+        onNodeWithText("Remember the API secret").performClick()
         onNodeWithText("Save").performClick()
-        waitUntil(timeoutMillis = 5_000) { saved.routers.value.isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { runBlocking { secrets.get(passwordKey("192.0.2.43", "rd-test-key")) } == "rd-test-secret" }
         assertEquals(Access.Opnsense, saved.routers.value.single().protocol)
+        onNodeWithText("Connect").performClick()
+        waitUntil(timeoutMillis = 5_000) { login != null }
+        val auth = login as Login.Opnsense
+        assertEquals("rd-test-key", auth.key)
+        assertEquals("rd-test-secret", auth.secret)
+        picture("connect-opnsense")
+    }
+
+    @Test
+    fun pfsenseOffersAnApiKeyWithoutAUserAndAnExplicitLocalLogin() = runDesktopComposeUiTest(1100, 760) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        val secrets = MemorySecrets()
+        val logins = mutableListOf<Login.Pfsense>()
+        val services = Services(storage, MemoryTrustStore(), null, secrets, connectLogin = { given, _ ->
+            logins += given as Login.Pfsense
+            router
+        })
+        setContent { NetworkHelmTheme(dark = true) { ConnectScreen(services, saved, rememberCoroutineScope(), TableLayouts(services.storage)) { _, _, _ -> } } }
+        onNodeWithTag("address").performTextInput("192.0.2.44")
+        onNodeWithTag("password").performTextInput("rd-other-password")
+        onNodeWithTag("platform").performClick()
+        onAllNodes(hasText("pfSense")).onLast().performClick()
+        onNodeWithTag("user").assertDoesNotExist()
+        onNodeWithText("API key").assertExists()
+        onNodeWithText("System / REST API / Keys", substring = true).assertExists()
+        onNodeWithText("Connect").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Enter the pfSense API key", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("password").performTextInput("rd-test-api")
+        onNodeWithText("Remember the API key").performClick()
+        onNodeWithText("Save").performClick()
+        waitUntil(timeoutMillis = 5_000) { runBlocking { secrets.get(passwordKey("192.0.2.44", "")) } == "rd-test-api" }
+        assertEquals("", saved.routers.value.single().user)
+        onNodeWithText("Connect").performClick()
+        waitUntil(timeoutMillis = 5_000) { logins.isNotEmpty() }
+        assertEquals("", logins.single().user)
+        assertEquals("rd-test-api", logins.single().secret)
+        picture("connect-pfsense-key")
+
+        onNodeWithText("Local account").performClick()
+        onNodeWithText("Password").assertExists()
+        onNodeWithText("Connect").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Enter a local username", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("user").performTextInput("operator")
+        onNodeWithTag("password").performTextInput("rd-local-password")
+        onNodeWithText("Connect").performClick()
+        waitUntil(timeoutMillis = 5_000) { logins.size == 2 }
+        assertEquals("operator", logins.last().user)
+        assertEquals("rd-local-password", logins.last().secret)
+        picture("connect-pfsense-local")
+    }
+
+    @Test
+    fun savedFirewallProfilesKeepTheirLoginMethodsAndNeverReuseAKeyAsAPassword() = runBlocking {
+        val storage = MemoryStorage()
+        val secrets = MemorySecrets()
+        val services = Services(storage, MemoryTrustStore(), null, secrets)
+        val state = ConnectState(services, SavedRouters(storage), this, TrustQuestions())
+        val host = "192.0.2.45"
+        secrets.put(passwordKey(host, ""), "rd-api-key")
+        secrets.put(passwordKey(host, "operator"), "rd-local-password")
+        secrets.put(passwordKey(host, "rd-key-id"), "rd-api-secret")
+        state.fill(SavedRouter(host, "", Access.Pfsense)).join()
+        assertTrue(state.pfsenseKey)
+        assertEquals("rd-api-key", state.password.text.toString())
+        state.fill(SavedRouter(host, "operator", Access.Pfsense)).join()
+        assertFalse(state.pfsenseKey)
+        assertEquals("rd-local-password", state.password.text.toString())
+        state.fill(SavedRouter(host, "rd-key-id", Access.Opnsense)).join()
+        assertEquals("rd-key-id", state.user.text.toString())
+        assertEquals("rd-api-secret", state.password.text.toString())
+        state.pick(Access.ApiSsl)
+        assertEquals("admin", state.user.text.toString())
+        assertTrue(state.password.text.isEmpty())
+        assertFalse(state.remember)
+    }
+
+    @Test
+    fun switchingAuthWhileUnlockingAPfsenseKeyIgnoresTheOldResult() = runBlocking {
+        val storage = MemoryStorage()
+        val started = CompletableDeferred<Unit>()
+        val unlocked = CompletableDeferred<String>()
+        val secrets = object : Secrets by MemorySecrets() {
+            override suspend fun get(key: String): String? {
+                if (!key.startsWith("password/")) return null
+                started.complete(Unit)
+                return unlocked.await()
+            }
+        }
+        val services = Services(storage, MemoryTrustStore(), null, secrets)
+        val state = ConnectState(services, SavedRouters(storage), this, TrustQuestions())
+        val reading = state.fill(SavedRouter("192.0.2.46", "", Access.Pfsense))
+        started.await()
+        state.usePfsenseKey(false)
+        state.usePfsenseKey(true)
+        unlocked.complete("rd-old-api")
+        reading.join()
+        assertTrue(state.password.text.isEmpty())
+        assertFalse(state.remember)
+        state.password.setTextAndPlaceCursorAtEnd("rd-first\nrd-second")
+        state.save()
+        assertEquals<Problem?>(Problem.Firewall.ApiKey, state.problem)
     }
 
     @Test
@@ -1151,6 +1335,30 @@ class ConnectScreenTest {
         onNodeWithText("192.168.88.20").performMouseInput { doubleClick() }
         onNodeWithTag("address").assertTextEquals("192.168.88.20")
         onNodeWithText("TCP 8291 (WinBox port)").assertExists()
+    }
+
+    @Test
+    fun aMacTypedInPartsUsesNoPortOrSshHop() = runDesktopComposeUiTest(1100, 760) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        runBlocking { saved.save(SavedRouter("192.0.2.1", "rd-test", Access.Ssh)) }
+        val services = Services(storage, MemoryTrustStore(), null, connectMacTelnet = { _, _, _, _, _, _, _ -> router })
+        setContent { NetworkHelmTheme { ConnectScreen(services, saved, rememberCoroutineScope(), TableLayouts(storage)) { _, _, _ -> } } }
+        onNodeWithTag("via").performClick()
+        onNodeWithText("192.0.2.1, ProxyJump (ssh -J)").performClick()
+        onNodeWithTag("protocol").performClick()
+        onNodeWithText("MAC-Telnet (UDP 20561)").performClick()
+        onNodeWithTag("via").assertDoesNotExist()
+        onNodeWithTag("address").performTextInput("02:00:")
+        waitForIdle()
+        onNodeWithTag("port").assertDoesNotExist()
+        onNodeWithTag("address").performTextInput("00:00:00:42")
+        onNodeWithText("Save").performClick()
+        waitUntil(timeoutMillis = 5_000) { saved.routers.value.any { it.protocol == Access.MacTelnet } }
+        val mac = saved.routers.value.single { it.protocol == Access.MacTelnet }
+        assertEquals("02:00:00:00:00:42", mac.address)
+        assertEquals("", mac.via)
     }
 
     @Test

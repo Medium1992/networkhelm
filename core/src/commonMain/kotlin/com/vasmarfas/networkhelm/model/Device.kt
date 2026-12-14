@@ -2,7 +2,7 @@ package com.vasmarfas.networkhelm.model
 
 import kotlinx.serialization.Serializable
 
-enum class Platform { RouterOs, OpenWrt, Ssh, Opnsense, Snmp, Upnp, Pfsense, Keenetic, Vyos }
+enum class Platform { RouterOs, OpenWrt, Ssh, Opnsense, Snmp, Upnp, Pfsense, Keenetic, Vyos, SwOs }
 
 @Serializable
 class DeviceInfo(

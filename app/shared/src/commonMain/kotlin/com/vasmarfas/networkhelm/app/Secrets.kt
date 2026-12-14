@@ -3,6 +3,9 @@ package com.vasmarfas.networkhelm.app
 import eu.anifantakis.lib.ksafe.KSafe
 import eu.anifantakis.lib.ksafe.KSafeProtectionInfo
 
+internal const val MODEL_PROFILES = "assistant-profiles-v1"
+internal const val PLAN_SECRETS = "assistant-oauth/"
+
 interface Secrets {
     val protection: KSafeProtectionInfo? get() = null
 

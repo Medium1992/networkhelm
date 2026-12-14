@@ -71,7 +71,11 @@ class GatewayClient(private val wire: Wire, internal val scope: CoroutineScope) 
             } catch (e: DeviceException) {
                 reason = e
             } catch (e: SerializationException) {
-                reason = DeviceException(ErrorCategory.General, "the gateway sent a message this client cannot read: ${e.message}")
+                reason = DeviceException(ErrorCategory.General, "the gateway sent a message this client cannot read")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reason = DeviceException(ErrorCategory.ConnectionLost, "the gateway closed the connection")
             } finally {
                 wire.close()
                 withContext(NonCancellable) {
@@ -148,8 +152,14 @@ class GatewayClient(private val wire: Wire, internal val scope: CoroutineScope) 
             gone?.let { throw DeviceException(it.category, it.message.orEmpty()) }
             (++last).also { waiting[it] = frames }
         }
-        post(ToGateway.Ask(id, request))
-        return id to frames
+        try {
+            post(ToGateway.Ask(id, request))
+            return id to frames
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { lock.withLock { waiting.remove(id) } }
+            tell(ToGateway.Cancel(id))
+            throw e
+        }
     }
 
     internal suspend fun post(message: ToGateway) {
@@ -247,6 +257,8 @@ class RemoteDeviceSession internal constructor(private val client: GatewayClient
     private val session = opened.session
     override val device = opened.device
     override val capabilities = opened.capabilities
+
+    override fun supportsWritePlan(path: MenuPath) = false
 
     override suspend fun describe(path: MenuPath) = client.call(Request.Describe(session, path), MenuSchema.serializer())
 

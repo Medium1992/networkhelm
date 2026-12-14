@@ -10,36 +10,71 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.vasmarfas.networkhelm.ssh.ShellChannel
-import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.Palette
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalEmulatorFactory
 
+private class AndroidScreen(shell: ShellChannel, palette: Palette) {
+    var attached = false
+    var released = false
+        private set
+    val keys = Channel<ByteArray>(Channel.UNLIMITED)
+    val emulator = TerminalEmulatorFactory.create(
+        defaultForeground = palette.text,
+        defaultBackground = palette.surface,
+        onKeyboardInput = { keys.trySend(it) },
+        onResize = { size -> shell.resize(size.columns, size.rows) },
+    )
+
+    fun release() {
+        released = true
+        if (!attached) {
+            keys.close()
+            emulator.close()
+        }
+    }
+}
+
 @Composable
 fun AndroidTerminal(shell: ShellChannel, modifier: Modifier) {
-    val palette = Theme.palette
-    val keys = remember(shell) { Channel<ByteArray>(Channel.UNLIMITED) }
-    val mouse = remember(shell) { TerminalMouse() }
-    val emulator = remember(shell) {
-        TerminalEmulatorFactory.create(
-            defaultForeground = palette.text,
-            defaultBackground = palette.surface,
-            onKeyboardInput = { keys.trySend(it) },
-            onResize = { size -> shell.resize(size.columns, size.rows) },
-        )
+    val palette = terminalPalette()
+    val eva = evangelionActive()
+    val kept = shell as? KeptShell
+    val screen = remember(shell) {
+        kept?.screen as? AndroidScreen ?: AndroidScreen(shell, palette).also {
+            if (kept != null) {
+                kept.screen = it
+                kept.release = it::release
+            }
+        }
     }
+    val keys = screen.keys
+    val emulator = screen.emulator
+    val mouse = kept?.modes ?: remember(shell) { TerminalMouse() }
+    DisposableEffect(screen) {
+        screen.attached = true
+        onDispose {
+            screen.attached = false
+            if (kept == null || screen.released) screen.release()
+        }
+    }
+    LaunchedEffect(emulator, palette.text, palette.surface) { emulator.setDefaultColors(palette.text.toArgb(), palette.surface.toArgb()) }
     LaunchedEffect(shell) {
         launch { for (bytes in keys) shell.write(bytes) }
         val buffer = ByteArray(8192)
         while (true) {
             val read = shell.read(buffer, 0, buffer.size)
             if (read < 0) break
-            mouse.read(buffer, read)
+            if (kept == null) mouse.read(buffer, read)
             emulator.writeInput(buffer, 0, read)
         }
     }
@@ -63,9 +98,17 @@ fun AndroidTerminal(shell: ShellChannel, modifier: Modifier) {
             }
         },
     ) {
-        Terminal(emulator, Modifier.fillMaxSize(), backgroundColor = palette.surface, foregroundColor = palette.text, keyboardEnabled = true)
+        Terminal(
+            emulator,
+            Modifier.fillMaxSize(),
+            backgroundColor = palette.surface,
+            foregroundColor = palette.text,
+            selectionBackgroundColor = if (eva) palette.selection else Color.Unspecified,
+            selectionForegroundColor = if (eva) palette.text else Color.Unspecified,
+            keyboardEnabled = true,
+        )
     }
 }
 
-// termlib 0.3 has a scrollback size of its own and takes none from outside
+// termlib keeps a fixed scrollback
 internal actual val terminalScrollback = false

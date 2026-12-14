@@ -233,6 +233,7 @@ class PhoneTest {
     fun aPhoneOnItsSideKeepsThePhoneLayout() = runDesktopComposeUiTest(880, 360) {
         Locale.setDefault(Locale.ENGLISH)
         setContent { App(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null)) }
+        onNodeWithTag("guide-skip").performClick()
         val field = onNodeWithTag("address").fetchSemanticsNode().boundsInRoot
         assertTrue(field.width > 800f, "the address takes the width of the screen: ${field.width}")
         onNodeWithTag("about").performScrollTo().assertIsDisplayed()

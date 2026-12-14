@@ -23,6 +23,7 @@ import com.vasmarfas.networkhelm.routeros.api.ApiTrapException
 import com.vasmarfas.networkhelm.routeros.api.FakeRouterStream
 import com.vasmarfas.networkhelm.routeros.api.RouterOsClient
 import com.vasmarfas.networkhelm.routeros.api.RouterOsLink
+import com.vasmarfas.networkhelm.routeros.api.TableProgress
 import com.vasmarfas.networkhelm.routeros.console.LINE_LIMIT
 import com.vasmarfas.networkhelm.routeros.console.consoleCall
 import com.vasmarfas.networkhelm.session.SafeMode
@@ -69,6 +70,19 @@ class RouterOsSessionTest {
         val sentence = nextSent()
         assertEquals(words.toList(), sentence.filterNot { it.startsWith(".tag=") })
         return sentence.single { it.startsWith(".tag=") }.substring(5)
+    }
+
+    @Test
+    fun apiUsesRootPingForToolsAndKeepsRomonSeparate() = runTest {
+        val router = FakeRouterStream()
+        val session = session(router, backgroundScope)
+        for ((path, expected) in listOf("tool" to "/ping", "" to "/ping", "tool/romon" to "/tool/romon/ping")) {
+            val replies = async { session.run(MenuPath.parse(path), "ping", mapOf("count" to "1")).toList() }
+            val tag = router.expect(expected, "=count=1")
+            router.reply("!re", "=seq=0", ".tag=$tag")
+            router.reply("!done", ".tag=$tag")
+            assertEquals("0", replies.await().single()["seq"])
+        }
     }
 
     @Test
@@ -122,6 +136,22 @@ class RouterOsSessionTest {
         router.reply("!re", "=uptime=2s", ".tag=$again")
         router.reply("!done", ".tag=$again")
         assertEquals(ListEvent.Snapshot(listOf(Item("", mapOf("uptime" to "2s")))), events.receive())
+    }
+
+    @Test
+    fun aListenEndingWithoutATrapFallsBackToPolling() = runTest {
+        val router = FakeRouterStream()
+        val events = Channel<ListEvent>(Channel.UNLIMITED)
+        backgroundScope.launch { session(router, backgroundScope).watch(MenuPath.parse("ip/address")).collect { events.send(it) } }
+        val listen = router.expect("/ip/address/listen")
+        val print = router.expect("/ip/address/print")
+        router.reply("!done", ".tag=$listen")
+        router.reply("!done", ".tag=$print")
+        assertEquals(ListEvent.Snapshot(emptyList()), events.receive())
+        val next = router.expect("/ip/address/print")
+        router.reply("!re", "=.id=*1", "=interface=eth1", ".tag=$next")
+        router.reply("!done", ".tag=$next")
+        assertEquals(ListEvent.Snapshot(listOf(Item("*1", mapOf("interface" to "eth1")))), events.receive())
     }
 
     @Test
@@ -244,6 +274,19 @@ class RouterOsSessionTest {
     }
 
     @Test
+    fun clearInterfaceMatchersInTheSameRequestAsTheRestOfTheRule() = runTest {
+        val router = FakeRouterStream()
+        val session = session(router, backgroundScope)
+        for (menu in listOf("ip/firewall/mangle", "ipv6/firewall/filter", "ip/firewall/nat", "ipv6/firewall/raw")) {
+            val changes = mapOf("disabled" to "true", "in-interface" to null, "out-interface-list" to "")
+            val set = async { session.set(MenuPath.parse(menu), "*6", changes) }
+            val tag = router.expect("/$menu/set", "=.id=*6", "=disabled=true", "=!in-interface=", "=!out-interface-list=")
+            router.reply("!done", ".tag=$tag")
+            set.await()
+        }
+    }
+
+    @Test
     fun setWritesValuesThenUnsetsEachNull() = runTest {
         val router = FakeRouterStream()
         val session = session(router, backgroundScope)
@@ -303,7 +346,8 @@ class RouterOsSessionTest {
     @Test
     fun aTableThatComesInPortionsTellsItsProgressBeforeTheSnapshot() = runTest {
         val events = RouterOsSession(PortionsLink(), device, capabilities).watch(MenuPath.parse("ip/firewall/address-list")).take(3).toList()
-        assertEquals(listOf(ListEvent.Progress(2_000, 3_000), ListEvent.Progress(3_000, 3_000), ListEvent.Snapshot(listOf(Item("*1", emptyMap())))), events)
+        val first = Item("*1", mapOf("list" to "home"))
+        assertEquals(listOf(ListEvent.Progress(2_000, 3_000, listOf(first)), ListEvent.Progress(3_000, 3_000), ListEvent.Snapshot(listOf(Item("*1", emptyMap())))), events)
     }
 
     @Test
@@ -373,9 +417,9 @@ class RouterOsSessionTest {
     }
 
     private class PortionsLink : RouterOsClient by Link() {
-        override suspend fun table(words: List<String>, progress: suspend (Int, Int) -> Unit): List<Map<String, String>> {
-            progress(2_000, 3_000)
-            progress(3_000, 3_000)
+        override suspend fun table(words: List<String>, progress: TableProgress): List<Map<String, String>> {
+            progress(2_000, 3_000, listOf(mapOf(".id" to "*1", "list" to "home")))
+            progress(3_000, 3_000, emptyList())
             return listOf(mapOf(".id" to "*1"))
         }
 

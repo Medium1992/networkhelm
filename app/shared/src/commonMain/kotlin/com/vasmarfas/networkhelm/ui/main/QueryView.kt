@@ -7,14 +7,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +38,7 @@ import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.duration
+import com.vasmarfas.networkhelm.model.lacks
 import com.vasmarfas.networkhelm.packs.GROUP_LINE
 import com.vasmarfas.networkhelm.packs.PackFallback
 import com.vasmarfas.networkhelm.packs.hides
@@ -77,14 +81,16 @@ private const val LOG_ROWS = 1000
 
 // the console window that a query took the place of, as the window of the tab
 internal fun consoleTab(tab: WindowTab, console: PackFallback) =
-    WindowTab(tab.title, tab.path, console.path, console.labels + console.path.labels, console.form, tab.prefill, tab.recall, tab.start)
+    WindowTab(tab.title, tab.path, console.path, console.labels + console.path.labels, console.form, tab.prefill, tab.recall, tab.start).also { it.samples = tab.samples }
 
 // a router that refuses the query once gives the window back to the console command that the query took the place of
 @Composable
 internal fun QueryView(session: DeviceSession, tab: WindowTab, schema: MenuSchema, onClose: () -> Unit) {
-    var console by remember(tab.path) { mutableStateOf<Pair<WindowTab, MenuSchema>?>(null) }
-    val given = console
-    if (given != null) ConsoleCommandView(session, given.first, given.second) else QueryBody(session, tab, schema, onClose) { console = it }
+    key(tab.path, tab.prefill) {
+        var console by remember { mutableStateOf<Pair<WindowTab, MenuSchema>?>(null) }
+        val given = console
+        if (given != null) ConsoleCommandView(session, given.first, given.second) else QueryBody(session, tab, schema, onClose) { console = it }
+    }
 }
 
 // a query or an action of the router: the request form above, the table of a query or the fields of an action below, and the status of the run in the bar
@@ -95,7 +101,7 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
     val query = pack.native?.query ?: return
     val scope = rememberCoroutineScope()
     val form = remember(tab.path) { FormState().apply { tab.prefill.forEach { (name, value) -> edit(name, value) } } }
-    var rows by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var rows by remember(tab) { mutableStateOf(tab.samples.orEmpty()) }
     val pending = remember { mutableListOf<Item>() }
     var running by remember { mutableStateOf<Job?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -103,8 +109,17 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
     var began by remember { mutableStateOf<TimeMark?>(null) }
     var seconds by remember { mutableLongStateOf(0) }
 
+    val gates = tab.form?.gates { schema.argument(it) != null || it in query.notes }.orEmpty()
+    fun valueOf(name: String) = form.value(name) ?: pack.defaults[name]
+    fun hidden(name: String) = gates.hides(name, ::valueOf) || schema.argument(name)?.depends?.matchesRow(null, ::valueOf) == false
+
+    fun arguments() = form.changes().mapNotNull { (name, value) ->
+        if (value.isNullOrEmpty() || hidden(name)) null else name to value
+    }.toMap()
+
     fun start() {
-        val arguments = form.changes().mapNotNull { (name, value) -> value?.takeIf { it.isNotEmpty() }?.let { name to it } }.toMap()
+        if (running != null) return
+        val arguments = arguments()
         rows = emptyList()
         pending.clear()
         problem = null
@@ -164,10 +179,11 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
     val scrolled = rememberScrollState()
     val density = LocalDensity.current
     val labelColumn = remember(tab.path) { LabelColumn() }
-    val ready = query.required.all { !form.value(it).isNullOrEmpty() }
+    val targets = query.selectedRows || query.request.any { it.kind == "tags" && it.name in query.required }
+    val ready = (!targets || session.device.canWrite && session.device.lacks(tab.path).isEmpty() && query.missingTarget(arguments()) == null) &&
+        query.required.all { hidden(it) || !form.value(it).isNullOrBlank() }
     LaunchedEffect(tab.path) { if (tab.start && ready && !pack.confirm) start() }
 
-    fun valueOf(name: String) = form.value(name) ?: pack.defaults[name]
 
     val inputs: @Composable () -> Unit = {
         Box(Modifier.fillMaxSize()) {
@@ -177,7 +193,6 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 CompositionLocalProvider(LocalLabelColumn provides labelColumn) {
-                    val gates = tab.form?.gates { schema.argument(it) != null || it in query.notes }.orEmpty()
                     for (shown in if (stacked) sections else listOfNotNull(sections.getOrNull(section))) {
                         if (stacked) Text(shown.title, Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).testTag("query-section"), color = palette.muted)
                         var above = false
@@ -193,7 +208,7 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
                                 line = true
                                 continue
                             }
-                            if (gates.hides(field, ::valueOf)) continue
+                            if (hidden(field)) continue
                             if (above && line) GroupLine()
                             above = true
                             line = false
@@ -241,6 +256,16 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
+            if (query.selectedRows) {
+                val value = form.value("id")
+                val ids = remember(value) { value.orEmpty().split(',') }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 112.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    items(ids.size) { index ->
+                        val id = ids[index]
+                        ReadOnlyRow("id", tab.labels, id, title = tab.targetNames[id] ?: tab.labels["id"] ?: "ID")
+                    }
+                }
+            }
             if (sections.size > 1 && !stacked) {
                 TabStrip(sections.map { it.title }, section.coerceAtMost(sections.lastIndex), { section = it }, Modifier.fillMaxWidth().background(palette.raised), under = palette.surface)
             }
@@ -278,9 +303,19 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
             }
         }
         if (asking) {
-            Confirm(query.confirm ?: stringResource(Res.string.query_risky, tab.title), stringResource(Res.string.command_start), onCancel = { asking = false }) {
+            val selected = when {
+                query.selectedRows -> form.value("id").orEmpty().split(',').joinToString("\n") { id ->
+                    tab.targetNames[id]?.let { "$it ($id)" } ?: id
+                }
+                targets -> query.request.filter { it.kind == "tags" && it.name in query.required }.mapNotNull { form.value(it.name) }.joinToString("\n")
+                else -> ""
+            }
+            val listed: (@Composable () -> Unit)? = if (selected.isEmpty()) null else ({
+                Text(selected, Modifier.verticalScroll(rememberScrollState()), style = Theme.type.mono)
+            })
+            Confirm(query.confirm ?: stringResource(Res.string.query_risky, tab.title), stringResource(Res.string.command_start), onCancel = { asking = false }, content = listed) {
                 asking = false
-                start()
+                if (ready) start()
             }
         }
     }

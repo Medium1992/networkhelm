@@ -77,6 +77,19 @@ class ConsoleReplyTest {
     }
 
     @Test
+    fun decimalsKeepTheirExponentAndScaleTheWholeLongRange() {
+        assertEquals("1.2e10", rows("""[{"value":1.2e10}]""").single()["value"])
+        assertEquals("-9223372036854775.808,-0.001,0,1.005", unscaled("${Long.MIN_VALUE},-1,0,1005", 1000))
+    }
+
+    @Test
+    fun anIncompleteDetailViewCannotReplaceThePlainView() {
+        var redundant = false
+        rows("[{\".id\":\"*1\"},{\".id\":\"*2\"}]\n[{\".id\":\"*1\"}]") { redundant = true }
+        assertFalse(redundant)
+    }
+
+    @Test
     fun theTablesOfOneCallAreJoinedByTheirIdsOrTheirPlaces() {
         val joined = rows("[{\".id\":\"*1\",\"chain\":\"input\"},{\".id\":\"*2\",\"chain\":\"forward\"}]\n[{\".id\":\"*2\",\"bytes\":5},{\".id\":\"*3\",\"bytes\":7}]\n")
         assertEquals(

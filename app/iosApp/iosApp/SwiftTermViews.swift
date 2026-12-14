@@ -4,8 +4,8 @@ import UIKit
 
 @MainActor
 final class SwiftTermViews: @preconcurrency TerminalViews {
-    func create(foreground: Int32, background: Int32, scrollback: Int32, keys: @escaping (Data) -> Void, resized: @escaping (KotlinInt, KotlinInt) -> Void) -> any TerminalScreen {
-        SwiftTermScreen(foreground: foreground, background: background, scrollback: Int(scrollback), keys: keys, resized: resized)
+    func create(scrollback: Int32, keys: @escaping (Data) -> Void, resized: @escaping (KotlinInt, KotlinInt) -> Void) -> any TerminalScreen {
+        SwiftTermScreen(scrollback: Int(scrollback), keys: keys, resized: resized)
     }
 }
 
@@ -15,17 +15,21 @@ private final class SwiftTermScreen: NSObject, @preconcurrency TerminalScreen, T
     private let keys: (Data) -> Void
     private let resized: (KotlinInt, KotlinInt) -> Void
 
-    init(foreground: Int32, background: Int32, scrollback: Int, keys: @escaping (Data) -> Void, resized: @escaping (KotlinInt, KotlinInt) -> Void) {
+    init(scrollback: Int, keys: @escaping (Data) -> Void, resized: @escaping (KotlinInt, KotlinInt) -> Void) {
         terminal = TerminalView(frame: .zero, options: TerminalOptions(scrollback: scrollback))
         self.keys = keys
         self.resized = resized
         super.init()
-        terminal.nativeForegroundColor = UIColor(argb: foreground)
-        terminal.nativeBackgroundColor = UIColor(argb: background)
         terminal.terminalDelegate = self
     }
 
     var view: UIView { terminal }
+
+    func colors(foreground: Int32, background: Int32, caret: Int32) {
+        terminal.nativeForegroundColor = UIColor(argb: foreground)
+        terminal.nativeBackgroundColor = UIColor(argb: background)
+        terminal.caretColor = UIColor(argb: caret)
+    }
 
     func show(bytes: Data) {
         terminal.feed(byteArray: ArraySlice(bytes))

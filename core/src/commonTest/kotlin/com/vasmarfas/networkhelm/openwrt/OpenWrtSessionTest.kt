@@ -3,6 +3,8 @@ package com.vasmarfas.networkhelm.openwrt
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.MenuPath
+import com.vasmarfas.networkhelm.model.NodeKind
+import com.vasmarfas.networkhelm.model.ValueType
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.Flow
@@ -11,7 +13,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -65,5 +69,96 @@ class OpenWrtSessionTest {
         val session = session(Router { """{"values":{"lan":"not a section"}}""" })
         val failure = assertFailsWith<DeviceException> { session.get(MenuPath.parse("network/interface"), null) }
         assertEquals(ErrorCategory.Api, failure.category)
+    }
+
+    @Test
+    fun wireguardPeersCanBeManagedThroughNetworkWireguardWildcard() = runTest {
+        val calls = mutableListOf<Pair<String, JsonObject>>()
+        val router = object : Ubus {
+            override suspend fun call(obj: String, method: String, args: JsonObject): JsonObject {
+                calls += "$obj $method" to args
+                val body = when ("$obj $method") {
+                    "uci get" -> """{"values":{""" +
+                        """"lan":{".anonymous":false,".type":"interface",".name":"lan","proto":"static"},""" +
+                        """"vpn18":{".anonymous":false,".type":"interface",".name":"vpn18","proto":"wireguard","listen_port":"51820"},""" +
+                        """"cfg01":{".anonymous":true,".type":"wireguard_vpn18",".name":"cfg01","description":"phone","public_key":"phonekey","allowed_ips":["0.0.0.0/0"],"route_allowed_ips":"1","disabled":"0"}}}"""
+                    "uci add" -> """{"section":"cfg02"}"""
+                    "luci.wireguard getWgInstances" -> """{"vpn18":{"name":"vpn18","public_key":"own","peers":[{"name":"phone","public_key":"phonekey","endpoint":"198.51.100.10:51820","allowed_ips":["0.0.0.0/0"],"latest_handshake":"1792675200","transfer_rx":"1000","transfer_tx":"2000"}]}}"""
+                    "luci getUnixtime" -> """{"result":1792675260}"""
+                    "system info" -> """{"localtime":1792675260}"""
+                    else -> "{}"
+                }
+                return Json.parseToJsonElement(body).jsonObject
+            }
+
+            override suspend fun objects() = setOf("uci", "luci", "luci.wireguard")
+            override fun listen(vararg events: String): Flow<JsonObject> = emptyFlow()
+            override fun subscribe(obj: String): Flow<JsonObject> = emptyFlow()
+        }
+        val session = OpenWrtSession(
+            router, RpcdUci(router),
+            OpenWrtFacts(empty, empty, empty, setOf("uci", "luci", "luci.wireguard"), emptySet(), emptySet(), true),
+            null, encrypted = true,
+        )
+        val peers = MenuPath.parse("network/wireguard_*")
+        assertTrue(session.has(peers))
+
+        val bare = session(Router { """{"values":{"lan":{".anonymous":false,".type":"interface",".name":"lan","proto":"static"}}}""" })
+        assertFalse(bare.has(peers))
+        val uciOnly = session(Router { """{"values":{"vpn18":{".anonymous":false,".type":"interface",".name":"vpn18","proto":"wireguard"}}}""" })
+        assertTrue(uciOnly.has(peers))
+
+        val schema = session.describe(peers)
+        assertEquals(NodeKind.List, schema.kind)
+        assertEquals(listOf("print", "add", "set", "remove", "move"), schema.commands)
+        assertEquals(listOf("vpn18"), schema.argument("interface")?.choices)
+        assertEquals(mapOf("interface" to "vpn18"), schema.prefill)
+        assertTrue(schema.argument("allowed_ips")?.type is ValueType.Many)
+        assertEquals(ValueType.Flag, schema.argument("disabled")?.type)
+        assertEquals(ValueType.Flag, schema.argument("route_allowed_ips")?.type)
+        assertTrue(schema.argument("rx")?.readOnly == true)
+
+        val shown = session.get(peers, "cfg01")
+        assertEquals(
+            listOf("vpn18", "wireguard_vpn18", "phone", "phonekey", "0.0.0.0/0", "198.51.100.10:51820", "1000", "2000"),
+            listOf("interface", ".type", "description", "public_key", "allowed_ips", "endpoint", "rx", "tx").map { shown?.get(it) },
+        )
+
+        val added = session.add(
+            peers,
+            mapOf("interface" to "vpn18", "description" to "laptop", "public_key" to "laptopkey", "allowed_ips" to "10.200.0.3/32", "route_allowed_ips" to "1"),
+        )
+        assertEquals("cfg02", added)
+        val addCall = calls.last { it.first == "uci add" }.second
+        assertEquals("wireguard_vpn18", addCall["type"]?.jsonPrimitive?.content)
+        val addValues = addCall["values"]?.jsonObject
+        assertEquals("laptopkey", addValues?.get("public_key")?.jsonPrimitive?.content)
+        assertEquals(null, addValues?.get("interface"))
+        assertEquals(listOf("10.200.0.3/32"), addValues?.get("allowed_ips")?.jsonArray?.map { it.jsonPrimitive.content })
+
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { session.add(peers, mapOf("public_key" to "k")) }.category)
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { session.add(peers, mapOf("interface" to "lan", "public_key" to "k")) }.category)
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { session.add(peers, mapOf("interface" to "vpn18")) }.category)
+
+        session.set(peers, "cfg01", mapOf("disabled" to "1", "rx" to "999"))
+        val setValues = calls.last { it.first == "uci set" }.second["values"]?.jsonObject
+        assertEquals("1", setValues?.get("disabled")?.jsonPrimitive?.content)
+        assertEquals(null, setValues?.get("rx"))
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { session.set(peers, "cfg01", mapOf("interface" to "wg0")) }.category)
+
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { session.set(peers, "cfg01", mapOf("public_key" to "")) }.category)
+        assertEquals(ErrorCategory.MissingItem, assertFailsWith<DeviceException> { session.remove(peers, listOf("cfg01", "lan")) }.category)
+        assertTrue(calls.none { it.first == "uci delete" })
+        val layer = RouterOsLayer(session)
+        val mapped = MenuPath.parse("interface/wireguard/peers")
+        calls.clear()
+        assertEquals("1000", layer.get(mapped, "cfg01")?.get("rx"))
+        assertEquals(1, calls.count { it.first == "luci.wireguard getWgInstances" })
+        layer.add(mapped, mapOf("interface" to "vpn18", "public-key" to "laptopkey", "allowed-address" to "10.0.0.1/32"))
+        assertEquals(listOf("10.0.0.1/32"), calls.last { it.first == "uci add" }.second["values"]?.jsonObject?.get("allowed_ips")?.jsonArray?.map { it.jsonPrimitive.content })
+        layer.set(mapped, "cfg01", mapOf("disabled" to "false"))
+        assertEquals("0", calls.last { it.first == "uci set" }.second["values"]?.jsonObject?.get("disabled")?.jsonPrimitive?.content)
+        session.remove(peers, listOf("cfg01"))
+        assertEquals("cfg01", calls.last { it.first == "uci delete" }.second["section"]?.jsonPrimitive?.content)
     }
 }

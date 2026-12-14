@@ -10,6 +10,7 @@ import com.vasmarfas.networkhelm.routeros.api.ApiTrapException
 import com.vasmarfas.networkhelm.routeros.api.BigTables
 import com.vasmarfas.networkhelm.routeros.api.RouterOsClient
 import com.vasmarfas.networkhelm.routeros.api.RouterOsLink
+import com.vasmarfas.networkhelm.routeros.api.TableProgress
 import com.vasmarfas.networkhelm.routeros.api.outliving
 import com.vasmarfas.networkhelm.routeros.api.rounds
 import com.vasmarfas.networkhelm.transport.ByteStream
@@ -17,6 +18,7 @@ import com.vasmarfas.networkhelm.transport.closingAfter
 import com.vasmarfas.networkhelm.transport.httpRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,11 +36,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.concurrent.Volatile
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.io.encoding.Base64
 import kotlin.time.Duration.Companion.minutes
 
 // RouterOS gives a REST command 60 seconds, the rest is for the rows to come over a slow link
 private val REQUEST_TIME = 2.minutes
+
+internal class RestLink : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<RestLink>
+}
 
 class RestClient(
     private val host: String,
@@ -54,11 +63,24 @@ class RestClient(
     // every request is a connection of its own, so the link is what the last request found
     private val link = MutableStateFlow(LinkState.Up)
 
-    override suspend fun call(words: List<String>): ApiResult = read(words) { _, _ -> }
+    @Volatile
+    private var generation = RestLink()
 
-    override suspend fun table(words: List<String>, progress: suspend (Int, Int) -> Unit): List<Map<String, String>> = read(words, progress).rows
+    internal val writeContext get() = generation.takeIf { link.value == LinkState.Up }
 
-    private suspend fun read(words: List<String>, progress: suspend (Int, Int) -> Unit): ApiResult {
+    internal suspend fun verifyDevice(id: String?) {
+        val license = answer(listOf("/system/license/print")).rows.firstOrNull()
+        if (id.isNullOrBlank() || (license?.get("software-id") ?: license?.get("system-id")) != id) {
+            generation = RestLink()
+            throw DeviceException(ErrorCategory.Interrupted, "the router license changed")
+        }
+    }
+
+    override suspend fun call(words: List<String>): ApiResult = read(words, null)
+
+    override suspend fun table(words: List<String>, progress: TableProgress): List<Map<String, String>> = read(words, progress).rows
+
+    private suspend fun read(words: List<String>, progress: TableProgress?): ApiResult {
         var ids = emptyList<String>()
         val menu = words.first().takeIf { it.endsWith("/print") && "=count-only=" !in words }
         return tables.read(words, menu, progress, ::answer) { part ->
@@ -73,11 +95,18 @@ class RestClient(
         }
     }
 
+    private fun checkLink(pinned: RestLink?) {
+        if (pinned != null && pinned !== writeContext) throw DeviceException(ErrorCategory.Interrupted, "the REST connection changed")
+    }
+
     private suspend fun answer(words: List<String>): ApiResult {
+        val pinned = currentCoroutineContext()[RestLink]
+        checkLink(pinned)
         val headers = mapOf("Authorization" to authorization, "Content-Type" to "application/json")
         val response = try {
             requests.withPermit {
                 open().closingAfter(REQUEST_TIME) { stream ->
+                    checkLink(pinned)
                     httpRequest(stream, host, "POST", "/rest" + words.first(), headers, arguments(words).toString().encodeToByteArray())
                 }
             }
@@ -109,7 +138,10 @@ class RestClient(
         }
     }
 
-    private fun down() = link.update { if (it == LinkState.Closed) it else LinkState.Reconnecting }
+    private fun down() {
+        generation = RestLink()
+        link.update { if (it == LinkState.Closed) it else LinkState.Reconnecting }
+    }
 
     override fun command(words: List<String>, sent: CompletableDeferred<Unit>?): Flow<ApiReply> = flow {
         if (words.first().endsWith("/listen")) throw ApiTrapException(null, "listen is not available over REST")

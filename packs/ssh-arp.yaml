@@ -18,4 +18,4 @@ forms:
     title: "Neighbour <{address}>"
     tabs:
       - title: General
-        fields: [address, mac-address, interface, status]
+        fields: [address, mac-address, interface, "-", status, complete, dynamic, router]

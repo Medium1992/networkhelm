@@ -10,7 +10,7 @@ Links to the stores and files for every system are on https://networkhelm.vasmar
 
 ### Windows
 
-Run the installer `windows-setup.exe`, or unpack the portable archive `windows-portable.zip` and run `NetworkHelm.exe` in it. The program is also in the Microsoft Store.
+Run `windows-setup.exe` and choose whether to install NetworkHelm or run it without installing. The `/PORTABLE` switch and filenames ending in `-portable.exe` start portable mode directly. You can also unpack `windows-portable.zip` and run `NetworkHelm.exe`. NetworkHelm is also in the Microsoft Store.
 
 If the file has no publisher signature, Windows shows "Windows protected your PC". Press "More info", then "Run anyway".
 
@@ -60,7 +60,7 @@ You can build the app yourself on a Mac with Xcode. Run `tools/ios/build-ssh.sh`
 
 ## First connection
 
-The connection window opens on start.
+Quick start opens once for a new profile. Choose Next to follow the four steps or Skip to use the connection form. Try the RouterOS demo opens a local session without a password. Open Interfaces, then search the device menu for Ping. The demo leaves the address book unchanged. To repeat the tour, open Settings or About and choose Quick start.
 
 1. Type the address of the router. The program checks which ports answer and picks the platform and the protocol by itself.
 2. Type the user and the password.
@@ -131,6 +131,58 @@ A WinBox address book opens in the "Import from WinBox" window: tick the entries
 The button with a terminal icon next to "Import" takes the hosts of an OpenSSH config. On a computer it reads `~/.ssh/config` and the files of its `Include`, on the other platforms it asks for the file and reads no `Include` and `IdentityFile`. Each `Host` without a mask becomes a saved SSH host with its HostName, Port and User, a host without User gets the user of the computer, as in OpenSSH. A hop of ProxyJump comes in as a saved host of its own and stands in "Via (ProxyJump)" of the host behind it: `ProxyJump a,b` reaches the host through `a`, then `b`. The key of IdentityFile becomes the key of the saved host, unless a key was chosen for it before. A host already in the list keeps its own Via and comment. Blocks of `Match` are left out.
 
 "Export" writes the saved routers and their passwords to a file sealed with a master password. Without the master password the file does not open.
+
+### Assistant and MAGI
+
+Click the chat icon above the connection form or on the router toolbar. On a computer the assistant opens on the right. Drag the left edge to resize it. The window button moves the chat into the workspace. You can move, minimize and maximize the window, or dock it again with the side panel icon. Devices has the same controls. On narrow screens the assistant opens as a regular window when connected to a router. Tap Assistant to return to the chat from a diagnostic result.
+
+Create a profile for each key, even with the same provider. Verify the full API URL. For a local OpenAI-compatible service, include /v1/chat/completions. Plain HTTP outside loopback is limited to private IP addresses without a key. Browser access also depends on the server CORS policy. The browser keeps profiles and keys in memory until you reload or close the page.
+
+Load available models or enter their names separated by commas. Enter Azure deployment names manually. Choose the model and supported reasoning level above the conversation. The adjacent button opens generation settings. Switching models takes effect on your next message in the same chat.
+
+On desktop and Android, select ChatGPT, name and save the profile, then choose Sign in with ChatGPT. Authorize plan usage in the system browser. [Availability depends on the plan and workspace](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites). No API key or CLI is required. Load available models to choose one for this account. Leaving the selection blank uses the first listed model. Sign out before deleting a profile. Create a separate profile for another account.
+
+The desktop option "ChatGPT via Codex CLI" uses [Codex CLI](https://developers.openai.com/codex/cli/) on PATH (codex.exe on Windows). Each profile uses a separate directory and sign-in. If you have uninstalled the CLI, you can delete the profile without signing out. This does not revoke account access.
+
+The advisor has no device access. Read only adds subnet and MSS calculators, resource usage, interface names, types and counters. The first page covers up to 32 interfaces. By default the assistant can only access the current tab. Opening chat in a separate router window selects that router. Enable All tabs to share the names of open devices and allow queries across tabs and separate windows.
+
+A new device chat starts in Read and run diagnostics. Review the settings before sending a question. Configuration, platform reference, Context7 on supported platforms and tool windows start enabled. The app remembers disabled options on this device. All tabs and writes require separate opt-in. Try 'ping example.org', then 'run traceroute'. The probe runs on RouterOS or OpenWrt. Review any destination suggested by the model before clicking Run. Opening the results does not repeat the probe. Chat settings let you turn off automatic windows for tables and diagnostic results. Review sent data under the reply.
+
+Include configuration shares IP addresses, routes, DNS and rule fields. Up to 40 RouterOS sections are available. The first overview covers up to 20. Large tables support search and paging. Availability depends on platform and permissions. Do not paste passwords or keys.
+
+Platform reference fetches excerpts from official documentation. If a page is unavailable, you get a link. RouterOS topics and command pages use the [MikroTik manual](https://manual.mikrotik.com/). You can switch from Context7 to Rosetta over HTTP. The documentation search uses a preset topic without your chat or device configuration. You can also attach one UTF-8 TXT or Markdown file up to 2 MB.
+
+Confirm changes shows the target and both values. Apply automatically allows writes on one device until the chat closes. Each answer may update one field. Device name, DNS cache size, interface comments and MTU depend on device permissions, transport and form support. The app reads back each change. If a reply is lost, check History under Devices before retrying. Models cannot execute arbitrary terminal commands.
+
+On a computer, Enter sends and Shift+Enter adds a line. During a request the send button stops the reply. Switching profile, device or scope starts a new chat. Switching devices revokes automatic writes. Changes to other tabs always require confirmation.
+
+Use the clock icon to search, read, resume or delete conversations. Resuming requires the same profile and starts in advisor mode. Local encrypted storage keeps up to 24 chats with up to 24 exchanges per chat. Long chats are truncated. In the browser or without encryption history stays in memory. Choose Temporary chat before the first message to exclude a chat from history. Provider retention policies still apply.
+
+With the EVA theme, save three profiles and enable MAGI. Each profile receives the question and may incur separate charges. Melchior checks evidence, Balthasar assesses risks and Casper reviews maintainability. Two votes decide the recommendation. Writes require three identical proposals and three approvals. A missing reply, disagreement or timeout blocks the write.
+
+Closing the window ends MAGI and revokes device access. Only the selected profile receives the next question.
+
+### Device management
+
+Open Devices from the connection screen or the router toolbar. Choose Sections or tap the current section name on narrow screens. Each row describes a section and opens it. Overview shows meters and Details shows individual values.
+
+Devices opens the Dashboard when the address book has entries. Choose New dashboard to set a group, platform, widget order and sorting. Groups include subgroups. The app saves the dashboard layout locally.
+
+Select one profile in Address book and choose Check 1. With no selection, checks apply to all visible profiles. When a filter hides every selected row, checks are disabled. Check opens up to four background connections at a time and closes each after reading. Monitor repeats the check even when the dashboard is closed. Start monitoring again after restarting the app. Open a profile separately to confirm a new key or certificate or change the password.
+
+Open More to read interfaces and neighbors, save copies or copy a tab-separated report. The app asks before exporting the configuration. The timing includes connecting and reading the data.
+
+When no devices are connected, choose a platform in Connected to open a local demo. The session runs in memory without an address or password. Close it and open Devices again to reset the demo or try another platform.
+
+1. In Address book, filter by folder or address and connect to the visible selection. Up to four connections run at once. Open an entry separately to confirm trust or change a password. Changing a group only updates the address book. A path such as "Office/Floor 2" creates a nested group.
+2. In Connected, select the open devices. Check reads their current state once. Monitor polls selected connections while the app runs. Set the interval and CPU and memory threshold in Alerts. Each device keeps 40 samples in memory. The event log keeps 200 events. Closing the panel leaves polling active.
+3. Network map reads available neighbor tables. Filter by port or address. Select a row to open client details or the source entry. An ARP entry alone does not establish a physical link. Use the client search in Connected to check several devices.
+4. Changes shows the current session journal. Replay supported settings on selected devices of the same platform. Undo needs the original values and a matching target for a list entry. Check each target and the old and new values before confirming. The app verifies each write separately. Read the device again if the connection drops. There is no group rollback.
+5. Backups saves a text export where supported. Compare two exports, an export with one connection, or two live devices of the same platform. Open a copy offline to browse its contents. Exports can omit passwords and files. Keep a native device backup for recovery. The app stores the text in its credential store, which can be on the gateway in a browser. The index includes address, device name, version and time.
+
+Open a client from ARP, DHCP, Wi-Fi and other tables with a client address. The card opens in its own window. Select a source in Overview to open that entry or switch to the field view. A matching address does not identify a person.
+
+The Linux dashboard links to processes, services, storage and logs, subject to installed commands and access rights. Local tools compare IPv4 sets, calculate MTU, MSS and UDP payload, allocate subnets with VLSM and estimate transfer times.
 
 ### RouterOS versions of the saved routers
 
@@ -261,14 +313,14 @@ The view of the menu is switched at the top of the main window: "OpenWrt view", 
 ### OPNsense
 
 1. On the router create an API key: System, Access, Users, the user you need, API keys. A file with the key and the secret is downloaded.
-2. In the program put the key into the "User" field and the secret into "Password". The port is 443.
+2. Select OPNsense and enter the values after `key=` and `secret=` in "API key" and "API secret". The default port is 443.
 
 ### pfSense
 
-It needs the pfSense-pkg-RESTAPI package version 2, without it pfSense does not answer the API. There are two ways to log in:
+Install pfSense-pkg-RESTAPI v2 on the firewall. Select pfSense in NetworkHelm and choose a sign-in method.
 
-- leave "User" empty and put the key from System, REST API, Keys into "Password".
-- give the login and password of a local user.
+- For "X-API-Key", copy the key from System / REST API / Keys into "API key".
+- For "Local account", use the username and password of a local user.
 
 ### VyOS 1.4 and later
 
@@ -983,6 +1035,12 @@ Not tested on a real host: push to a registry, pull from a private registry with
 
 Pick "Other device: SNMP, UPnP". For Linux SSH will do, see [Linux over SSH](#linux-over-ssh). UPnP and TR-064 find a device by port 1900 (a FRITZ!Box has its description on port 49000) and work read-only.
 
+#### MikroTik SwOS
+
+Choose MikroTik SwOS and enter the switch IPv4 address. Open SwOS in browser takes you to the switch over HTTP. Sign in there separately. The app does not pass the community to the browser.
+
+For monitoring, enable SNMP on the switch. Enter the community and connect over UDP 161. Ports shows link state, rates and counters. Hosts lists learned MAC addresses and opens client details. If the switch omits the interface mapping, only the bridge port number is shown. System shows switch details. SNMP writes are disabled. Try `swos.demo` without hardware.
+
 #### SNMP
 
 For SNMP v2c put the community into the "Community" field. Its text is not hidden, the default is `public`, there is no user field. SNMP v3 needs a user name and passwords.
@@ -1068,6 +1126,8 @@ More about the gateway (all options, Docker, a container on a RouterOS router, a
 A router with LuCI can serve the page itself and reach only itself through `/ubus`. Such a page has no terminal and no files. How to set it up is in [server/README.md](server/README.md#directly-on-an-openwrt-router).
 
 ### Demo page
+
+Open `routeros.demo` and choose New Terminal. This local console reads the same sample data as the tables. Try `/interface print`, `/ip address print` or `/ip firewall connection print count-only`. Enter `?` for the full list. The console cannot change settings or contact a router.
 
 https://networkhelm.vasmarfas.com/ shows the interface on made-up routers and a made-up Linux host. It has no gateway, and a page in a browser can do only HTTP, so it cannot reach most real routers.
 
@@ -1161,6 +1221,8 @@ The frequency field in the wireless, wifi and CAPsMAN windows of RouterOS has a 
 
 Any number of a table or a form can be drawn over time.
 
+Use the line menu to show sample points, switch to a stepped line or set an upper limit. Clear the field to remove the limit. The chart template saves these settings. Hover over the chart to read the values at a specific time.
+
 - "Chart" in the menu of a number cell of a table (the right mouse button on the cell) opens a panel of charts with the values of the selected rows. The chart button beside a number of a form does the same for that field, on a touch screen too.
 - While a panel is open, "Add to <panel>" puts the value onto it as a new chart, and "Add to the chart <chart>" onto a chart it has. A panel takes the values of any router whose tab is open.
 - The "Charts" button in the toolbar of the router window opens an empty panel. On a phone a panel opens with the chart button of a form.
@@ -1172,6 +1234,10 @@ The values are read once a second, the list on the panel sets 1 to 60 seconds. O
 "Pause" stops the view, the recording goes on. The view shows 1 min, 10 min, 1 h or everything, the buttons zoom in and out. "Mark" puts a text on the time scale, for example where a change was made.
 
 "Save as template" in "Templates" keeps the lines of the panel by table, field and row name, and "Open <template>" opens the same values on any router. "Export" saves the panel as a picture (PNG), a table (CSV) or data (JSON). The line of a disconnected router stands still, and on a router without the row of a template the line says "The router has no <row>".
+
+## Grouping a table
+
+Open the table tools and select "Group by field". For example, group Connections by protocol or DHCP leases by server. Pick "No grouping" to restore the original order before moving rules. Custom groups appear when the table finishes loading. Saving a view keeps the selected field.
 
 ## Copying rows as commands
 
@@ -1187,13 +1253,14 @@ A command carries only the fields a row has: not empty, not the default and not 
 
 ### Themes
 
-The "Theme" list in the settings has three themes:
+The settings include four built-in themes.
 
 | Theme | What it is |
 | --- | --- |
 | Modern | the default. Flat controls and the layout of WinBox 4 |
 | Legacy | follows WinBox 3: raised buttons, tabs in a frame. It stays light until dark is picked in "Look" |
 | Material | made after Material Design 3: pill buttons, rounded windows with a thin border, a tonal highlight of the current item, the title of the active window in a shade of the accent. Table rows are 26 dp against 24 in Modern, fields and window titles 32 dp |
+| EVA | angled tabs, high contrast borders and chart grids. The chat includes MAGI mode for three profiles |
 
 "Look" picks light, dark or "As the system". Modern and Material follow the system until the look is changed.
 
@@ -1206,6 +1273,16 @@ The "Theme" list in the settings has three themes:
 The sizes are made for a mouse. On a touch screen, that is on a phone, a tablet or a foldable, any theme grows to 48 dp for a finger. In a narrow window with a mouse the controls grow to 40 dp. "Table rows" in the same settings add up to 8 dp to each table row or take 2 away.
 
 The "Density" list in the same settings changes the table rows, menus, fields, window titles and toolbars of any theme. "Compact" makes them 4 dp lower, but not lower than a line of text, puts the fields of a form closer and makes the controls of a touch screen 40 dp, "Spacious" 4 dp higher, with 56 dp on a touch screen and 48 dp in a narrow window with a mouse. "Automatic" gives a phone, that is a touch screen narrower than 600 dp or lower than 480 dp, the 40 dp controls of "Compact" with the rows of "Normal", and elsewhere it is "Normal".
+
+### Table tools
+
+Open the three dots next to the search field in a list window.
+
+- "Saved views" keeps the search, filters, columns, widths, sort order and grouping on this device. The view applies to the same table on other routers. Filters are plain text. If a filter field is missing, the current view stays in place.
+- "Table changes" keeps one snapshot in the open table. Wait for a complete read and click "Freeze". Click "Compare" after the next update. This compares the rows received from the router before local filters, matching on row ID. A new ID counts as a new record. Only known fields participate. Timers, counters and credentials stay out.
+- "Load times" shows the first rows and the full response separately. The copied report contains the app version, available protocol name, timings and counts. Times are measured on the client.
+- On RouterOS, select a single DHCP lease, ARP entry, bridge host or wireless registration and open "Client details". It uses the MAC address first, then the IP address if there is no MAC. Cached results show their age. Click "Read again" to refresh or click a row to open the corresponding list with a filter.
+- "Where used" checks Bridge Ports, VLAN, Interface Lists, IP Addresses, DHCP Server and DHCP Client. An unavailable section may contain more references. Scripts and other fields are outside this check. Opening this tool from a removal prompt cancels the removal.
 
 ### Tables and menus
 
@@ -1230,7 +1307,7 @@ A window keeps what it had, the typed text and the tab, when the device is folde
 
 ### Drawing without the graphics card
 
-On Windows, macOS and Linux the "Draw without the graphics card" setting gives the drawing of windows to the processor. With ten windows open the program took 450 MB instead of 624 MB and nothing on the graphics card, and spent a third more processor time. The setting works after a restart of the program. Builds marked legacy always draw this way.
+Windows, macOS and Linux select a renderer automatically. For graphics driver issues, turn on "Software rendering (CPU)" near the theme selector in Settings and restart the app. Turn it off and restart to restore automatic selection. Software rendering can reduce memory use and slow down scrolling in wide tables. Specifying a renderer at startup hides this setting. Legacy builds use compatibility mode.
 
 ### Tabs of other routers
 

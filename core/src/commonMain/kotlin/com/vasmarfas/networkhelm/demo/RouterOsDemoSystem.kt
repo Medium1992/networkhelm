@@ -168,10 +168,10 @@ private fun DemoBuilder.systemSettingsDemo() {
 
 private fun DemoBuilder.systemHistoryDemo() {
     list("system/history", writable = false) {
-        row("time=2026-10-30 21:15:07", "action=identity changed", "by=admin", "policy=write", "undo=/system/identity/set name=MikroTik", "redo=/system/identity/set name=demo-hap", "undoable=true", "redoable=false", "floating-undo=false")
-        row("time=2026-10-31 09:44:02", "action=dhcp lease changed", "by=admin", "policy=write", "undo=/ip/dhcp-server/lease/set numbers=*2 !comment", "redo=/ip/dhcp-server/lease/set numbers=*2 comment=printer", "undoable=true", "redoable=false", "floating-undo=false")
-        row("time=2026-10-31 09:47:31", "action=simple queue changed", "by=admin", "policy=write", "undo=/queue/simple/set numbers=*3 max-limit=50M/200M", "redo=/queue/simple/set numbers=*3 max-limit=100M/300M", "undoable=true", "redoable=false", "floating-undo=false")
-        row("time=2026-10-31 09:58:44", "action=dns static added", "by=admin", "policy=write", "undo=/ip/dns/static/remove numbers=*4", "redo=/ip/dns/static/add name=files.lan cname=nas.lan ttl=1d type=CNAME", "undoable=true", "redoable=false", "floating-undo=false")
+        row("time=2026-10-30 21:15:07", "action=identity changed", "by=admin", "policy=write", "undo=/system/identity/set name=MikroTik", "redo=/system/identity/set name=demo-hap", "undoable=false", "redoable=false", "floating-undo=false")
+        row("time=2026-10-31 09:44:02", "action=dhcp lease changed", "by=admin", "policy=write", "undo=/ip/dhcp-server/lease/set numbers=*2 !comment", "redo=/ip/dhcp-server/lease/set numbers=*2 comment=printer", "undoable=false", "redoable=false", "floating-undo=false")
+        row("time=2026-10-31 09:47:31", "action=simple queue changed", "by=admin", "policy=write", "undo=/queue/simple/set numbers=*3 max-limit=50M/200M", "redo=/queue/simple/set numbers=*3 max-limit=100M/300M", "undoable=false", "redoable=false", "floating-undo=false")
+        row("time=2026-10-31 09:58:44", "action=dns static added", "by=admin", "policy=write", "undo=/ip/dns/static/remove numbers=*4", "redo=/ip/dns/static/add name=files.lan cname=nas.lan ttl=1d type=CNAME", "undoable=false", "redoable=false", "floating-undo=false")
     }
 }
 

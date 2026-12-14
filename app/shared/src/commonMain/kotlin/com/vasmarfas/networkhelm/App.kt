@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -48,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Network
 import com.composables.icons.lucide.Package
 import com.composeunstyled.Text
 import com.vasmarfas.networkhelm.app.BackgroundTabs
@@ -59,11 +61,15 @@ import com.vasmarfas.networkhelm.app.defaultMemoryLimit
 import com.vasmarfas.networkhelm.app.usedMemory
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.packs.MenuEntry
+import com.vasmarfas.networkhelm.packs.bundledMenu
+import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.ui.about.AboutDialog
+import com.vasmarfas.networkhelm.ui.about.StartGuide
 import com.vasmarfas.networkhelm.ui.about.appIcon
 import com.vasmarfas.networkhelm.ui.connect.ConnectScreen
 import com.vasmarfas.networkhelm.ui.connect.ConnectState
 import com.vasmarfas.networkhelm.ui.connect.RouterVersionsDialog
+import com.vasmarfas.networkhelm.ui.fleet.showDevice
 import com.vasmarfas.networkhelm.ui.connect.SavedTree
 import com.vasmarfas.networkhelm.ui.connect.TrustDialog
 import com.vasmarfas.networkhelm.ui.connect.problemText
@@ -103,8 +109,10 @@ import com.vasmarfas.networkhelm.ui.theme.TouchMetrics
 import com.vasmarfas.networkhelm.ui.tools.ToolsDialog
 import com.vasmarfas.networkhelm.ui.tools.wifiStacks
 import com.vasmarfas.networkhelm.ui.workspace.resizeIcon
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import networkhelm.app.shared.generated.resources.connect_hosts
 import networkhelm.app.shared.generated.resources.snippets_edit
 import networkhelm.app.shared.generated.resources.snippets_everywhere
@@ -113,6 +121,7 @@ import networkhelm.app.shared.generated.resources.snippets_no_console
 import networkhelm.app.shared.generated.resources.snippets_run_hint
 import networkhelm.app.shared.generated.resources.snippets_title
 import networkhelm.app.shared.generated.resources.versions_title
+import networkhelm.app.shared.generated.resources.fleet_title
 import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
 import networkhelm.app.shared.generated.resources.main_connect_another
@@ -141,7 +150,8 @@ fun ShellTheme(shell: Shell, relocalize: Boolean = true, content: @Composable ()
         UiDensity.Spacious -> 4.dp
         else -> 0.dp
     }
-    val theme = shell.settings.drawnTheme().let { file ->
+    val file = shell.settings.drawnTheme()
+    val theme = remember(file, step, settings.rowSpacing) {
         val least = (file.fontSize + 7).dp
         fun Dp.stepped() = if (step < 0.dp) maxOf(this + step, minOf(this, least)) else this + step
         file.copy(metrics = file.metrics.run { copy(row = row.stepped() + settings.rowSpacing.dp, menuItem = menuItem.stepped(), control = control.stepped(), title = title.stepped(), toolbar = toolbar.stepped()) })
@@ -156,8 +166,20 @@ fun ShellTheme(shell: Shell, relocalize: Boolean = true, content: @Composable ()
 // shown: false while the window of the desktop that holds the app is not on the screen yet, the routers come once it is
 @Composable
 fun App(shell: Shell, tabsInTitle: Boolean = false, shown: Boolean = true) {
-    LaunchedEffect(shell) { shell.settings.load() }
-    LaunchedEffect(shell) { shell.saved.load() }
+    LaunchedEffect(shell) { shell.loadSettings() }
+    LaunchedEffect(shell) {
+        var first = true
+        snapshotFlow { shell.routers.getOrNull(shell.selected) == null }.collect { connecting ->
+            if (first || connecting) shell.saved.load()
+            first = false
+        }
+    }
+    if (shown) LaunchedEffect(shell) {
+        withContext(Dispatchers.Default) {
+            bundledPacks()
+            bundledMenu()
+        }
+    }
     LaunchedEffect(shell) { shell.snippets.load() }
     LaunchedEffect(shell) { shell.dockerTemplates.load() }
     LaunchedEffect(shell) { shell.synchronisation.run() }
@@ -241,17 +263,18 @@ private fun Routers(shell: Shell, tabsInTitle: Boolean) {
             }
         }
     }
+    val modal = (tab != null && shell.questions.question != null) || shell.about || nardy || shell.settingsShown || shell.toolsShown ||
+        (shell.accessShown && shell.services.browserAccess != null) || shell.searchShown || shell.versionsShown || shell.syncShown || shell.snippetsShown ||
+        shell.syncQuestions.question != null || shell.guideShown
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(Theme.palette.workspace)) {
+        ToolArea(shell) {
             if (shell.routers.isNotEmpty() && !tabsInTitle) {
                 Row(Modifier.fillMaxWidth().background(Theme.palette.raised)) { RouterTabs(shell) }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 // the routers stay composed under the connection screen, so the tabs kept read on
-                if (shell.routers.isNotEmpty()) Shown(tab != null) { RouterArea(shell, tab) }
+                if (shell.routers.isNotEmpty()) Shown(tab != null) { RouterArea(shell, tab, active = tab != null && !modal) }
                 if (tab == null) {
-                    // another copy of the app may have saved routers since this one read the list
-                    LaunchedEffect(Unit) { shell.saved.load() }
                     ConnectScreen(
                         shell.services,
                         shell.saved,
@@ -262,9 +285,17 @@ private fun Routers(shell: Shell, tabsInTitle: Boolean) {
                         onSettings = { shell.settingsShown = true },
                         onTools = { shell.toolsShown = true },
                         onVersions = { shell.versionsShown = true },
+                        onFleet = { shell.showFleet() },
+                        onAssistant = { shell.showAssistant() },
                         probe = settings.probe,
                         picked = shell.picked,
                         onPicked = { shell.picked = null },
+                        onLogin = { protocol, duration ->
+                            shell.routers.lastOrNull()?.recall?.let {
+                                it.access = protocol
+                                it.loginMs = duration
+                            }
+                        },
                     ) { session, address, login ->
                         shell.add(session, address, login)
                     }
@@ -272,7 +303,10 @@ private fun Routers(shell: Shell, tabsInTitle: Boolean) {
             }
         }
         if (tab != null) shell.questions.question?.let { TrustDialog(it) }
-        if (shell.about) AboutDialog(onNardy = {
+        if (shell.about) AboutDialog(onGuide = {
+            shell.about = false
+            shell.guideStep = 0
+        }, onNardy = {
             shell.about = false
             if (tab == null) nardy = true else tab.open(MenuEntry(nardyTitle, window = NARDY_WINDOW))
         }) { shell.about = false }
@@ -281,6 +315,9 @@ private fun Routers(shell: Shell, tabsInTitle: Boolean) {
             SettingsDialog(shell.settings, shell.services.browserAccess, onBrowserAccess = {
                 shell.settingsShown = false
                 shell.accessShown = true
+            }, onGuide = {
+                shell.settingsShown = false
+                shell.guideStep = 0
             }, onSync = if (shell.services.syncLock == null) null else ({
                 shell.settingsShown = false
                 shell.syncShown = true
@@ -288,16 +325,25 @@ private fun Routers(shell: Shell, tabsInTitle: Boolean) {
         }
         if (shell.toolsShown) ToolsDialog(router = tab?.session?.takeIf { it.device.platform == Platform.RouterOs && wifiStacks(it.device.packages).isNotEmpty() }) { shell.toolsShown = false }
         if (shell.accessShown) shell.services.browserAccess?.let { BrowserAccessDialog(it) { shell.accessShown = false } }
-        if (shell.searchShown) RouterSearchDialog(shell.search, shell.routers, shell::open) { shell.searchShown = false }
+        if (shell.searchShown) {
+            val active = shell.routers + shell.apart
+            RouterSearchDialog(shell.search, shell.searchScope?.filter { it in active } ?: active, shell::open, onClient = { router ->
+                shell.showDevice(router)
+            }) {
+                shell.searchShown = false
+                shell.searchScope = null
+            }
+        }
         if (shell.versionsShown) RouterVersionsDialog(shell.versions, shell.saved, shell.tables) { shell.versionsShown = false }
         if (shell.syncShown) SyncDialog(shell.synchronisation, onClose = { shell.syncShown = false })
         if (shell.snippetsShown) SnippetLibrary(shell.snippets) { shell.snippetsShown = false }
+        shell.guideStep?.let { StartGuide(shell, it) }
         shell.syncQuestions.question?.let { TrustDialog(it) }
     }
 }
 
 @Composable
-private fun RouterArea(shell: Shell, tab: RouterTab?) {
+private fun RouterArea(shell: Shell, tab: RouterTab?, active: Boolean) {
     val compact = LocalCompact.current
     // the panel and its button come with the first saved router
     val listed = shell.saved.routers.collectAsState().value.isNotEmpty()
@@ -320,6 +366,9 @@ private fun RouterArea(shell: Shell, tab: RouterTab?) {
                                 onTools = { shell.toolsShown = true },
                                 onSecure = if (each.login != null) { { shell.secure(each) } } else null,
                                 onSearch = { shell.searchShown = true },
+                                onFleet = { shell.showFleet() },
+                                onAssistant = { shell.showAssistant() },
+                                alerts = shell.fleetAlerts,
                                 others = (shell.routers + shell.apart).filter { it !== each && it.session.device.platform == each.session.device.platform },
                                 release = shell.release,
                                 leaves = shell.leaving === each,
@@ -332,6 +381,7 @@ private fun RouterArea(shell: Shell, tab: RouterTab?) {
                                         ui.launch { shell.settings.arrange { it.copy(connectionPanel = !(it.connectionPanel ?: wide)) } }
                                     }
                                 }),
+                                active = active && each === tab && !(listed && compact && shell.connectionsShown),
                             )
                         }
                     }
@@ -356,20 +406,25 @@ fun ApartRouter(shell: Shell, tab: RouterTab) {
             CompositionLocalProvider(LocalCompact provides compact) {
                 TouchMetrics(touchTarget) {
                     HintHost {
-                        MainScreen(
-                            tab,
-                            onDisconnect = { shell.disconnect(tab) },
-                            onDetach = { window -> shell.detach(tab, window) },
-                            onAbout = { shell.about = true },
-                            onSettings = { shell.settingsShown = true },
-                            onTools = { shell.toolsShown = true },
-                            onSecure = if (tab.login != null) { { shell.secure(tab) } } else null,
-                            onSearch = { shell.searchShown = true },
-                            others = (shell.routers + shell.apart).filter { it !== tab && it.session.device.platform == tab.session.device.platform },
-                            release = shell.release,
-                            leaves = shell.leaving === tab,
-                            onStay = shell::stay,
-                        )
+                        ToolArea(shell, tab) {
+                            MainScreen(
+                                tab,
+                                onDisconnect = { shell.disconnect(tab) },
+                                onDetach = { window -> shell.detach(tab, window) },
+                                onAbout = { shell.about = true },
+                                onSettings = { shell.settingsShown = true },
+                                onTools = { shell.toolsShown = true },
+                                onSecure = if (tab.login != null) { { shell.secure(tab) } } else null,
+                                onSearch = { shell.searchShown = true },
+                                onFleet = { shell.showFleet(tab) },
+                                onAssistant = { shell.showAssistant(tab) },
+                                alerts = shell.fleetAlerts,
+                                others = (shell.routers + shell.apart).filter { it !== tab && it.session.device.platform == tab.session.device.platform },
+                                release = shell.release,
+                                leaves = shell.leaving === tab,
+                                onStay = shell::stay,
+                            )
+                        }
                     }
                 }
             }
@@ -387,7 +442,7 @@ private fun keptTabs(shell: Shell, front: RouterTab?): List<RouterTab> = when (s
 
 // what stays composed, with its effects running, while it is not shown: it is laid out, drawn and seen by accessibility only when shown
 @Composable
-private fun Shown(shown: Boolean, content: @Composable () -> Unit) {
+internal fun Shown(shown: Boolean, content: @Composable () -> Unit) {
     Layout({ Box(if (shown) Modifier else Modifier.clearAndSetSemantics {}) { content() } }) { measurables, constraints ->
         val placeable = if (shown) measurables.single().measure(constraints) else null
         layout(placeable?.width ?: constraints.minWidth, placeable?.height ?: constraints.minHeight) { placeable?.place(0, 0) }
@@ -407,6 +462,7 @@ private fun Connections(shell: Shell, modifier: Modifier) {
     Column(modifier.background(palette.surface).testTag("connections-panel")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TabStrip(listOf(stringResource(Res.string.connect_hosts), stringResource(Res.string.snippets_title)), page, { page = it }, Modifier.weight(1f).testTag("connections-tabs"))
+            IconButton(Lucide.Network, stringResource(Res.string.fleet_title), { shell.showFleet() }, Modifier.testTag("connections-fleet"))
             IconButton(Lucide.Package, stringResource(Res.string.versions_title), { shell.versionsShown = true }, Modifier.testTag("connections-versions"))
         }
         if (page == 0) {

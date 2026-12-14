@@ -152,6 +152,13 @@ class InspectSchema(
     private val asking = HashMap<String, Mutex>()
     private val live = HashMap<String, Pair<TimeMark, List<Map<String, String>>>>()
 
+    suspend fun has(path: MenuPath): Boolean {
+        val parent = path.parent ?: return true
+        val name = path.segments.last()
+        val shape = shape(parent)
+        return name in shape.submenus || name in shape.commands
+    }
+
     suspend fun outline(path: MenuPath): MenuSchema {
         val shape = shape(path)
         return when {
@@ -228,9 +235,10 @@ class InspectSchema(
     }
 
     suspend fun forget() {
-        saving?.cancel()
         writing.withLock {
             lock.withLock {
+                saving?.cancel()
+                saving = null
                 answers = null
                 unsaved = false
                 live.clear()
@@ -240,7 +248,10 @@ class InspectSchema(
     }
 
     suspend fun flush() {
-        saving?.cancel()
+        lock.withLock {
+            saving?.cancel()
+            saving = null
+        }
         save()
     }
 
@@ -328,20 +339,22 @@ class InspectSchema(
     private suspend fun answers() = answers ?: cache.load(build).toMutableMap().also { answers = it }
 
     private suspend fun changed() {
-        lock.withLock { unsaved = true }
         val waiting = scope
-        if (waiting == null) {
-            save()
-        } else if (saving?.isActive != true) {
-            saving = waiting.launch {
-                delay(SAVE_AFTER)
-                save()
+        lock.withLock {
+            unsaved = true
+            if (waiting != null && saving?.isActive != true) {
+                saving = waiting.launch {
+                    delay(SAVE_AFTER)
+                    save()
+                }
             }
         }
+        if (waiting == null) save()
     }
 
     private suspend fun save() = writing.withLock {
         val fresh = lock.withLock {
+            saving = null
             if (!unsaved) return@withLock null
             unsaved = false
             answers().toMap()

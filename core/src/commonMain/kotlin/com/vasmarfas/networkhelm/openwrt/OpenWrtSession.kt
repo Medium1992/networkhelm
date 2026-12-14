@@ -99,6 +99,7 @@ class OpenWrtSession(
             else -> {
                 val (config, type) = section(path)
                 val all = uci.sections(config)
+                if (isWireguardPeers(path)) return@deviceErrors describeWireguardPeers(path, all)
                 val sections = all.filter { typed(it, type) }
                 // the handlers of the protocols give the forms of an interface and the types of their options, and are asked once for both
                 val handlers = if (config == "network" && type == "interface") ubus.call("network", "get_proto_handlers") else null
@@ -147,8 +148,11 @@ class OpenWrtSession(
     }
 
     // the menu asks only whether a config is there, without the forms of LuCI and the choices that describe reads
-    override suspend fun has(path: MenuPath): Boolean =
-        live.has(path) || tools.schema(path) != null || path.segments.isEmpty() || path.segments.size <= 2 && present { deviceErrors { uci.sections(path.segments[0]) } }
+    override suspend fun has(path: MenuPath): Boolean = when {
+        path.segments.firstOrNull() == "status" -> live.has(path)
+        isWireguardPeers(path) -> hasWireguard()
+        else -> live.has(path) || tools.schema(path) != null || path.segments.isEmpty() || path.segments.size <= 2 && present { deviceErrors { uci.sections(path.segments[0]) } }
+    }
 
     override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> =
         ((if (live.has(path)) live.follow(path) { polled(path, filter) } else null) ?: polled(path, filter)).catch { throw it.toDeviceException() }
@@ -171,28 +175,49 @@ class OpenWrtSession(
 
     override suspend fun add(path: MenuPath, values: Map<String, String>): String = deviceErrors {
         if (live.has(path)) return@deviceErrors live.add(path, values)
-        val (config, type) = section(path)
-        val written = (values - NAME).filterValues { it.isNotEmpty() }
-        val lists = lists(path, written, null)
+        val (config, raw) = section(path)
+        val peer = isWireguardPeers(path)
+        val network = if (peer) uci.sections(config) else emptyList()
+        val type = if (peer) {
+            val iface = values["interface"]?.takeIf { it.isNotEmpty() } ?: required("interface")
+            if (iface !in wireguardInterfaces(network)) throw DeviceException(ErrorCategory.ArgumentValue, "interface: $iface is no interface")
+            if (values["public_key"].isNullOrBlank()) required("public_key")
+            "$WIREGUARD_PREFIX$iface"
+        } else {
+            raw
+        }
+        val skip = if (peer) WIREGUARD_SYNTHETIC else setOf(NAME)
+        val written = (values - skip).filterValues { it.isNotEmpty() }
+        val lists = lists(if (peer) describeWireguardPeers(path, network) else describe(path), written, null)
         uci.add(config, type, values[NAME], (written - lists).toMap(), written.filterKeys { it in lists }.mapValues { it.value.split(LIST) })
     }.also { edited() }
 
     override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) = deviceErrors {
         if (live.has(path)) return@deviceErrors live.set(path, id ?: throw DeviceException(ErrorCategory.MissingItem, "$path has no settings"), changes)
         val (config, _) = section(path)
+        val peer = isWireguardPeers(path)
+        if (peer && "interface" in changes) throw DeviceException(ErrorCategory.ArgumentValue, "a peer stays on its interface here: OpenWrt keeps it in a section of that interface")
+        if (peer && "public_key" in changes && changes["public_key"].isNullOrBlank()) required("public_key")
         val name = id ?: items(path, null).firstOrNull()?.id ?: throw DeviceException(ErrorCategory.MissingItem, "$path has no section")
-        val written = changes.mapNotNull { (option, value) -> value?.takeIf { it.isNotEmpty() }?.let { option to it } }.toMap() - NAME
-        val section = uci.sections(config).firstOrNull { it.name == name }
-        val lists = lists(path, written, section)
+        val skip = if (peer) WIREGUARD_SYNTHETIC else setOf(NAME)
+        val written = changes.mapNotNull { (option, value) -> value?.takeIf { it.isNotEmpty() }?.let { option to it } }.toMap() - skip
+        val all = uci.sections(config)
+        val section = all.firstOrNull { it.name == name }
+        if (peer && section?.type?.startsWith(WIREGUARD_PREFIX) != true) throw DeviceException(ErrorCategory.MissingItem, name)
+        val lists = lists(if (peer) describeWireguardPeers(path, all) else describe(path), written, section)
         if (written.isNotEmpty()) uci.set(config, name, written - lists, written.filterKeys { it in lists }.mapValues { it.value.split(LIST) })
         // rpcd answers NOT_FOUND for an option the section does not have, which is unset already
-        val removed = changes.filterValues { it.isNullOrEmpty() }.keys.filter { section == null || it in section.options || it in section.lists }
+        val removed = (changes.filterValues { it.isNullOrEmpty() }.keys - skip).filter { section == null || it in section.options || it in section.lists }
         if (removed.isNotEmpty()) uci.delete(config, name, removed)
     }.also { edited() }
 
     override suspend fun remove(path: MenuPath, ids: List<String>) = deviceErrors {
         if (live.has(path)) return@deviceErrors live.remove(path, ids)
         val (config, _) = section(path)
+        if (isWireguardPeers(path)) {
+            val peers = uci.sections(config).filter { it.type.startsWith(WIREGUARD_PREFIX) }.map { it.name }.toSet()
+            ids.firstOrNull { it !in peers }?.let { throw DeviceException(ErrorCategory.MissingItem, it) }
+        }
         ids.forEach { uci.delete(config, it) }
     }.also { edited() }
 
@@ -240,21 +265,97 @@ class OpenWrtSession(
     }
 
     private suspend fun items(path: MenuPath, filter: Filter?): List<Item> {
-        val items = if (live.has(path)) {
-            live.read(path)
-        } else {
-            val (config, type) = section(path)
-            uci.sections(config).filter { typed(it, type) }.map { section ->
-                val values = section.options + section.lists.mapValues { it.value.joinToString(LIST) } +
-                    if (type.endsWith('*')) mapOf(TYPE to section.type) else emptyMap()
-                Item(section.name, if (section.anonymous) values else values + (NAME to section.name))
+        val items = when {
+            live.has(path) -> live.read(path)
+            isWireguardPeers(path) -> wireguardPeers()
+            else -> {
+                val (config, type) = section(path)
+                uci.sections(config).filter { typed(it, type) }.map { section ->
+                    val values = section.options + section.lists.mapValues { it.value.joinToString(LIST) } +
+                        if (type.endsWith('*')) mapOf(TYPE to section.type) else emptyMap()
+                    Item(section.name, if (section.anonymous) values else values + (NAME to section.name))
+                }
             }
         }
         return items.filter { filter?.matches(it) != false }
     }
 
-    private suspend fun lists(path: MenuPath, values: Map<String, String>, section: UciSection?): Set<String> {
-        val schema = describe(path)
+    private fun isWireguardPeers(path: MenuPath) = path.segments.size == 2 && path.segments[0] == "network" && path.segments[1] == WIREGUARD_PEERS
+
+    private fun wireguardInterfaces(sections: List<UciSection>) = sections.filter { it.type == "interface" && it.options["proto"] == "wireguard" }.map { it.name }
+
+    private suspend fun hasWireguard(): Boolean = live.has(WIREGUARD_STATUS) || try {
+        deviceErrors { uci.sections("network").any { (it.type == "interface" && it.options["proto"] == "wireguard") || it.type.startsWith(WIREGUARD_PREFIX) } }
+    } catch (e: DeviceException) {
+        if (e.category != ErrorCategory.MissingItem) throw e
+        false
+    }
+
+    private fun describeWireguardPeers(path: MenuPath, all: List<UciSection>): MenuSchema {
+        val interfaces = wireguardInterfaces(all)
+        val sections = all.filter { it.type.startsWith(WIREGUARD_PREFIX) }
+        val base = listOf(
+            Argument("interface", ValueType.Enumeration(), interfaces, fixed = true, label = "Interface"),
+            Argument("description", ValueType.Text(), label = "Description"),
+            Argument("public_key", ValueType.Text(), label = "Public Key"),
+            Argument("private_key", ValueType.Secret, label = "Private Key"),
+            Argument("preshared_key", ValueType.Secret, label = "Preshared Key"),
+            Argument("allowed_ips", ValueType.Many(ValueType.Text(), LIST), label = "Allowed IPs"),
+            Argument("route_allowed_ips", ValueType.Flag, default = "0", label = "Route Allowed IPs"),
+            Argument("endpoint_host", ValueType.Text(), label = "Endpoint Host"),
+            Argument("endpoint_port", ValueType.Integer(1, 65535), label = "Endpoint Port"),
+            Argument("persistent_keepalive", ValueType.Integer(0, 65535), label = "Persistent Keepalive"),
+            Argument("disabled", ValueType.Flag, default = "0", label = "Disabled"),
+            Argument("endpoint", ValueType.Text(), readOnly = true, label = "Current Endpoint"),
+            Argument("last-handshake", ValueType.Text(), readOnly = true, label = "Last Handshake"),
+            Argument("rx", ValueType.Text(), readOnly = true, label = "Rx"),
+            Argument("tx", ValueType.Text(), readOnly = true, label = "Tx"),
+        )
+        val known = base.map { it.name }.toSet() + setOf(NAME, TYPE)
+        val extra = sections.flatMap { it.options.keys + it.lists.keys }.distinct().filterNot { it in known }.map { name ->
+            val argument = uciSwitch(name, sections.mapNotNull { it.options[name] })
+                ?: Argument(name, if (sections.any { name in it.lists }) ValueType.Many(ValueType.Text(), LIST) else ValueType.Text())
+            argument.copy(optional = true)
+        }
+        return MenuSchema(
+            path,
+            NodeKind.List,
+            emptyList(),
+            listOf("print", "add", "set", "remove", "move"),
+            base + extra,
+            prefill = interfaces.singleOrNull()?.let { mapOf("interface" to it) }.orEmpty(),
+        )
+    }
+
+    private suspend fun wireguardPeers(): List<Item> {
+        val status = if (live.has(WIREGUARD_STATUS)) {
+            try {
+                live.read(WIREGUARD_STATUS).associateBy { "${it["interface"]} ${it["public-key"]}" }
+            } catch (e: UbusException) {
+                if (e.status != UbusStatus.NOT_FOUND && e.status != UbusStatus.METHOD_NOT_FOUND && e.status != UbusStatus.PERMISSION_DENIED) throw e
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
+        return uci.sections("network").filter { it.type.startsWith(WIREGUARD_PREFIX) }.map { section ->
+            val iface = section.type.removePrefix(WIREGUARD_PREFIX)
+            val state = status["$iface ${section.options["public_key"].orEmpty()}"]
+            val values = buildMap {
+                putAll(section.options)
+                section.lists.forEach { (key, list) -> put(key, list.joinToString(LIST)) }
+                put(TYPE, section.type)
+                if (!section.anonymous) put(NAME, section.name)
+                put("interface", iface)
+                if (state != null) {
+                    for (field in WIREGUARD_LIVE_FIELDS) state[field]?.let { put(field, it) }
+                }
+            }
+            Item(section.name, values)
+        }
+    }
+
+    private fun lists(schema: MenuSchema, values: Map<String, String>, section: UciSection?): Set<String> {
         return values.filter { (name, value) ->
             section?.lists?.containsKey(name) == true || schema.argument(name)?.type is ValueType.Many || LIST in value
         }.keys
@@ -404,7 +505,7 @@ class OpenWrtSession(
 
     private fun section(path: MenuPath): Pair<String, String> {
         val segments = path.segments
-        if (segments.size != 2) throw DeviceException(ErrorCategory.MissingItem, "$path is not a UCI config and section type")
+        if (segments.size != 2 || segments[0] == "status") throw DeviceException(ErrorCategory.MissingItem, "$path is not a UCI config and section type")
         return segments[0] to segments[1]
     }
 
@@ -463,6 +564,9 @@ class OpenWrtSession(
         const val NAME = ".name"
         const val OTHER = "Other"
         const val TYPE = ".type"
+        const val WIREGUARD_PREFIX = "wireguard_"
+        const val WIREGUARD_PEERS = "wireguard_*"
+        val WIREGUARD_STATUS = MenuPath.parse("status/wireguard")
 
         const val WINDOWS = 2
         const val PENDING_ROUNDS = 10
@@ -493,3 +597,6 @@ internal fun Throwable.toDeviceException(): Throwable = when (this) {
     is DeviceException, is CancellationException, !is Exception -> this
     else -> DeviceException(ErrorCategory.Api, message ?: this::class.simpleName.orEmpty(), this)
 }
+
+internal val WIREGUARD_LIVE_FIELDS = listOf("endpoint", "last-handshake", "rx", "tx")
+internal val WIREGUARD_SYNTHETIC = setOf(".name", ".type", "interface") + WIREGUARD_LIVE_FIELDS

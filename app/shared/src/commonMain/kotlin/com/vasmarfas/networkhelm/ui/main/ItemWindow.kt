@@ -67,7 +67,9 @@ import com.composables.icons.lucide.ClipboardCopy
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Files
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Eye
 import com.composables.icons.lucide.Minus
+import com.composables.icons.lucide.Monitor
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Settings
@@ -138,6 +140,8 @@ import com.vasmarfas.networkhelm.ui.form.ScriptSupport
 import com.vasmarfas.networkhelm.ui.form.formTitle
 import com.vasmarfas.networkhelm.ui.form.hint
 import com.vasmarfas.networkhelm.ui.form.misfits
+import com.vasmarfas.networkhelm.ui.form.numericUnit
+import com.vasmarfas.networkhelm.ui.form.withoutUnit
 import com.vasmarfas.networkhelm.ui.kit.Button
 import com.vasmarfas.networkhelm.ui.kit.Checkbox
 import com.vasmarfas.networkhelm.ui.kit.CompactWidth
@@ -155,7 +159,9 @@ import com.vasmarfas.networkhelm.ui.kit.dense
 import com.vasmarfas.networkhelm.ui.kit.fadedEdges
 import com.vasmarfas.networkhelm.ui.kit.rememberCopier
 import com.vasmarfas.networkhelm.ui.kit.sunken
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import com.vasmarfas.networkhelm.ui.theme.on
 import com.vasmarfas.networkhelm.ui.theme.tintOf
 import com.vasmarfas.networkhelm.ui.workspace.HorizontalScrollbar
@@ -177,8 +183,12 @@ import networkhelm.app.shared.generated.resources.command_question
 import networkhelm.app.shared.generated.resources.copy_item_command
 import networkhelm.app.shared.generated.resources.copy_list
 import networkhelm.app.shared.generated.resources.copy_value
+import networkhelm.app.shared.generated.resources.error_native_gone
 import networkhelm.app.shared.generated.resources.form_actions
 import networkhelm.app.shared.generated.resources.form_apply
+import networkhelm.app.shared.generated.resources.fleet_plan
+import networkhelm.app.shared.generated.resources.fleet_older
+import networkhelm.app.shared.generated.resources.fleet_newer
 import networkhelm.app.shared.generated.resources.form_close
 import networkhelm.app.shared.generated.resources.form_command
 import networkhelm.app.shared.generated.resources.form_command_question
@@ -201,6 +211,7 @@ import networkhelm.app.shared.generated.resources.list_cancel
 import networkhelm.app.shared.generated.resources.list_remove
 import networkhelm.app.shared.generated.resources.list_remove_question
 import networkhelm.app.shared.generated.resources.output_copy
+import networkhelm.app.shared.generated.resources.table_client
 import networkhelm.app.shared.generated.resources.window_loading
 
 @Composable
@@ -231,6 +242,7 @@ fun ItemForm(
     var asking by remember { mutableStateOf<PackAction?>(null) }
     var output by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showing by remember { mutableStateOf(false) }
+    var review by remember(spec) { mutableStateOf(false) }
     val copier = rememberCopier()
     var have by remember { mutableIntStateOf(0) }
     var need by remember { mutableIntStateOf(0) }
@@ -264,6 +276,8 @@ fun ItemForm(
     val kind = schema?.kind
     val id = spec.id
     val lookup = spec.name
+    val resolving = lookup != null && id == null
+    var missing by remember(spec, id, linked) { mutableStateOf(false) }
     val confirm = LocalSettings.current.confirmRemoval
     fun remove() {
         val element = id ?: return
@@ -293,7 +307,7 @@ fun ItemForm(
     // kept over a watch that starts again: a row that went while the link was down closes the dialog as well
     var seen by remember(spec) { mutableStateOf(spec.listed.isNotEmpty()) }
     // the fields with their values and the size fitted to them come in one frame
-    val ready = schema != null && (seen || fresh && kind != NodeKind.Settings) && have > 0 || problem != null
+    val ready = schema != null && (seen || fresh && kind != NodeKind.Settings) && have > 0 || problem != null || missing
     LaunchedEffect(ready) { if (ready) onShown() }
     LaunchedEffect(session, spec.path, id, kind == NodeKind.Settings, linked) {
         val updates = when {
@@ -305,12 +319,14 @@ fun ItemForm(
         }
         try {
             updates.onTheSecond().collect { rows ->
-                val item = rows.firstOrNull()
+                val item = if (resolving) rows.firstOrNull { it["name"] == lookup && it.id.isNotBlank() } else rows.firstOrNull()
                 if (printed == null) printed = item?.values?.keys?.toList().orEmpty()
                 if (item != null) {
                     seen = true
                     if (spec.id == null) spec.id = item.id
                     form.update(derived(spec.shown, item.values))
+                } else if (resolving) {
+                    missing = true
                 } else if (seen) {
                     onClose()
                 }
@@ -323,9 +339,22 @@ fun ItemForm(
 
     // a field of this kind goes to the router when it changes, and stays as typed until the router says the same
     val autoset = spec.shown?.autoset.orEmpty()
-    LaunchedEffect(form, autoset) {
-        if (autoset.isEmpty()) return@LaunchedEffect
-        snapshotFlow { form.changes().filterKeys { it in autoset } }.filter { it.isNotEmpty() }.collect { changes ->
+    val editWhen = spec.form?.editWhen.orEmpty()
+    fun mayEdit(field: String) = editWhen[field]?.hold(form, schema, spec.id) != false
+    fun conditions(owner: FormState, fields: MenuSchema?) = spec.form?.gates { fields?.argument(it) != null || owner.value(it) != null }.orEmpty()
+    fun itemChanges(source: Related? = null): Map<String, String?> {
+        val owner = source?.form ?: form
+        val changes = owner.changes()
+        if (changes.isEmpty()) return changes
+        val fields = if (source == null) schema else source.schema
+        val gates = conditions(owner, fields)
+        return changes.filterKeys { field ->
+            (source != null || mayEdit(field)) && fields?.argument(field)?.applies(owner, fields) != false && !gates.hides(field, owner::value)
+        }
+    }
+    LaunchedEffect(form, autoset, resolving) {
+        if (autoset.isEmpty() || resolving) return@LaunchedEffect
+        snapshotFlow { itemChanges().filterKeys { it in autoset } }.filter { it.isNotEmpty() }.collect { changes ->
             problem = try {
                 session.set(spec.path, if (schema?.kind == NodeKind.Settings) null else spec.id, changes)
                 null
@@ -407,59 +436,62 @@ fun ItemForm(
         id == null && lookup == null && spec.described && template != null -> stringResource(Res.string.form_new_described, template.substringBefore(" > "))
         id == null && lookup == null -> stringResource(Res.string.form_new, template?.substringBefore(" <") ?: singular(spec.title))
         template != null -> formTitle(template, form::value)
-        else -> "${singular(spec.title)} <${TitleKeys.firstNotNullOfOrNull { key -> form.value(key)?.ifEmpty { null } } ?: id}>"
+        else -> "${singular(spec.title)} <${TitleKeys.firstNotNullOfOrNull { key -> form.value(key)?.ifEmpty { null } } ?: id ?: lookup}>"
     }
     LaunchedEffect(title) { onTitle(title) }
 
     val order = if (fresh && kind != NodeKind.Settings) (spec.prefill.keys + spec.order).toList() else printed
     val limits = rememberWifiLimits(session, spec.path, form.router["name"], form.router["master-interface"])
     val current = schema?.let { described -> remember(described, limits) { described.sealed(limits) } }
-    if (current == null || ordered && order == null) {
-        Text(problem?.let { deviceMessage(it) } ?: stringResource(Res.string.window_loading), Modifier.padding(12.dp).testTag(if (problem != null) "problem" else "note"), color = if (problem != null) palette.danger else palette.muted)
+    if (current == null || ordered && order == null || resolving) {
+        val error = problem?.let { deviceMessage(it) } ?: if (missing) stringResource(Res.string.error_native_gone) else null
+        Text(error ?: stringResource(Res.string.window_loading), Modifier.padding(12.dp).testTag(if (error != null) "problem" else "note"), color = if (error != null) palette.danger else palette.muted)
         return
     }
 
-    fun changed() = form.changes().isNotEmpty() || related.values.any { it.id != null && it.form.changes().isNotEmpty() }
+    fun changed() = itemChanges().isNotEmpty() || related.values.any { it.id != null && itemChanges(it).isNotEmpty() }
 
     val creating = id == null && lookup == null && kind != NodeKind.Settings
     val pairNames = spec.shown?.pairs.orEmpty().keys
+    val mainGates = conditions(form, current)
+    fun active(argument: Argument) = argument.applies(form, current) && !mainGates.hides(argument.name, form::value)
 
     // only what the user typed stops the dialog: a value the router sent stays as it is
     fun misfit() = current.arguments.any { argument ->
-        argument.name !in pairNames && form.touched(argument.name) && argument.applies(form, current) && form.value(argument.name)?.let(argument::misfits) == true
+        argument.name !in pairNames && form.touched(argument.name) && mayEdit(argument.name) && active(argument) && form.value(argument.name)?.let(argument::misfits) == true
     }
 
     val mismatch = stringResource(Res.string.form_mismatch)
-    fun unconfirmed() = spec.form?.confirm.orEmpty().any { name -> name in form.changes() && confirming[name].orEmpty() != form.value(name).orEmpty() }
+    fun unconfirmed() = spec.form?.confirm.orEmpty().any { name -> name in itemChanges() && confirming[name].orEmpty() != form.value(name).orEmpty() }
 
     fun defaults() = current.arguments.filter { argument ->
         !argument.default.isNullOrEmpty() && argument.type != ValueType.Flag && argument.name !in spec.shown?.defaults.orEmpty() &&
-            form.value(argument.name) == null && argument.applies(form, current)
+            form.value(argument.name) == null && mayEdit(argument.name) && active(argument)
     }.associate { it.name to it.default.orEmpty() }
 
     val platform = session.device.platform
     fun line(path: MenuPath, kind: EditKind, ids: List<String>, values: Map<String, String?>) =
         applyCommand(platform, path, kind, ids, values, hostCommand = session::hostCommand)
     fun commands(): String = buildList {
-        val changes = form.changes()
+        val changes = itemChanges()
         val target = spec.id
         when {
             changes.isEmpty() -> Unit
             current.kind == NodeKind.Settings -> line(spec.path, EditKind.Set, emptyList(), changes)?.let(::add)
             target != null -> line(spec.path, EditKind.Set, listOf(target), changes)?.let(::add)
-            else -> line(spec.path, EditKind.Add, emptyList(), defaults() + changes.filterValues { it != null })?.let(::add)
+            creating -> line(spec.path, EditKind.Add, emptyList(), defaults() + changes.filterValues { it != null })?.let(::add)
         }
         for (source in related.values) {
-            val other = source.form.changes()
+            val other = itemChanges(source)
             val id = source.id ?: continue
             if (other.isNotEmpty()) line(source.path, EditKind.Set, listOf(id), other)?.let(::add)
         }
     }.joinToString("\n")
 
-    fun itemCommand(): String {
-        val values = current.arguments.printedFirst(order.orEmpty()) { it.name }.mapNotNull { argument -> form.value(argument.name)?.let { argument.name to it } }.toMap()
-        return addCommands(platform, spec.path, current, listOf(Item(spec.id.orEmpty(), values)), session::hostCommand)
-    }
+    fun copyValues() = current.arguments.filter { !it.readOnly && active(it) }.printedFirst(order.orEmpty()) { it.name }
+        .mapNotNull { argument -> form.value(argument.name)?.let { argument.name to it } }.toMap()
+
+    fun itemCommand() = addCommands(platform, spec.path, current, listOf(Item(spec.id.orEmpty(), copyValues())), session::hostCommand)
 
     suspend fun apply(): Boolean {
         // a second press that came before the first one took the buttons away
@@ -471,27 +503,32 @@ fun ItemForm(
         }
         busy = true
         return try {
-            val changes = form.changes()
+            val changes = itemChanges()
             val target = spec.id
+            val pending = related.values.mapNotNull { source ->
+                val key = source.id ?: return@mapNotNull null
+                val fields = itemChanges(source)
+                if (fields.isEmpty()) null else Triple(source, key, fields)
+            }
             when {
                 changes.isEmpty() && !(creating && target == null) -> Unit
                 current.kind == NodeKind.Settings -> session.set(spec.path, null, changes)
                 target != null -> session.set(spec.path, target, changes)
-                else -> {
+                creating -> {
                     val made = session.add(spec.path, defaults() + changes.mapNotNull { (key, value) -> value?.let { key to it } }.toMap())
                     spec.id = made
                     spec.shown?.actions?.firstOrNull { it.added }?.let { action -> action.output?.let { output = action.title to session.output(spec.path, action, listOf(made), it) } }
                 }
+                else -> return false
             }
             form.applied(changes)
-            for (source in related.values) {
-                val other = source.form.changes()
-                if (other.isEmpty()) continue
-                session.set(source.path, source.id ?: continue, other)
+            for ((source, key, other) in pending) {
+                if (source.id != key) return false
+                session.set(source.path, key, other)
                 source.form.applied(other)
             }
             problem = null
-            true
+            !changed()
         } catch (e: DeviceException) {
             problem = e.message
             false
@@ -500,7 +537,12 @@ fun ItemForm(
         }
     }
 
+    val canWrite = session.device.canWrite && session.device.lacks(spec.path).isEmpty()
+    fun enabled(action: PackAction) = !busy && (!action.selection || id != null) && (!action.arrayIds || canWrite)
+
     fun run(action: PackAction) {
+        if (!enabled(action) || !action.depends.hold(form, current, id)) return
+        busy = true
         scope.launch {
             problem = try {
                 val property = action.output
@@ -509,6 +551,8 @@ fun ItemForm(
                 null
             } catch (e: DeviceException) {
                 e.message
+            } finally {
+                busy = false
             }
         }
     }
@@ -518,14 +562,19 @@ fun ItemForm(
     }
 
     val possible = tabsOf(spec, current, form, order.takeIf { ordered }.orEmpty(), session.device.version).filter { !it.readonly || current.kind == NodeKind.Settings || id != null || lookup != null }
-    val tabs = possible.filter { tab -> tab.monitor != null || tab.path != null || tab.fields.any { current.argument(it)?.applies(form, current) ?: (it in form.router) } }.ifEmpty { possible }
-    var selected by remember { mutableIntStateOf(0) }
-    var also by remember { mutableStateOf(emptySet<Int>()) }
+    val visible = possible.indices.filter { index ->
+        val tab = possible[index]
+        tab.monitor != null || tab.path != null || tab.chart || tab.graph != null || tab.graphs.isNotEmpty() || tab.notes.isNotEmpty() ||
+            tab.fields.any { current.argument(it)?.applies(form, current) ?: (it in form.router) }
+    }.ifEmpty { possible.indices.toList() }
+    val tabs = visible.map(possible::get)
+    val active = visible.indexOf(spec.selectedTab).coerceAtLeast(0)
+    val pinned = visible.indices.filterTo(mutableSetOf()) { visible[it] in spec.pinnedTabs }
     val stacked = tabs.isNotEmpty() && tabs.all { it.inline }
-    val shown = if (stacked) tabs.indices.toList() else (setOf(selected.coerceIn(tabs.indices)) + also.filter { it in tabs.indices }).sorted()
+    val shown = tabs.indices.filter { stacked || it == active || it in pinned }
     val inList = current.kind == NodeKind.List && id != null
     val writes = if (current.kind == NodeKind.Settings || id != null || lookup != null) "set" else "add"
-    val locked = form.router["dynamic"] == "true" || !session.device.canWrite || session.device.lacks(spec.path).isNotEmpty() || writes !in current.commands
+    val locked = form.router["dynamic"] == "true" || !canWrite || writes !in current.commands
     // a window of the object model has no console command to show
     val native = spec.shown?.native != null
     // a window whose editable fields all go to the router at once has nothing left for OK, Apply and Cancel
@@ -543,11 +592,15 @@ fun ItemForm(
             Column(Modifier.fillMaxSize().background(if (Theme.classic) palette.raised else palette.surface)) {
                 if (tabs.size > 1 && !stacked) {
                     TabStrip(
-                        tabs.map { it.title }, selected, {
-                            selected = it
-                            also = emptySet()
+                        tabs.map { it.title }, active, {
+                            spec.selectedTab = visible[it]
+                            spec.pinnedTabs = emptySet()
                         },
-                        Modifier.fillMaxWidth().background(palette.raised), also, onAdd = { also = if (it in also) also - it else also + it }, under = palette.surface,
+                        Modifier.fillMaxWidth().background(palette.raised), pinned, onAdd = {
+                            val index = visible[it]
+                            val kept = spec.pinnedTabs
+                            spec.pinnedTabs = if (index in kept) kept - index else kept + index
+                        }, under = palette.surface,
                     )
                 }
                 val compact = LocalCompact.current
@@ -561,8 +614,10 @@ fun ItemForm(
                 }
                 split(Modifier.weight(1f).fillMaxWidth()) { fields ->
                     // WinBox keeps the actions of a described window in its panel whatever the tab, Torch and Blink of an interface beside its General tab too
-                    val actions = spec.shown?.actions.orEmpty().filter { it.command in current.commands && (!it.selection || id != null || spec.described) && it.depends.hold(form, current) && (spec.described || it.tabs.isEmpty() || shown.any { index -> tabs[index].title in it.tabs }) }
-                    val links = present(session, spec.shown?.links.orEmpty()).filter { it.depends.hold(form, current) }
+                    val actions = spec.shown?.actions.orEmpty().filter { it.command in current.commands && (!it.selection || id != null || spec.described) && it.depends.hold(form, current, id) && (spec.described || it.tabs.isEmpty() || shown.any { index -> tabs[index].title in it.tabs }) }
+                    val links = present(session, spec.shown?.links.orEmpty()).filter { link ->
+                        (id != null || link.fill.none { it.from == ".id" }) && (!link.mergeRows || canWrite && id != null) && link.depends.hold(form, current, id)
+                    }
                     fun open(link: PackLink) {
                         val element = form.value("name") ?: id
                         // a field the link fills takes the value of the field of this row its description names by title, and the row itself where the title
@@ -570,11 +625,13 @@ fun ItemForm(
                         fun valueOf(fill: PackFill): String? = when (val from = fill.from) {
                             null -> element
                             ".id" -> id
-                            else -> spec.labels.entries.firstOrNull { it.value.equals(from, ignoreCase = true) }?.key?.let(form::value)
+                            else -> spec.labels.entries.singleOrNull { it.value.equals(from, ignoreCase = true) }?.key?.let(form::value)
                                 ?: element.takeIf { from.equals(spec.form?.title?.substringBefore(" > "), ignoreCase = true) }
                         }?.takeIf { it.isNotEmpty() }?.let { fill.format?.replace("{}", it) ?: it }
                         val fill = link.fill.mapNotNull { fill -> valueOf(fill)?.let { fill.to to it } }.toMap()
-                        onOpenWindow(MenuEntry(link.title, link.path, window = link.window, arguments = link.argument?.let { argument -> element?.let { mapOf(argument to it) } }.orEmpty(), fill = fill, start = link.autostart && !link.item, item = link.item))
+                        val name = form.router["identity"] ?: form.router["name"]
+                        val names = if (link.mergeRows && id != null && !name.isNullOrBlank()) mapOf(id to name) else emptyMap()
+                        onOpenWindow(link.entry(element, fill, names))
                     }
                     fun besideOf(field: String, editable: Boolean = true): (@Composable () -> Unit)? {
                         val own = actions.filter { it.beside == field }
@@ -584,7 +641,7 @@ fun ItemForm(
                         if (own.isEmpty() && opens.isEmpty()) return channels
                         return {
                             channels?.invoke()
-                            PlacedButtons(own, opens, session.device.canWrite, ::act, ::open)
+                            PlacedButtons(own, opens, { session.device.canWrite && enabled(it) }, ::act, ::open)
                         }
                     }
                     @Composable
@@ -594,7 +651,7 @@ fun ItemForm(
                         val rows = (own.map { it.row } + opens.map { it.row }).distinct().sorted()
                         rows.forEachIndexed { at, row ->
                             if (at > 0 && row - rows[at - 1] > 1) ButtonsLine()
-                            PlacedButtons(own.filter { it.row == row }, opens.filter { it.row == row }, session.device.canWrite, ::act, ::open, Modifier.padding(start = fieldStart(), end = 12.dp))
+                            PlacedButtons(own.filter { it.row == row }, opens.filter { it.row == row }, { session.device.canWrite && enabled(it) }, ::act, ::open, Modifier.padding(start = fieldStart(), end = 12.dp))
                         }
                     }
                     // the scroll hands its own height down as the least, and the fields would never seem to want less
@@ -655,17 +712,23 @@ fun ItemForm(
                                 }
                                 fun probe(field: String, value: String?, title: String = labels[field] ?: label(field), half: Int? = null, bits: Boolean = false) =
                                     listOfNotNull(formProbe(tab.path ?: spec.path.toString(), field, title, value, if (source == null) id else source.id, name, spec.shown, tab.monitor, half, bits))
-                                val gates = spec.form?.gates { described?.argument(it) != null || owner.value(it) != null }.orEmpty()
+                                val gates = if (source == null) mainGates else conditions(owner, described)
                                 // a described window shows a pair of rates or counters in one line, Tx/Rx Rate of an interface, as WinBox does
                                 val lines = when {
                                     tab.monitor != null -> txRx(tab.fields)
-                                    spec.described -> txRx(tab.fields) { described?.argument(it)?.readOnly != false }
+                                    spec.described && tab.notes.isEmpty() -> txRx(tab.fields) { described?.argument(it)?.readOnly != false }
                                     else -> tab.fields.map { it to null }
                                 }
                                 for ((field, rx) in lines) {
                                     if (field == GROUP_LINE) {
                                         line = true
                                         continue
+                                    }
+                                    for (note in tab.notes[field].orEmpty()) {
+                                        if (above && line) GroupLine()
+                                        above = true
+                                        line = false
+                                        Text(note, Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("item-note"), style = Theme.type.small, color = palette.muted)
                                     }
                                     if (field == statusField && bottom && source == null) continue
                                     if (field == CHANGELOG_FIELD && source == null) {
@@ -687,7 +750,7 @@ fun ItemForm(
                                     if (argument?.applies(owner, described) == false) continue
                                     if (gates.hides(field, owner::value)) continue
                                     val limit = spec.shown?.gauges?.get(field)
-                                    val editable = argument != null && !argument.readOnly && !(argument.fixed && id != null) && !tab.readonly && !locked
+                                    val editable = argument != null && !argument.readOnly && !(argument.fixed && id != null) && !tab.readonly && !locked && (source != null || mayEdit(field))
                                     if (limit == null && rx == null && tab.monitor == null && !editable && owner.value(field) == null) continue
                                     if (above && line) GroupLine()
                                     above = true
@@ -730,6 +793,9 @@ fun ItemForm(
                                     }
                                     below(field)
                                 }
+                                for (note in tab.notes[""].orEmpty()) {
+                                    Text(note, Modifier.padding(horizontal = 12.dp, vertical = 2.dp).testTag("item-note"), style = Theme.type.small, color = palette.muted)
+                                }
                                 for (graph in tab.graphs) {
                                     val names = graph.curves.map { labels[it] ?: spec.labels[it] ?: label(it) }
                                     Rates(graph.curves.map { curve -> rates[curve]?.toString() ?: owner.value(curve) }, names, graph.title, if (graph.bits) ::bits else { value -> stepRate(value, null) })
@@ -746,8 +812,12 @@ fun ItemForm(
                     val canCopy = (inList || spec.described && current.kind == NodeKind.List) && "add" in current.commands
                     val canRemove = inList && "remove" in current.commands && form.value("default") != "true"
                     val canReset = autoset.isEmpty() && "reset" in current.commands && (current.kind == NodeKind.Settings || id != null && form.value("default") == "true")
+                    val clientTitle = stringResource(Res.string.table_client)
+                    val clients = remember(spec, id, form.router, clientTitle) {
+                        if (id == null) emptyList() else clientEntries(clientTitle, relatedPath(spec.path.toString()), spec.listed + form.router)
+                    }
                     val typing = compact && WindowInsets.ime.getBottom(LocalDensity.current) > 0
-                    if (!typing && (canCopy || canRemove || canReset || panelActions.isNotEmpty() || panelLinks.isNotEmpty() || classic)) Buttons(compact, { buttons = it }) {
+                    if (!typing && (clients.isNotEmpty() || canCopy || canRemove || canReset || panelActions.isNotEmpty() || panelLinks.isNotEmpty() || classic)) Buttons(compact, { buttons = it }) {
                         val wide = Modifier.fillMaxWidth().padding(bottom = 4.dp)
                         val plain = classic && !compact
                         @Composable
@@ -759,13 +829,17 @@ fun ItemForm(
                             if (saves) Button(stringResource(Res.string.form_ok), { scope.launch { if (apply() && output == null) onClose() } }, wide, enabled = !busy && !unconfirmed() && !misfit(), primary = true)
                             Button(stringResource(if (saves) Res.string.list_cancel else Res.string.form_close), onClose, wide)
                             if (saves) {
+                                if (changed()) Button(stringResource(Res.string.fleet_plan), { review = true }, wide.testTag("form-review"), enabled = !busy)
                                 Button(stringResource(Res.string.form_apply), { scope.launch { apply() } }, wide, enabled = !busy && (changed() || creating) && !unconfirmed() && !misfit())
-                                if (!native && platform != Platform.Snmp && platform != Platform.Upnp) Button(stringResource(Res.string.form_command), { showing = true }, wide, enabled = !busy && commands().isNotEmpty())
+                                if (!native && platform != Platform.Snmp && platform != Platform.SwOs && platform != Platform.Upnp) Button(stringResource(Res.string.form_command), { showing = true }, wide, enabled = !busy && commands().isNotEmpty())
                             }
+                        }
+                        for (client in clients) {
+                            command(client.title, Lucide.Monitor, tag = "open-client") { onOpenWindow(client) }
                         }
                         if (canCopy) {
                             command(stringResource(Res.string.form_copy), Lucide.Copy) {
-                                onCopy(current.arguments.printedFirst(order.orEmpty()) { it.name }.mapNotNull { argument -> form.value(argument.name)?.let { argument.name to it } }.toMap())
+                                onCopy(copyValues())
                             }
                             if (!native) itemCommand().takeIf { it.isNotEmpty() }?.let { text -> command(stringResource(Res.string.copy_item_command), Lucide.ClipboardCopy) { copier.copy(text) } }
                         }
@@ -778,7 +852,7 @@ fun ItemForm(
                         if (spec.described && (panelActions.isNotEmpty() || panelLinks.isNotEmpty())) {
                             if (!compact && !plain) Text(stringResource(Res.string.form_actions), Modifier.padding(top = 10.dp, bottom = 2.dp), style = Theme.type.strong)
                             for (entry in (panelActions.map { it.at to it } + panelLinks.map { it.at to it }).sortedBy { it.first }.map { it.second }) when (entry) {
-                                is PackAction -> command(entry.title, null, tag = "action-${entry.command}", enabled = !entry.selection || id != null) { act(entry) }
+                                is PackAction -> command(entry.title, null, tag = "action-${entry.command}", enabled = enabled(entry)) { act(entry) }
                                 is PackLink -> command(entry.title, null, tag = "link-${entry.title}") { open(entry) }
                             }
                         } else if (panelActions.isNotEmpty()) {
@@ -789,7 +863,7 @@ fun ItemForm(
                             }
                             for (action in panelActions) {
                                 val icon = Theme.icons["command/${action.command}"]
-                                command(action.title, icon?.vector ?: Lucide.Zap, tint = palette.tintOf(icon), tag = "action-${action.command}") { act(action) }
+                                command(action.title, icon?.vector ?: Lucide.Zap, tint = palette.tintOf(icon), tag = "action-${action.command}", enabled = enabled(action)) { act(action) }
                             }
                         }
                         if (!spec.described && panelLinks.isNotEmpty()) {
@@ -801,7 +875,8 @@ fun ItemForm(
                 @Composable
                 fun dialogButtons(each: Modifier) {
                     val command = stringResource(Res.string.form_command)
-                    if (saves && !native && platform != Platform.Snmp && platform != Platform.Upnp) {
+                    if (saves && changed()) ToolbarButton(stringResource(Res.string.fleet_plan), Lucide.Eye, { review = true }, Modifier.testTag("form-review"), enabled = !busy, iconOnly = true)
+                    if (saves && !native && platform != Platform.Snmp && platform != Platform.SwOs && platform != Platform.Upnp) {
                         val ready = !busy && commands().isNotEmpty()
                         if (compact) ToolbarButton(command, Lucide.SquareTerminal, { showing = true }, enabled = ready, iconOnly = true)
                         else Button(command, { showing = true }, enabled = ready)
@@ -852,6 +927,32 @@ fun ItemForm(
                     }
                 }
             }
+            if (review) {
+                val old = stringResource(Res.string.fleet_older)
+                val next = stringResource(Res.string.fleet_newer)
+                val summary = buildString {
+                    fun section(path: MenuPath, fields: MenuSchema?, owner: FormState, values: Map<String, String?>) {
+                        if (values.isEmpty()) return
+                        appendLine(path.cli)
+                        for ((name, value) in values) {
+                            val field = fields?.argument(name)
+                            val hide = field?.sensitive() != false || sensitive(name) || name in spec.form?.confirm.orEmpty()
+                            fun show(text: String?) = if (hide) HiddenValue else text.orEmpty()
+                            appendLine(field?.label ?: name)
+                            if (name in owner.router) appendLine("  $old   " + show(owner.router[name]))
+                            appendLine("  $next   " + show(value))
+                        }
+                    }
+                    val changes = itemChanges()
+                    section(spec.path, current, form, if (creating) defaults() + changes.filterValues { it != null } else changes)
+                    for (source in related.values) {
+                        if (source.id != null) section(source.path, source.schema, source.form, itemChanges(source))
+                    }
+                }
+                Confirm(stringResource(Res.string.fleet_plan), stringResource(Res.string.form_close), onCancel = { review = false }, information = true, content = {
+                    Selectable { Text(summary, Modifier.verticalScroll(rememberScrollState()), style = Theme.type.mono) }
+                }) { review = false }
+            }
             if (showing) {
                 Confirm(stringResource(Res.string.form_command_question), stringResource(Res.string.form_apply), onCancel = { showing = false }, content = {
                     Selectable { Text(commands(), style = Theme.type.mono) }
@@ -889,7 +990,7 @@ private fun tabsOf(spec: ItemSpec, schema: MenuSchema, form: FormState, order: L
         val running = RouterOsVersion.parse(version)
         val older = layout.renamed.entries.filter { (_, new) -> schema.argument(new) == null }.associate { (old, new) -> new to old }
         val tabs = layout.tabs.filter { running?.within(it.since, it.until) != false }
-            .map { PackFormTab(it.title, it.fields.map { field -> older[field] ?: field } - skip, it.readonly, path = it.path, monitor = it.monitor, chart = it.chart, graph = it.graph, inline = it.inline, graphs = it.graphs) }
+            .map { PackFormTab(it.title, it.fields.map { field -> older[field] ?: field } - skip, it.readonly, path = it.path, monitor = it.monitor, chart = it.chart, graph = it.graph, inline = it.inline, graphs = it.graphs, notes = it.notes) }
         // the flags of a row stand under the form, as RUNNING and SLAVE of an interface, and the lines about it above the row: no fields of the form
         val placed = layout.tabs.filter { it.path == null }.flatMap { it.fields }.toSet() + layout.renamed.keys + spec.shown?.flags.orEmpty().map { it.property } + "dynamic" + ABOUT
         // a window as the router describes it shows the fields its tabs hold, as WinBox does
@@ -934,8 +1035,20 @@ private fun derived(shown: PackPath?, values: Map<String, String>): Map<String, 
 
 private fun Argument.applies(form: FormState, schema: MenuSchema?) = depends.hold(form, schema)
 
-private fun List<Map<String, String>>.hold(form: FormState, schema: MenuSchema?) =
-    isEmpty() || any { values -> values.all { (name, value) -> conditionHolds(value, form.value(name) ?: schema?.argument(name)?.default.orEmpty()) } }
+private fun List<Map<String, String>>.hold(form: FormState, schema: MenuSchema?, id: String? = null) =
+    matchesRow(id) { form.value(it) ?: schema?.argument(it)?.default }
+
+internal inline fun List<Map<String, String>>.matchesRow(id: String?, value: (String) -> String?): Boolean =
+    isEmpty() || any { rule ->
+        rule.all { (name, wanted) ->
+            val field = when {
+                name != ".id" || id == null -> value(name)
+                id.startsWith('*') -> id.substring(1).toLongOrNull(16)?.toString() ?: id
+                else -> id
+            }
+            conditionHolds(wanted, field.orEmpty())
+        }
+    }
 
 private fun <T> List<T>.printedFirst(order: List<String>, name: (T) -> String) = sortedBy { order.indexOf(name(it)).takeIf { at -> at >= 0 } ?: order.size }
 
@@ -965,8 +1078,7 @@ private fun reported(session: DeviceSession, monitor: PackMonitor, name: String?
 
 @Composable
 private fun Rates(values: List<String?>, names: List<String>, title: String? = null, format: (Double) -> String = ::bits) {
-    val palette = Theme.palette
-    val series = remember(names) { names.zip(listOf(palette.accent, palette.success)) { name, color -> Series(name, color, Ring(90)) } }
+    val series = remember(names) { names.zip(listOf(Palette::accent, Palette::success)) { name, color -> Series(name, color, Ring(90)) } }
     LaunchedEffect(values) {
         // a value of the router may carry its unit after a space, 6 p/s
         for ((value, line) in values.zip(series)) value?.trim()?.substringBefore(' ')?.toDoubleOrNull()?.let(line.ring::add)
@@ -1082,16 +1194,22 @@ private fun fieldStart() = if (LocalCompact.current) 12.dp else 8.dp + (LocalLab
 @Composable
 private fun SectionHeading(title: String) {
     val palette = Theme.palette
+    val eva = evangelionActive()
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 8.dp)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(palette.line).testTag("section-line"))
-        Text(title, Modifier.padding(top = 6.dp, bottom = 2.dp).testTag("section"), color = palette.muted)
+        if (eva) {
+            Text(title, Modifier.fillMaxWidth().background(palette.raised).padding(horizontal = 8.dp, vertical = 5.dp).testTag("section"),
+                style = Theme.type.section, color = palette.accent)
+        } else {
+            Text(title, Modifier.padding(top = 6.dp, bottom = 2.dp).testTag("section"), color = palette.muted)
+        }
     }
 }
 
 @Composable
-private fun PlacedButtons(actions: List<PackAction>, links: List<PackLink>, enabled: Boolean, onAction: (PackAction) -> Unit, onLink: (PackLink) -> Unit, modifier: Modifier = Modifier) {
+private fun PlacedButtons(actions: List<PackAction>, links: List<PackLink>, enabled: (PackAction) -> Boolean, onAction: (PackAction) -> Unit, onLink: (PackLink) -> Unit, modifier: Modifier = Modifier) {
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (action in actions) Button(action.title, { onAction(action) }, Modifier.testTag("action-${action.command}"), enabled = enabled)
+        for (action in actions) Button(action.title, { onAction(action) }, Modifier.testTag("action-${action.command}"), enabled = enabled(action))
         for (link in links) Button(link.title, { onLink(link) }, Modifier.testTag("link-${link.title}"))
     }
 }
@@ -1182,7 +1300,11 @@ internal fun FieldRow(
                         }
                         val focus = remember { FocusRequester() }
                         if (firstFocus != null && !argument.radio) LaunchedEffect(Unit) { if (firstFocus.claim()) focus.requestFocus() }
-                        FieldEditor(argument, shown, { form.edit(name, if (switch) it.ifEmpty { null } else (if (negated) "!" else "") + it) }, Modifier.weight(1f).testTag("field-$name").focusRequester(focus), beside)
+                        FieldEditor(argument, shown, {
+                            val entered = if (switch) it.ifEmpty { null } else (if (negated) "!" else "") + it
+                            val original = form.router[name]
+                            form.edit(name, if (entered == original?.withoutUnit(argument.type.numericUnit)) original else entered)
+                        }, Modifier.weight(1f).testTag("field-$name").focusRequester(focus), beside)
                         if (argument.optional && value != null && !switch) {
                             IconButton(Lucide.Minus, stringResource(Res.string.form_unset), { form.edit(name, null) }, Modifier.testTag("unset-$name"))
                         }
@@ -1279,12 +1401,17 @@ private fun PairHeader(halves: List<String>, labels: Map<String, String>) {
 @Composable
 private fun GaugeRow(name: String, labels: Map<String, String>, value: String?, limit: String?, unit: String?) {
     val palette = Theme.palette
-    val share = value?.toDoubleOrNull()?.let { used -> limit?.toDoubleOrNull()?.takeIf { it > 0 }?.let { (used / it).coerceIn(0.0, 1.0).toFloat() } }
+    val plain = value?.withoutUnit(unit)
+    val share = plain?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { used ->
+        limit?.withoutUnit(unit)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }?.let { (used / it).coerceIn(0.0, 1.0).toFloat() }
+    }
     FieldLine(labels[name] ?: label(name), false, false) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            ValueBox(value?.let { listOfNotNull(it, unit).joinToString(" ") }, Modifier.fillMaxWidth())
-            if (share != null) {
-                Box(Modifier.fillMaxWidth().height(3.dp).background(palette.line).testTag("gauge-$name")) {
+            ValueBox(plain?.let { listOfNotNull(it, unit).joinToString(" ") }, Modifier.fillMaxWidth())
+            if (share != null && evangelionActive()) {
+                Meter(share, Modifier.fillMaxWidth().testTag("gauge-$name"))
+            } else if (share != null) {
+                Box(Modifier.fillMaxWidth().height(3.dp).background(palette.badge).testTag("gauge-$name")) {
                     Box(Modifier.fillMaxWidth(share).fillMaxHeight().background(palette.accent))
                 }
             }

@@ -103,6 +103,8 @@ import networkhelm.app.shared.generated.resources.colour_on_accent
 import networkhelm.app.shared.generated.resources.colour_on_inverse
 import networkhelm.app.shared.generated.resources.colour_raised
 import networkhelm.app.shared.generated.resources.colour_selection
+import networkhelm.app.shared.generated.resources.colour_selection_edge
+import networkhelm.app.shared.generated.resources.colour_series
 import networkhelm.app.shared.generated.resources.colour_shadow
 import networkhelm.app.shared.generated.resources.colour_success
 import networkhelm.app.shared.generated.resources.colour_surface
@@ -130,6 +132,7 @@ import networkhelm.app.shared.generated.resources.theme_cancel
 import networkhelm.app.shared.generated.resources.theme_classic
 import networkhelm.app.shared.generated.resources.theme_copy
 import networkhelm.app.shared.generated.resources.theme_dark
+import networkhelm.app.shared.generated.resources.theme_eva_controls
 import networkhelm.app.shared.generated.resources.theme_font
 import networkhelm.app.shared.generated.resources.theme_font_inter
 import networkhelm.app.shared.generated.resources.theme_font_size
@@ -217,7 +220,7 @@ private val Sizes = listOf(
 @Composable
 fun ThemeEditor(source: ThemeFile, onCancel: () -> Unit, onSave: (ThemeFile) -> Unit) {
     val palette = Theme.palette
-    val copyName = stringResource(Res.string.theme_copy, source.name)
+    val copyName = stringResource(Res.string.theme_copy, source.displayName())
     val name = remember(source) { TextFieldState(if (source in BundledThemes) copyName else source.name) }
     // the page of a browser gets its strings after the first composition
     LaunchedEffect(copyName) { if (source in BundledThemes && name.text.isEmpty()) name.setTextAndPlaceCursorAtEnd(copyName) }
@@ -247,7 +250,20 @@ fun ThemeEditor(source: ThemeFile, onCancel: () -> Unit, onSave: (ThemeFile) -> 
                         if (other != null) ToolbarButton(stringResource(Res.string.theme_add_palette), Lucide.Plus, { set(other) })
                     } else {
                         key(dark) {
-                            for (colour in Colours) ColourField(colour, shown) { picked -> (if (dark == 1) theme.dark else theme.light)?.let { set(colour.write(it, picked)) } }
+                            fun update(change: (Palette) -> Palette) {
+                                (if (dark == 1) theme.dark else theme.light)?.let { set(change(it)) }
+                            }
+                            for (colour in Colours) {
+                                ColourField(colour.label.key, stringResource(colour.label), colour.read(shown)) { picked -> update { colour.write(it, picked) } }
+                            }
+                            shown.selectionEdge?.let { edge ->
+                                ColourField("selection-edge", stringResource(Res.string.colour_selection_edge), edge) { picked -> update { it.copy(selectionEdge = picked) } }
+                            }
+                            shown.series.forEachIndexed { index, color ->
+                                ColourField("series-$index", stringResource(Res.string.colour_series, index + 1), color) { picked ->
+                                    update { it.copy(series = it.series.mapIndexed { i, previous -> if (i == index) picked else previous }) }
+                                }
+                            }
                         }
                         if (other != null) ToolbarButton(stringResource(Res.string.theme_remove_palette), Lucide.Trash2, { set(null) })
                     }
@@ -257,12 +273,19 @@ fun ThemeEditor(source: ThemeFile, onCancel: () -> Unit, onSave: (ThemeFile) -> 
                     }
                     NumberField(stringResource(Res.string.theme_font_size), theme.fontSize) { value -> theme = theme.copy(fontSize = value.coerceIn(9f, 20f)) }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Checkbox(theme.classic, { theme = theme.copy(classic = it) }, Modifier.testTag("theme-classic"))
-                        Text(stringResource(Res.string.theme_classic), Modifier.clickable { theme = theme.copy(classic = !theme.classic) }.hand())
+                        fun classic(on: Boolean) { theme = theme.copy(classic = on, evangelion = false) }
+                        Checkbox(theme.classic, ::classic, Modifier.testTag("theme-classic"))
+                        Text(stringResource(Res.string.theme_classic), Modifier.clickable { classic(!theme.classic) }.hand())
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Checkbox(theme.material, { theme = theme.copy(material = it) }, Modifier.testTag("theme-material"))
-                        Text(stringResource(Res.string.theme_material), Modifier.clickable { theme = theme.copy(material = !theme.material) }.hand())
+                        fun material(on: Boolean) { theme = theme.copy(material = on, evangelion = false) }
+                        Checkbox(theme.material, ::material, Modifier.testTag("theme-material"))
+                        Text(stringResource(Res.string.theme_material), Modifier.clickable { material(!theme.material) }.hand())
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        fun eva(on: Boolean) { theme = theme.copy(evangelion = on, classic = false, material = false) }
+                        Checkbox(theme.evangelion, ::eva, Modifier.testTag("theme-eva"))
+                        Text(stringResource(Res.string.theme_eva_controls), Modifier.clickable { eva(!theme.evangelion) }.hand())
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(stringResource(Res.string.theme_font), Modifier.width(LABEL), color = palette.muted)
@@ -308,14 +331,13 @@ fun ThemeEditor(source: ThemeFile, onCancel: () -> Unit, onSave: (ThemeFile) -> 
 private val LABEL = 170.dp
 
 @Composable
-private fun ColourField(colour: Colour, palette: Palette, onPick: (Color) -> Unit) {
-    val value = colour.read(palette)
-    val text = remember(colour) { TextFieldState(value.hex()) }
+private fun ColourField(key: String, label: String, value: Color, onPick: (Color) -> Unit) {
+    val text = remember(key) { TextFieldState(value.hex()) }
     LaunchedEffect(text) { snapshotFlow { text.text.toString() }.collect { typed -> parseColor(typed)?.let(onPick) } }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(stringResource(colour.label), Modifier.width(LABEL), color = Theme.palette.muted)
+        Text(label, Modifier.width(LABEL), color = Theme.palette.muted)
         Box(Modifier.size(20.dp).clip(RoundedCornerShape(3.dp)).background(value).border(1.dp, Theme.palette.line, RoundedCornerShape(3.dp)))
-        TextField(text, Modifier.width(110.dp).testTag("colour-${colour.label.key}"), mono = true, error = parseColor(text.text.toString()) == null)
+        TextField(text, Modifier.width(110.dp).testTag("colour-$key"), mono = true, error = parseColor(text.text.toString()) == null)
     }
 }
 

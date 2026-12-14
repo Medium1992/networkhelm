@@ -9,12 +9,20 @@ paths:
   system/service:
     columns: [name, enabled, status, load, description]
     quick: enabled
+    form: service
     actions:
       - { title: Start, command: start, selection: true }
-      - { title: Restart, command: restart, selection: true }
+      - { title: Restart, command: restart, selection: true, confirm: true }
       - { title: Reload, command: reload, selection: true }
       - { title: Stop, command: stop, selection: true, confirm: true }
       - { title: Enable, command: enable, selection: true }
       - { title: Disable, command: disable, selection: true, confirm: true }
+forms:
+  service:
+    title: "Service <{name}>"
+    tabs:
+      - title: General
+        readonly: true
+        fields: [name, description, "-", status, running, load, enabled]
 labels:
   enabled: Start at Boot

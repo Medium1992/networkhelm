@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.app
 
 import androidx.compose.ui.graphics.Color
+import com.vasmarfas.networkhelm.ui.theme.Evangelion
 import com.vasmarfas.networkhelm.ui.theme.Legacy
 import com.vasmarfas.networkhelm.ui.theme.LegacyPalette
 import com.vasmarfas.networkhelm.ui.theme.Modern
@@ -17,6 +18,25 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SettingsTest {
+
+    @Test
+    fun reloadingThemesReplacesTheListOnlyAfterASuccessfulRead() = runTest {
+        val storage = MemoryStorage()
+        val settings = AppSettings(storage)
+        val theme = settings.keep(Modern.copy(name = "Work"))
+        settings.load()
+        assertEquals(listOf(theme), settings.themes.toList())
+        storage.write("themes.json", "[")
+        settings.load()
+        assertNotNull(settings.failure)
+        assertEquals(listOf(theme), settings.themes.toList())
+        assertFailsWith<IllegalStateException> { settings.remove(theme) }
+        storage.write("themes.json", "[]")
+        settings.load()
+        assertNull(settings.failure)
+        assertTrue(settings.themes.isEmpty())
+        assertEquals(theme, settings.keep(theme))
+    }
 
     @Test
     fun olderSettingsReadWithTheNewDefaults() {
@@ -59,10 +79,56 @@ class SettingsTest {
         val reread = AppSettings(storage).also { it.load() }
         assertEquals(Settings(theme = "Mine", scale = 1.25f, probe = false), reread.current)
         assertEquals(mine, reread.theme)
-        assertEquals(listOf("Modern", "Legacy", "Material", "Mine", "Modern *"), reread.all.map { it.name })
+        assertEquals(listOf("Modern", "Legacy", "Material", "Evangelion", "Mine", "Modern *"), reread.all.map { it.name })
 
         reread.remove(mine)
         assertEquals(Modern, reread.theme)
+    }
+
+    @Test
+    fun aSavedNorthFromAnEarlierVersionKeepsItsOwnColours() = runTest {
+        val storage = MemoryStorage()
+        val mine = Modern.copy(name = "North")
+        storage.write("themes.json", "[${AppSettings.json.encodeToString(ThemeFile.serializer(), mine)}]")
+        storage.write("settings.json", """{"theme":"North"}""")
+        val settings = AppSettings(storage).also { it.load() }
+        assertEquals(mine, settings.theme)
+        assertEquals(mine, settings.all.single { it.name == "North" })
+        settings.remove(mine)
+        assertEquals(Modern, settings.theme)
+    }
+
+    @Test
+    fun evangelionCopiesKeepTheirDrawingAndAnOlderNamesakeKeepsItsOwn() = runTest {
+        val storage = MemoryStorage()
+        val mine = Modern.copy(name = Evangelion.name)
+        storage.write("themes.json", "[${AppSettings.json.encodeToString(ThemeFile.serializer(), mine)}]")
+        storage.write("settings.json", """{"theme":"Evangelion"}""")
+        val settings = AppSettings(storage).also { it.load() }
+        assertEquals(mine, settings.theme)
+        settings.remove(mine)
+        assertEquals(Evangelion, settings.theme)
+        val copy = settings.keep(Evangelion.copy(dark = Modern.dark))
+        assertEquals("Evangelion *", copy.name)
+        assertEquals(copy, AppSettings(storage).also { it.load() }.themes.single())
+        assertEquals(true, copy.evangelion)
+    }
+
+    @Test
+    fun evaKeepsItsChartAndSelectionColoursWhenEditedOrExported() = runTest {
+        val storage = MemoryStorage()
+        val settings = AppSettings(storage)
+        assertEquals(Modern, settings.theme)
+        settings.change { it.copy(theme = Evangelion.name) }
+        assertEquals(Evangelion, AppSettings(storage).also { it.load() }.theme)
+        val copy = settings.keep(Evangelion)
+        assertEquals("Evangelion *", copy.name)
+        val saved = AppSettings(storage).also { it.load() }.themes.single()
+        assertEquals(copy, saved)
+        for (dark in listOf(false, true)) {
+            assertEquals(8, saved.palette(dark).series.size)
+            assertEquals(saved.palette(dark).accent, saved.palette(dark).selectionEdge)
+        }
     }
 
     @Test

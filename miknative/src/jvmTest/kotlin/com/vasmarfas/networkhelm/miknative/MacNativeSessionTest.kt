@@ -4,15 +4,23 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.transport.ByteStream
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 
 private const val PACKET_PAYLOAD = 1450
 
@@ -31,6 +39,7 @@ private class MacBridge(
     private var taken = 0L
     private var sent = 0L
     val seen = CopyOnWriteArrayList<ByteArray>()
+    var loseNextAck = false
 
     init {
         scope.launch {
@@ -71,7 +80,7 @@ private class MacBridge(
                     taken += payload.size
                     scope.launch { stream.write(payload) }
                 }
-                reply(MacTelnetPacketType.ACK, taken)
+                if (loseNextAck) loseNextAck = false else reply(MacTelnetPacketType.ACK, taken)
             }
             MacTelnetPacketType.END -> stream.close()
         }
@@ -79,7 +88,7 @@ private class MacBridge(
 
     override fun close() {}
 
-    private fun reply(type: Int, counter: Long, payload: ByteArray = ByteArray(0)) {
+    fun reply(type: Int, counter: Long, payload: ByteArray = ByteArray(0)) {
         val header = encodeHeader(type, routerMac, clientMac, key, counter, fromServer = true, clientType = MAC_NATIVE_CLIENT_TYPE)
         deliver?.invoke(header + payload, loopback, MAC_TELNET_PORT)
     }
@@ -120,6 +129,29 @@ class MacNativeSessionTest {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun aReplyCanFinishTheReadWhileItsAckIsStillMissing() = runTest {
+        val (end, server) = pipe()
+        val router = FakeRouter(this, server, "admin", "secret") { reply(it, 5 to M2Value.Text("CHR")) }
+        val bridge = MacBridge(end, this)
+        val connection = connectMacNative(routerMac, "admin", "secret", this, clientMac, bridge, loopback)
+        val source = connection.newSource()
+        try {
+            bridge.loseNextAck = true
+            val before = bridge.dataSizes().size
+            val sent = currentTime
+            repeat(2) { assertEquals("CHR", source.request(listOf(13, 4), M2Value.U8(7)).text(5)) }
+            assertEquals(sent, currentTime)
+            advanceTimeBy(200)
+            assertEquals(before + 2, bridge.dataSizes().size)
+        } finally {
+            source.close()
+            connection.close()
+            router.close()
+        }
+    }
+
+    @Test
     fun aWrongPasswordIsRefusedAsOverTcp() = runBlocking {
         val (end, server) = pipe()
         FakeRouter(this, server, "admin", "secret") {}
@@ -150,6 +182,119 @@ class MacNativeSessionTest {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun theWindowAdvancesOnlyAtAnAcknowledgedPacketBoundary() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this, dropData = 100)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val write = async { session.write(ByteArray(17 * PACKET_PAYLOAD)) }
+            runCurrent()
+            assertEquals(16, bridge.dataSizes().size)
+            bridge.reply(MacTelnetPacketType.ACK, 5L * PACKET_PAYLOAD - 1)
+            runCurrent()
+            assertEquals(16, bridge.dataSizes().size)
+            bridge.reply(MacTelnetPacketType.ACK, 5L * PACKET_PAYLOAD)
+            runCurrent()
+            assertEquals(17, bridge.dataSizes().size)
+            bridge.reply(MacTelnetPacketType.ACK, 3L * PACKET_PAYLOAD)
+            bridge.reply(MacTelnetPacketType.ACK, 16L * PACKET_PAYLOAD)
+            runCurrent()
+            assertFalse(write.isCompleted)
+            bridge.reply(MacTelnetPacketType.ACK, 17L * PACKET_PAYLOAD)
+            write.await()
+            assertEquals(0L, currentTime)
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun aLostPacketRepeatsOnlyTheUnconfirmedTailOfTheWindow() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this, dropData = 1)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val write = async { session.write(ByteArray(3 * PACKET_PAYLOAD + 7)) }
+            runCurrent()
+            bridge.reply(MacTelnetPacketType.ACK, 2900)
+            advanceTimeBy(100)
+            assertEquals(4, bridge.dataSizes().size)
+            runCurrent()
+            assertEquals(listOf(1450, 1450, 1450, 7, 1450, 7), bridge.dataSizes())
+            bridge.reply(MacTelnetPacketType.ACK, 4357)
+            write.await()
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun nativeWritesTimeOutTogetherWhenNoPacketIsAcknowledged() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this, dropData = 100)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val first = checkNotNull(session.enqueueNative(byteArrayOf(1)))
+            val second = checkNotNull(session.enqueueNative(byteArrayOf(2)))
+            advanceTimeBy(3100)
+            assertFalse(first.isCompleted)
+            assertEquals(62, bridge.dataSizes().size)
+            runCurrent()
+            assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { first.await() }.category)
+            assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { second.await() }.category)
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cancellingHalfOfANativeFrameClosesTheStream() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this, dropData = 100)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val write = async { session.write(ByteArray(17 * PACKET_PAYLOAD)) }
+            runCurrent()
+            write.cancelAndJoin()
+            assertEquals(16, bridge.dataSizes().size)
+            assertFailsWith<DeviceException> { session.write(byteArrayOf(1)) }
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun closingTheStreamReleasesEveryWriterInTheWindow() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this, dropData = 1)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val first = checkNotNull(session.enqueueNative(byteArrayOf(1)))
+            val next = checkNotNull(session.enqueueNative(byteArrayOf(2)))
+            assertEquals(listOf(1, 1), bridge.dataSizes())
+            session.close()
+            assertFailsWith<DeviceException> { first.await() }
+            assertFailsWith<DeviceException> { next.await() }
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
     fun dataFromTheRouterReadsAsOneStream() = runBlocking {
         val (end, server) = pipe()
         val bridge = MacBridge(end, this)
@@ -168,6 +313,58 @@ class MacNativeSessionTest {
     }
 
     @Test
+    fun aReadTakesQueuedPacketsUpToItsLimitAndNeverWaitsForAnotherOne() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val data = ByteArray(9)
+            assertEquals(0, session.read(data, 0, 0))
+            bridge.reply(MacTelnetPacketType.DATA, 0, "abc".encodeToByteArray())
+            bridge.reply(MacTelnetPacketType.DATA, 3, "def".encodeToByteArray())
+            assertEquals(4, session.read(data, 1, 4))
+            assertEquals(2, session.read(data, 5, 4))
+            assertEquals("abcdef", data.decodeToString(1, 7))
+            assertEquals(0, data[7].toInt())
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun aGapHoldsLaterBytesUntilOneAckCanCoverThemAll() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            fun packet(at: Long, text: String) {
+                val header = encodeHeader(MacTelnetPacketType.DATA, routerMac, clientMac, session.sessionKey, at, fromServer = true, clientType = MAC_NATIVE_CLIENT_TYPE)
+                session.handlePacket(header + text.encodeToByteArray())
+            }
+            packet(4, "ef")
+            packet(4, "ef")
+            packet(2, "cd")
+            assertEquals(0L, decodeHeader(bridge.seen.last(), fromServer = false).counter)
+            packet(0, "ab")
+            assertEquals(6L, decodeHeader(bridge.seen.last(), fromServer = false).counter)
+            packet(2, "cd")
+            packet(6, "g")
+            val data = ByteArray(7)
+            var read = 0
+            withTimeout(1_000) {
+                while (read < data.size) read += session.read(data, read, data.size - read)
+            }
+            assertEquals("abcdefg", data.decodeToString())
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
     fun aLostPacketIsSentAgain() = runBlocking {
         val (end, server) = pipe()
         val bridge = MacBridge(end, this, dropData = 1)
@@ -179,6 +376,51 @@ class MacNativeSessionTest {
             withTimeout(2_000) { server.read(received, 0, received.size) }
             assertContentEquals(data, received)
             assertEquals(listOf(data.size, data.size), bridge.dataSizes())
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun aLostPacketAfterLoginUsesItsOwnTimerAndSurvivesACancelledWait() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this, dropData = 1, startAckDelayMillis = 100)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val sent = currentTime
+            val first = async { session.write(byteArrayOf(1)) }
+            runCurrent()
+            first.cancelAndJoin()
+            val second = async { session.write(byteArrayOf(2, 3)) }
+            runCurrent()
+            assertEquals(listOf(1), bridge.dataSizes())
+            second.await()
+            assertEquals(100L, currentTime - sent)
+            assertEquals(listOf(1, 1, 2), bridge.dataSizes())
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun anAckBeyondTheBytesSentCannotCompleteAWrite() = runTest {
+        val (end, server) = pipe()
+        val bridge = MacBridge(end, this, dropData = 1)
+        val session = open(bridge)
+        try {
+            session.readyDeferred.await()
+            val write = async { session.write(byteArrayOf(7)) }
+            runCurrent()
+            session.handlePacket(encodeHeader(MacTelnetPacketType.ACK, routerMac, clientMac, session.sessionKey, 2, fromServer = true, clientType = MAC_NATIVE_CLIENT_TYPE))
+            runCurrent()
+            assertFalse(write.isCompleted)
+            write.await()
+            assertEquals(listOf(1, 1), bridge.dataSizes())
         } finally {
             session.close()
             server.close()

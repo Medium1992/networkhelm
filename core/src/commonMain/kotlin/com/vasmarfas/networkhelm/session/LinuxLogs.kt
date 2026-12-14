@@ -1,5 +1,7 @@
 package com.vasmarfas.networkhelm.session
 
+import com.vasmarfas.networkhelm.model.DeviceException
+import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.openwrt.quote
 import com.vasmarfas.networkhelm.ssh.SshSession
@@ -72,18 +74,38 @@ internal class LinuxLogs(private val ssh: SshSession, private val root: Root, pr
         result.exitStatus != 0 || result.output.isNotBlank()
     }.also { whole = it }
 
-    private suspend fun run(command: String, asRoot: Boolean): String = if (asRoot) root.output(command) else ssh.exec(command).output
+    private suspend fun run(command: String, asRoot: Boolean): String {
+        val result = if (asRoot) root.exec(command) else ssh.exec(command)
+        if (result.exitStatus != 0) throw DeviceException(ErrorCategory.Api, result.error.trim().ifEmpty { "exit ${result.exitStatus}" })
+        return result.output
+    }
 
     // the first read takes the last lines, the next ones what came after the last line kept
     private suspend fun journal(kind: Kind, tail: Tail, asRoot: Boolean): List<Item> {
         val filter = if (kind.journal.isEmpty()) "" else " ${kind.journal}"
-        val after = tail.cursor
-        val read = if (after == null) "-n $LINES" else "--after-cursor=${quote(after)}"
-        val parts = run("date +%z; echo $SECTION; journalctl -o json $read --no-pager$filter", asRoot).split("$SECTION\n")
+        suspend fun request(cursor: String?): String {
+            val read = if (cursor == null) "-n $LINES" else "--after-cursor=${quote(cursor)}"
+            return run("date +%z; echo $SECTION; journalctl -o json $read --no-pager$filter", asRoot)
+        }
+        val output = try {
+            request(tail.cursor)
+        } catch (e: DeviceException) {
+            if (tail.cursor == null || e.category != ErrorCategory.Api) throw e
+            // journal rotation may have removed the entry the cursor points to
+            tail.cursor = null
+            request(null)
+        }
+        val parts = output.split("$SECTION\n", limit = 2)
         val offset = parts[0].trim()
-        val rows = parts.getOrElse(1) { "" }.lines().filter { it.isNotBlank() }.mapNotNull { journalEntry(it, offset) }
-        rows.lastOrNull()?.let { tail.cursor = it.id }
-        return (if (after == null) rows else tail.rows + rows).takeLast(LINES)
+        val rows = ArrayDeque<Item>(LINES)
+        if (tail.cursor != null) rows.addAll(tail.rows)
+        parts.getOrElse(1) { "" }.lineSequence().forEachIndexed { index, line ->
+            val row = journalEntry(line, offset, index) ?: return@forEachIndexed
+            if (rows.size == LINES) rows.removeFirst()
+            rows.addLast(row)
+        }
+        tail.cursor = rows.lastOrNull()?.id?.takeUnless { it.startsWith("time:") }
+        return rows
     }
 
     private suspend fun dmesg(): List<Item> = root.output("dmesg").lines().filter { it.isNotBlank() }.takeLast(LINES).mapIndexed { index, line ->

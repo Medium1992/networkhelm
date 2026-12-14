@@ -111,6 +111,7 @@ class DialogTest {
         Locale.setDefault(Locale.ENGLISH)
         val shell = Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), TestScope())
         setContent { App(shell) }
+        onNodeWithTag("guide-skip").performClick()
         onNodeWithTag("settings").performClick()
         waitUntil(timeoutMillis = 5_000) { shell.settingsShown }
         repeat(40) {
@@ -136,6 +137,7 @@ class DialogTest {
         Locale.setDefault(Locale.ENGLISH)
         val shell = Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), TestScope())
         setContent { App(shell) }
+        onNodeWithTag("guide-skip").performClick()
         onNodeWithTag("tools").performClick()
         waitUntil(timeoutMillis = 5_000) { shell.toolsShown }
         onNodeWithTag("tools-cross").performClick()

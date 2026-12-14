@@ -165,6 +165,8 @@ class GatewayWebTest {
         runBlocking { gateway.hello() }
         try {
             setContent { App(gatewayServices(gateway)) }
+            waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("guide-skip")).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("guide-skip").performClick()
             onNodeWithTag("address").performTextInput("192.0.2.1")
             onNodeWithTag("password").performTextInput("secret")
             onNodeWithText("Remember the password").performClick()

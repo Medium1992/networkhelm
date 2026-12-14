@@ -18,6 +18,7 @@ import com.vasmarfas.networkhelm.app.SavedRouter
 import com.vasmarfas.networkhelm.app.SavedRouters
 import com.vasmarfas.networkhelm.app.Services
 import com.vasmarfas.networkhelm.app.passwordKey
+import com.vasmarfas.networkhelm.app.swOsPage
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.transport.MemoryTrustStore
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
@@ -30,6 +31,8 @@ import kotlinx.coroutines.withContext
 import java.net.SocketTimeoutException
 import java.util.Locale
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -73,6 +76,33 @@ class ConnectSwitchTest {
         onNodeWithText("Stop").performClick()
         waitUntil(timeoutMillis = 2_000) { onAllNodes(hasText("Connect")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(onAllNodes(hasTestTag("problem")).fetchSemanticsNodes().isEmpty(), "an attempt that was stopped says nothing")
+    }
+
+    @Test
+    fun swOsUsesCommunityAndOpensOnlyTheIpv4AddressInTheBrowser() = runDesktopComposeUiTest(1100, 760) {
+        Locale.setDefault(Locale.ENGLISH)
+        val services = Services(MemoryStorage(), MemoryTrustStore(), emptyFlow())
+        setContent {
+            NetworkHelmTheme(dark = true) {
+                ConnectScreen(services, SavedRouters(services.storage), rememberCoroutineScope(), TableLayouts(services.storage)) { _, _, _ -> }
+            }
+        }
+        onNodeWithTag("password").performTextInput("private-login")
+        onNodeWithTag("platform").performClick()
+        onAllNodes(hasText("MikroTik SwOS")).onLast().performClick()
+        onNodeWithTag("address").performTextInput("192.0.2.3")
+        waitUntil(timeoutMillis = 2_000) { onAllNodes(hasTestTag("password") and hasText("public")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Community").assertExists()
+        onNodeWithTag("user").assertDoesNotExist()
+        onNodeWithTag("swos-web").assertExists()
+        assertEquals("http://192.0.2.3/", swOsPage("192.0.2.3:161"))
+        assertNull(swOsPage("192.0.2.3@other.example"))
+        assertNull(swOsPage("192.0.2.3/path"))
+        assertNull(swOsPage("swos.demo"))
+        onNodeWithTag("password").performTextInput("-local")
+        onNodeWithTag("platform").performClick()
+        onAllNodes(hasText("MikroTik RouterOS")).onLast().performClick()
+        onNodeWithTag("password").assertTextEquals("")
     }
 
     @Test

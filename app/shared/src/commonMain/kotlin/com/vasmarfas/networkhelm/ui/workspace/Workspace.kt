@@ -38,6 +38,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
@@ -137,7 +138,7 @@ fun Workspace(
         }
         val minimized = state.windows.filter { it.minimized }
         if (minimized.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().background(Theme.palette.raised).padding(2.dp)) {
+            Row(Modifier.fillMaxWidth().background(Theme.palette.raised).horizontalScroll(rememberScrollState()).padding(2.dp)) {
                 for (window in minimized) {
                     key(window.id) {
                         Text(
@@ -145,6 +146,7 @@ fun Workspace(
                             Modifier
                                 .padding(horizontal = 2.dp)
                                 .background(Theme.palette.surface)
+                                .then(if (window === state.tool) Modifier.testTag("tool-restore") else Modifier)
                                 .clickable { state.bringToFront(window) }
                                 .hand()
                                 .padding(horizontal = 8.dp, vertical = 3.dp),

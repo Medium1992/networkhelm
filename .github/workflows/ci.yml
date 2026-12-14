@@ -26,10 +26,12 @@ jobs:
 
       # the tests against the lab routers need lab.properties, which CI has not, and are skipped
       - name: Unit tests
-        run: ./gradlew :core:jvmTest :miknative:jvmTest :app:shared:jvmTest :server:test :app:desktopApp:checkWin7Compatibility
+        run: |
+          sh tools/release/gradle.sh --stacktrace :core:jvmTestClasses :miknative:jvmTestClasses :app:shared:jvmTestClasses :server:testClasses
+          ./gradlew --stacktrace :core:jvmTest :miknative:jvmTest :app:shared:jvmTest :server:test :app:desktopApp:checkWin7Compatibility
 
       - name: Build Android, desktop, web and the gateway
-        run: ./gradlew :app:androidApp:assembleDebug :app:desktopApp:compileKotlin :app:webApp:compileKotlinWasmJs :app:webApp:compileKotlinJs :server:compileKotlin
+        run: sh tools/release/gradle.sh --stacktrace :app:androidApp:assembleDebug :app:desktopApp:compileKotlin :app:webApp:compileKotlinWasmJs :app:webApp:compileKotlinJs :server:compileKotlin
 
       - name: Upload test reports
         if: failure()

@@ -12,7 +12,7 @@
         "tool/ping": {
             "form": "tool",
             "columns": ["seq", "host", "time", "size", "ttl", "status"],
-            "readonly": ["seq", "host", "time", "size", "ttl", "status", "sent", "received", "packet-loss", "min-rtt", "avg-rtt", "max-rtt"],
+            "readonly": ["seq", "host", "time", "status", "sent", "received", "packet-loss", "min-rtt", "avg-rtt", "max-rtt"],
             "summary": ["sent", "received", "packet-loss", "min-rtt", "avg-rtt", "max-rtt"],
             "millis": ["time", "min-rtt", "avg-rtt", "max-rtt"],
             "columnLabels": { "time": "Time (ms)", "size": "Reply Size" },
@@ -35,6 +35,8 @@
     },
     "labels": {
         "address": "Ping To",
+        "arp-ping": "ARP Ping",
+        "nd-ping": "ND Ping",
         "seq": "Seq #",
         "count": "Packet Count",
         "size": "Packet Size",

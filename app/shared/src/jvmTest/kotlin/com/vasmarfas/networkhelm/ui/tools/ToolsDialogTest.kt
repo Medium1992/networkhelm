@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeUiTest
@@ -37,6 +38,9 @@ import com.vasmarfas.networkhelm.nettools.WellKnownPorts
 import com.vasmarfas.networkhelm.nettools.parseRegdb
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.transport.MemoryTrustStore
+import com.vasmarfas.networkhelm.ui.kit.LocalCompact
+import com.vasmarfas.networkhelm.ui.kit.LocalUiDensity
+import com.vasmarfas.networkhelm.ui.kit.UiDensity
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -74,6 +78,7 @@ class ToolsDialogTest {
         Locale.setDefault(Locale.ENGLISH)
         val shell = Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), TestScope())
         setContent { App(shell) }
+        onNodeWithTag("guide-skip").performClick()
         onNodeWithTag("tools").performClick()
         waitUntil(timeoutMillis = 5_000) { shell.toolsShown }
         onNodeWithTag("tool-Subnet").performClick()
@@ -126,6 +131,45 @@ class ToolsDialogTest {
         onNodeWithTag("subnet-input").performTextClearance()
         onNodeWithTag("subnet-input").performTextInput("192.168.1.10-5")
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("subnet-blocks")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test
+    fun comparingAddressListsGivesExactPrefixesAndRejectsBadEntries() = runDesktopComposeUiTest(900, 700) {
+        Locale.setDefault(Locale.ENGLISH)
+        showPane { CoveragePane() }
+        waitUntil(timeoutMillis = 5_000) { shown("192.168.10.0") }
+        onNodeWithText("192.168.10.63").assertExists()
+        onNodeWithText("Details").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("plan-text", "192.168.10.0/26") }
+        onNodeWithText("Only B").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("plan-text", "192.168.11.0/24") }
+        onNodeWithTag("coverage-A").performTextClearance()
+        onNodeWithTag("coverage-A").performTextInput("10.0.0.0/40")
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("plan-copy")).fetchSemanticsNodes().isEmpty() }
+        onNodeWithTag("tool-problem").assertExists()
+    }
+
+    @Test
+    fun theBudgetAppliesTunnelHeadersAndTheIpVersion() = runDesktopComposeUiTest(900, 700) {
+        Locale.setDefault(Locale.ENGLISH)
+        showPane { BudgetPane() }
+        onNodeWithText("1460").assertExists()
+        onNodeWithText("IPv6").performClick()
+        onNodeWithTag("budget-extra").performTextClearance()
+        onNodeWithTag("budget-extra").performTextInput("80")
+        waitUntil(timeoutMillis = 5_000) { shown("1360") }
+        onNodeWithText("1372").assertExists()
+        onNodeWithText("Details").performClick()
+        onNode(hasTestTag("plan-text") and hasText("TCP MSS\t1360", substring = true)).assertExists()
+    }
+
+    @Test
+    fun denseSubnetRowsShowTheLastHostWithoutSelection() = runDesktopComposeUiTest(360, 750) {
+        Locale.setDefault(Locale.ENGLISH)
+        showPane {
+            CompositionLocalProvider(LocalCompact provides true, LocalUiDensity provides UiDensity.Compact) { SplitPane() }
+        }
+        onNodeWithText("192.168.0.126", substring = true).assertExists()
     }
 
     @Test

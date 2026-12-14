@@ -14,7 +14,7 @@ fun configOf(platform: Platform, text: String): Config = when (platform) {
     Platform.OpenWrt -> uciConfig(parseUci(text))
     Platform.Vyos -> vyosConfig(text)
     Platform.Keenetic -> keeneticConfig(text)
-    Platform.Ssh, Platform.Opnsense, Platform.Snmp, Platform.Upnp, Platform.Pfsense -> Config(emptyMap())
+    Platform.Ssh, Platform.Opnsense, Platform.Snmp, Platform.SwOs, Platform.Upnp, Platform.Pfsense -> Config(emptyMap())
 }
 
 fun compare(before: Config, after: Config): List<MenuDifference> =

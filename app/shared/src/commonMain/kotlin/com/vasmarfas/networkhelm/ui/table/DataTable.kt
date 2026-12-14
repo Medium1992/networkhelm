@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.ui.table
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.focusable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,15 +27,18 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -77,9 +82,11 @@ import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -102,6 +109,7 @@ import com.composeunstyled.Text
 import com.composeunstyled.UnstyledDropdownMenu
 import com.composeunstyled.UnstyledIcon
 import com.vasmarfas.networkhelm.model.naturalOrder
+import com.vasmarfas.networkhelm.nettools.Ipv4
 import com.vasmarfas.networkhelm.ui.kit.HorizontalScrollBar
 import com.vasmarfas.networkhelm.ui.kit.ListScrollBar
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
@@ -112,6 +120,7 @@ import com.vasmarfas.networkhelm.ui.kit.hand
 import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import com.vasmarfas.networkhelm.ui.theme.ThemeIcon
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import com.vasmarfas.networkhelm.ui.theme.lit
 import com.vasmarfas.networkhelm.ui.theme.tintOf
 import com.vasmarfas.networkhelm.ui.workspace.resizeIcon
@@ -137,6 +146,7 @@ enum class RowTone { Normal, Faded }
 
 @Stable
 class TableState<K> {
+    internal var displayed: List<K> = emptyList()
     var sort by mutableStateOf<List<SortKey>>(emptyList())
     var selected by mutableStateOf<Set<K>>(emptySet())
     var anchor by mutableStateOf<K?>(null)
@@ -182,73 +192,112 @@ fun <T, K : Any> DataTable(
     menu: (@Composable (close: () -> Unit) -> Unit)? = null,
     onCell: (K, String?) -> Unit = { _, _ -> },
     focus: FocusRequester = remember { FocusRequester() },
+    uniqueOrder: List<K>? = null,
     // what the table says with no row at all, as a list the router gave empty
     empty: String? = null,
+    collapseDetails: Boolean = true,
+    numberByIndex: Boolean = false,
+    sortRevision: Any? = null,
 ) {
     val palette = Theme.palette
     val metrics = Theme.metrics
+    val eva = evangelionActive()
+    val classic = Theme.classic
     val grid = palette.grid ?: palette.line
+    val rowLine = if (eva) palette.line.copy(alpha = 0.55f) else grid
     val divider = if (separators) Modifier.drawBehind { drawLine(grid, Offset(size.width - 0.5f, 0f), Offset(size.width - 0.5f, size.height), 1f) } else Modifier
     val currentColumns by rememberUpdatedState(columns)
-    val currentCategory by rememberUpdatedState(category)
     val sort = state.sort
     val foldable = onFold != null && category != null
-    val ordered by produceState(rows, rows, sort, columns.map { it.key }, category != null, foldable) {
+    val all = if (rows.isEmpty() || sort.isEmpty() && category == null) rows else produceState(rows, rows, sort, columns.map { it.key }, sortRevision, category, foldable) {
         value = withContext(Dispatchers.Default) {
-            val group = currentCategory
             val sorted = sorted(rows, currentColumns, sort)
             when {
-                group == null -> sorted
-                foldable -> sorted.sortedWith(compareBy<T> { group(it).isEmpty() }.then(compareBy(naturalOrder) { group(it) }))
-                else -> sorted.sortedWith(compareBy(naturalOrder) { group(it) })
+                category == null -> sorted
+                foldable -> sorted.sortedWith(compareBy<T> { category(it).isEmpty() }.then(compareBy(naturalOrder) { category(it) }))
+                else -> sorted.sortedWith(compareBy(naturalOrder) { category(it) })
             }
         }
+    }.value
+    val shown = if (foldable && folded.isNotEmpty()) remember(all, folded, category) { all.filter { category(it) !in folded } } else all
+    val (counts, groups, positions) = remember(all, foldable, category) {
+        val counts = if (foldable) all.groupingBy(category).eachCountTo(linkedMapOf()) else emptyMap()
+        val groups = counts.keys.toList()
+        Triple(counts, groups, groups.indices.associateBy { groups[it] })
     }
-    val all = if (sort.isEmpty() && category == null) rows else ordered
-    val shown = if (foldable) all.filter { category(it) !in folded } else all
-    val groups = remember(all, foldable) { if (foldable) all.map(category).distinct() else emptyList() }
-    val counts = remember(all, foldable) { if (foldable) all.groupingBy(category).eachCount() else emptyMap() }
     // the headers drawn above a row: of the folded categories since the row before, then of its own; the last row has those after it
     fun headersAbove(index: Int): List<String> {
         val group = category ?: return emptyList()
         val own = group(shown[index])
         if (index > 0 && group(shown[index - 1]) == own) return emptyList()
         if (!foldable) return listOf(own)
-        val from = if (index == 0) 0 else groups.indexOf(group(shown[index - 1])) + 1
-        val to = groups.indexOf(own) + 1
+        val from = if (index == 0) 0 else positions.getValue(group(shown[index - 1])) + 1
+        val to = positions.getValue(own) + 1
         // for a frame the rows may keep their order from before the categories
         return if (from < to) groups.subList(from, to) else listOf(own)
     }
     fun headersBelow(index: Int): List<String> {
         if (!foldable || index != shown.lastIndex) return emptyList()
-        return groups.subList(groups.indexOf(category(shown[index])) + 1, groups.size)
+        return groups.subList(positions.getValue(category(shown[index])) + 1, groups.size)
     }
-    val order = remember(shown) { shown.map(key) }
+    val (order, rowKeys) = if (uniqueOrder != null && shown === rows) uniqueOrder to uniqueOrder else remember(shown, key) {
+        val keys = shown.map(key)
+        keys to uniqueKeys(keys)
+    }
+    val indexed = numberByIndex && sort.isEmpty() && category == null && shown === rows && order === rowKeys
+    SideEffect { state.displayed = order }
     val measurer = rememberTextMeasurer()
-    val body = Theme.type.body
+    val body = if (eva) Theme.type.mono else Theme.type.body
+    val normalCell = body.copy(color = palette.text)
+    val heading = if (eva) Theme.type.section else body
     val density = LocalDensity.current
-    val fitted = remember(columns.map { it.key }, rows.isEmpty()) {
+    val widths = state.widths.toMap()
+    val automatic = columns.filter { it.width == null && it.key !in widths }
+    val fitted = remember(automatic.map { Triple(it.key, it.title, it.widest) }, rows.isEmpty(), body, heading, density, metrics.icon) {
         val sample = rows.take(100)
-        columns.filter { it.width == null }.associate { column ->
+        automatic.associate { column ->
             val values = sample.map { column.value(it) }
             // in a proportional font a value is not the widest for being the longest, so the few longest are measured
-            val longest = values.map(column.shown).distinct().sortedByDescending { it.length }.take(8)
-            val px = (listOfNotNull(column.title + " ▲", column.widest) + longest).maxOf { measurer.measure(it, body, maxLines = 1, softWrap = false).size.width }
-            val icon = if (sample.any { column.icon(it, column.value(it)) != null }) metrics.icon + 4.dp else 0.dp
+            val longest = values.distinct().map(column.shown).distinct().sortedByDescending { it.length }.take(8)
+            val address = longest.firstOrNull {
+                it.length in 7..21 && '.' in it && Ipv4.parse(it.substringBefore('/').substringBefore(':')) != null
+            }
+            val full = when {
+                address == null -> null
+                ':' in address -> "255.255.255.255:65535"
+                '/' in address -> "255.255.255.255/32"
+                else -> "255.255.255.255"
+            }
+            val label = measurer.measure(column.title + " \u25b2", heading, maxLines = 1, softWrap = false).size.width
+            val value = (listOfNotNull(column.widest, full) + longest).maxOfOrNull { measurer.measure(it, body, maxLines = 1, softWrap = false).size.width }
+            val px = maxOf(label, value ?: 0)
+            val icon = if (sample.indices.any { column.icon(sample[it], values[it]) != null }) metrics.icon + 4.dp else 0.dp
             column.key to (with(density) { px.toDp() } + 16.dp + icon).coerceIn(56.dp, 360.dp)
         }
     }
-    fun width(column: TableColumn<T>) = state.widths[column.key] ?: column.width ?: fitted.getValue(column.key)
+    fun width(column: TableColumn<T>) = widths[column.key] ?: column.width ?: fitted.getValue(column.key)
     val notify by rememberUpdatedState(onSelection)
-    fun choose(selection: Set<K>, anchor: K?) {
-        state.selected = selection
-        state.anchor = anchor
-        notify(selection)
+    val currentKeys by rememberUpdatedState(rowKeys)
+    var exact by remember(state) { mutableStateOf<Set<Any>?>(null) }
+    var cursor by remember(state) { mutableStateOf<Any?>(null) }
+    var reported by remember(state) { mutableStateOf<Set<K>?>(null) }
+    fun selection(): Set<Any> = exact?.takeIf { reported == state.selected } ?: state.selected
+    fun anchor(): Any? = cursor?.takeIf { sourceKey<K>(it) == state.anchor } ?: state.anchor
+    fun choose(selection: Set<Any>, anchor: Any?) {
+        exact = selection.takeIf { keys -> keys.any { it is DuplicateKey } }
+        cursor = anchor as? DuplicateKey
+        val ids = selection.mapTo(LinkedHashSet(selection.size)) { sourceKey<K>(it) }
+        reported = ids
+        state.selected = ids
+        state.anchor = anchor?.let { sourceKey(it) }
+        notify(ids)
     }
-    LaunchedEffect(order) {
-        if (state.selected.isEmpty()) return@LaunchedEffect
-        val present = order.toSet()
-        if (!present.containsAll(state.selected)) choose(state.selected.filterTo(LinkedHashSet()) { it in present }, state.anchor?.takeIf { it in present })
+    LaunchedEffect(rowKeys) {
+        if (selection().isEmpty() && anchor() == null) return@LaunchedEffect
+        val present = if (selection().size <= 3) rowKeys else rowKeys.toSet()
+        if (!present.containsAll(selection()) || anchor()?.let { it !in present } == true) {
+            choose(selection().filterTo(LinkedHashSet()) { it in present }, anchor()?.takeIf { it in present })
+        }
     }
     fun dropColumn(index: Int, shift: Dp) {
         var at = index
@@ -267,9 +316,15 @@ fun <T, K : Any> DataTable(
     val numberWidth = if (onMove != null) 52.dp else 40.dp
     val lead = (if (flags != null) flagWidth else 0.dp) + if (numbers != null) numberWidth else 0.dp
     val total = columns.fold(lead) { sum, column -> sum + width(column) } + 28.dp
-    var room by remember { mutableStateOf(0.dp) }
+    var viewport by remember { mutableIntStateOf(0) }
+    val room = with(density) { viewport.toDp() }
     // the last column takes the room the others leave, so a long value is not cut beside empty space
     fun drawn(column: TableColumn<T>) = width(column) + if (!detail && column == columns.lastOrNull()) (room - total).coerceAtLeast(0.dp) else 0.dp
+    val drawnWidths = if (detail) emptyList() else columns.map { drawn(it) }
+    val cellModifiers = drawnWidths.map { Modifier.width(it).fillMaxHeight().then(divider).padding(horizontal = 6.dp) }
+    val textHeight = remember(measurer, body, density) {
+        with(density) { measurer.measure("0", body, maxLines = 1).size.height.toDp() }
+    }
     val mark = SpanStyle(background = palette.warning.copy(alpha = 0.35f))
     val list = rememberLazyListState()
     var dragY by remember { mutableStateOf<Float?>(null) }
@@ -317,16 +372,35 @@ fun <T, K : Any> DataTable(
     }
     val phone by rememberUpdatedState(LocalCompact.current)
     val sideways = rememberScrollState()
-    var viewport by remember { mutableIntStateOf(0) }
-    fun step(to: Int) = order.getOrNull(to.coerceIn(0, (order.size - 1).coerceAtLeast(0)))?.let { choose(setOf(it), it) }
+    val leadPx = with(density) {
+        (if (numbers == null) 0 else numberWidth.roundToPx()) + if (flags == null) 0 else flagWidth.roundToPx()
+    }
+    val visibleColumns by remember(drawnWidths, density, leadPx, sideways) {
+        val ends = with(density) {
+            var x = leadPx
+            IntArray(drawnWidths.size) { i ->
+                x += drawnWidths[i].roundToPx()
+                x
+            }
+        }
+        derivedStateOf { columnRange(ends, sideways.value, viewport) }
+    }
+    fun step(to: Int) = rowKeys.getOrNull(to.coerceIn(0, (order.size - 1).coerceAtLeast(0)))?.let { choose(setOf(it), it) }
     fun page() = (list.layoutInfo.visibleItemsInfo.size - 1).coerceAtLeast(1)
-    LaunchedEffect(state.anchor) {
-        val at = order.indexOf(state.anchor)
+    fun anchorIndex() = anchor()?.let { rowKeys.indexOf(it) } ?: -1
+    LaunchedEffect(anchor()) {
+        val at = anchorIndex()
+        if (at < 0) return@LaunchedEffect
         val visible = list.layoutInfo.visibleItemsInfo
         val top = visible.firstOrNull()?.index ?: return@LaunchedEffect
         val bottom = visible.lastOrNull()?.index ?: return@LaunchedEffect
         if (at in 0 until top) list.scrollToItem(at)
         if (at >= bottom) list.scrollToItem((at - (bottom - top) + 1).coerceAtLeast(0))
+    }
+    val headerFrame = if (eva) Modifier.border(1.dp, palette.accent) else Modifier.drawWithContent {
+        drawContent()
+        drawLine(palette.line, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1f)
+        if (!classic) drawLine(palette.line, Offset(0f, 0.5f), Offset(size.width, 0.5f), 1f)
     }
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -338,15 +412,15 @@ fun <T, K : Any> DataTable(
                         // AltGr comes as Ctrl with Alt, and the letter it types is no shortcut
                         val ctrl = event.isCtrlPressed && !event.isAltPressed || event.isMetaPressed
                         when {
-                            ctrl && event.key == Key.A -> choose(order.toSet(), order.firstOrNull())
-                            event.key == Key.DirectionDown -> step(order.indexOf(state.anchor) + 1)
-                            event.key == Key.DirectionUp -> step(order.indexOf(state.anchor) - 1)
-                            event.key == Key.PageDown -> step(order.indexOf(state.anchor) + page())
-                            event.key == Key.PageUp -> step(order.indexOf(state.anchor) - page())
+                            ctrl && event.key == Key.A -> choose(rowKeys.toSet(), rowKeys.firstOrNull())
+                            event.key == Key.DirectionDown -> step(anchorIndex() + 1)
+                            event.key == Key.DirectionUp -> step(anchorIndex() - 1)
+                            event.key == Key.PageDown -> step(anchorIndex() + page())
+                            event.key == Key.PageUp -> step(anchorIndex() - page())
                             event.key == Key.MoveHome -> step(0)
                             event.key == Key.MoveEnd -> step(order.lastIndex)
-                            event.key == Key.Spacebar -> state.anchor?.let { anchor -> choose(if (anchor in state.selected) state.selected - anchor else state.selected + anchor, anchor) }
-                            event.key == Key.Enter -> shown.firstOrNull { key(it) == state.anchor }?.let(onOpen)
+                            event.key == Key.Spacebar -> anchor()?.let { key -> choose(if (key in selection()) selection() - key else selection() + key, key) }
+                            event.key == Key.Enter -> shown.getOrNull(anchorIndex())?.let(onOpen)
                             else -> return@onPreviewKeyEvent onKey(event)
                         }
                         true
@@ -354,37 +428,35 @@ fun <T, K : Any> DataTable(
                     .focusRequester(focus)
                     .focusable()
                     .testTag("table")
-                    .onSizeChanged {
-                        room = with(density) { it.width.toDp() }
-                        viewport = it.width
+                    .layout { measurable, constraints ->
+                        // LazyColumn composes the first rows during measure, before onSizeChanged
+                        if (constraints.hasFixedWidth) viewport = constraints.maxWidth
+                        val placeable = measurable.measure(constraints)
+                        if (!constraints.hasFixedWidth) viewport = placeable.width
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                     }
                     .then(if (detail) Modifier else Modifier.horizontalScroll(sideways)),
             ) {
                 Column(if (detail) Modifier.fillMaxWidth() else Modifier.width(maxOf(room, total))) {
                     if (!detail) {
-                        val classic = Theme.classic
-                        val lines = Modifier.drawWithContent {
-                            drawContent()
-                            drawLine(palette.line, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1f)
-                            if (!classic) drawLine(palette.line, Offset(0f, 0.5f), Offset(size.width, 0.5f), 1f)
-                        }
                         val headerDivider = when {
+                            eva -> Modifier.evaDivider(palette)
                             classic -> Modifier.sunkenEnd(palette)
                             separators -> Modifier.drawBehind { drawLine(palette.line, Offset(size.width - 0.5f, 0f), Offset(size.width - 0.5f, size.height), 1f) }
                             else -> Modifier
                         }
-                        Row(Modifier.fillMaxWidth().height(metrics.row).background(palette.raised).then(lines), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().height(metrics.row).background(palette.raised).then(headerFrame), verticalAlignment = Alignment.CenterVertically) {
                             if (numbers != null) {
                                 Box(
                                     Modifier.width(numberWidth).fillMaxHeight().then(headerDivider).clickable { state.sort = emptyList() }.hand().padding(horizontal = 6.dp),
                                     contentAlignment = Alignment.CenterEnd,
                                 ) {
-                                    Text(if (sort.isEmpty()) "# ▲" else "#", color = palette.muted, singleLine = true)
+                                    Text(if (sort.isEmpty()) "# \u25b2" else "#", style = heading, color = if (eva) palette.accent else palette.muted, singleLine = true)
                                 }
                             }
                             if (flags != null) {
                                 Box(Modifier.width(flagWidth).fillMaxHeight().then(headerDivider), contentAlignment = Alignment.Center) {
-                                    if (!classic) UnstyledIcon(Lucide.Flag, null, Modifier.size(12.dp), tint = palette.muted)
+                                    if (!classic) UnstyledIcon(Lucide.Flag, null, Modifier.size(12.dp), tint = if (eva) palette.accent else palette.muted)
                                 }
                             }
                             columns.forEachIndexed { index, column ->
@@ -408,11 +480,11 @@ fun <T, K : Any> DataTable(
                                     val press = event.changes.firstOrNull() ?: continue
                                     val y = press.position.y.roundToInt()
                                     val index = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
-                                    val id = index?.let(currentOrder::getOrNull) ?: continue
+                                    val id = index?.let(currentKeys::getOrNull) ?: continue
                                     press.consume()
                                     focus.requestFocus()
-                                    if (id !in state.selected) choose(setOf(id), id)
-                                    pointed(id, columnAt(press.position.x))
+                                    if (id !in selection()) choose(setOf(id), id)
+                                    pointed(sourceKey(id), columnAt(press.position.x))
                                     menuAt = press.position
                                 }
                             }
@@ -427,7 +499,7 @@ fun <T, K : Any> DataTable(
                                 val y = down.position.y.roundToInt()
                                 val item = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size } ?: return@awaitEachGesture
                                 val index = item.index
-                                val id = currentOrder.getOrNull(index) ?: return@awaitEachGesture
+                                val id = currentKeys.getOrNull(index) ?: return@awaitEachGesture
                                 // a header of a category above the row, or after the last one, folds that category
                                 val inside = y - item.offset
                                 val above = currentAbove(index)
@@ -459,10 +531,10 @@ fun <T, K : Any> DataTable(
                                             lastRow = id
                                             choose(setOf(id), id)
                                             // the rows may have moved while the finger was down
-                                            if (phone || again) currentRows.getOrNull(currentOrder.indexOf(id))?.let { openRow(it, cells, down.position.x) }
+                                            if (phone || again) currentRows.getOrNull(currentKeys.indexOf(id))?.let { openRow(it, cells, down.position.x) }
                                         }
                                         !scrolled -> {
-                                            choose(if (id in state.selected) state.selected - id else state.selected + id, id)
+                                            choose(if (id in selection()) selection() - id else selection() + id, id)
                                             waitForUpOrCancellation()?.consume()
                                         }
                                     }
@@ -481,8 +553,8 @@ fun <T, K : Any> DataTable(
                                 val modifiers = currentEvent.keyboardModifiers
                                 val ctrl = modifiers.isCtrlPressed || modifiers.isMetaPressed
                                 val shift = modifiers.isShiftPressed
-                                val keep = !ctrl && !shift && id in state.selected && state.selected.size > 1
-                                if (!keep) select(state.selected, state.anchor, id, currentOrder, ctrl, shift).let { (selection, anchor) -> choose(selection, anchor) }
+                                val keep = !ctrl && !shift && id in selection() && selection().size > 1
+                                if (!keep) select(selection(), anchor(), id, currentKeys, ctrl, shift).let { (selection, anchor) -> choose(selection, anchor) }
                                 val moving = move
                                 var dragged = false
                                 while (true) {
@@ -507,9 +579,9 @@ fun <T, K : Any> DataTable(
                         },
                         state = list,
                     ) {
-                        itemsIndexed(shown, key = { _, row -> key(row) }) { index, row ->
+                        itemsIndexed(shown, key = { index, _ -> if (rowKeys === order) order[index] else index }, contentType = { _, _ -> detail }) { index, row ->
                             DisableSelection {
-                                val selected = key(row) in state.selected
+                                val selected = rowKeys[index] in selection()
                                 val color = when (tone(row)) {
                                     RowTone.Normal -> palette.text
                                     RowTone.Faded -> palette.faint
@@ -517,7 +589,7 @@ fun <T, K : Any> DataTable(
                                 Column(
                                     Modifier.drawWithContent {
                                         drawContent()
-                                        drawLine(grid, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1f)
+                                        drawLine(rowLine, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1f)
                                         val at = dropAt ?: return@drawWithContent
                                         val line = 2.dp.toPx()
                                         if (at == index) drawRect(palette.accent, Offset.Zero, Size(size.width, line))
@@ -525,11 +597,19 @@ fun <T, K : Any> DataTable(
                                     },
                                 ) {
                                     for (header in headersAbove(index)) CategoryHeader(header.ifEmpty { uncategorized }, counts[header].takeIf { foldable }, header in folded)
-                                    val background = if (selected) palette.selection else palette.surface
+                                    val edge = palette.selectionEdge
+                                    val background = when {
+                                        !selected -> Modifier.background(palette.surface)
+                                        edge == null -> Modifier.background(palette.selection)
+                                        else -> Modifier.drawBehind {
+                                            drawRect(palette.selection)
+                                            drawRect(edge, size = Size(3.dp.toPx(), size.height))
+                                        }
+                                    }
                                     caption(row)?.let {
                                         Text(
                                             marked(it, highlight, mark),
-                                            Modifier.fillMaxWidth().background(background).padding(start = 6.dp, top = 3.dp, bottom = 1.dp),
+                                            Modifier.fillMaxWidth().then(background).padding(start = 6.dp, top = 3.dp, bottom = 1.dp),
                                             style = Theme.type.strong,
                                             color = if (selected) palette.text else palette.muted,
                                         )
@@ -537,43 +617,70 @@ fun <T, K : Any> DataTable(
                                     notice(row)?.let {
                                         Text(
                                             marked(it, highlight, mark),
-                                            Modifier.fillMaxWidth().background(background).padding(start = 6.dp, top = 3.dp, bottom = 1.dp).testTag("row-notice"),
+                                            Modifier.fillMaxWidth().then(background).padding(start = 6.dp, top = 3.dp, bottom = 1.dp).testTag("row-notice"),
                                             style = Theme.type.strong,
                                             color = palette.danger,
                                         )
                                     }
                                     if (detail) {
-                                        Row(Modifier.fillMaxWidth().heightIn(min = metrics.row).background(background).padding(vertical = 3.dp)) {
+                                        Row(Modifier.fillMaxWidth().heightIn(min = metrics.row).then(background).padding(vertical = 3.dp)) {
                                             if (flags != null) Flags(flags(row), flagWidth)
                                             // the compact density shows the first two lines of a row, the selected one whole
-                                            val limited = dense && !selected
+                                            val limited = collapseDetails && dense && !selected
                                             FlowRow(Modifier.weight(1f).padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), maxLines = if (limited) 2 else Int.MAX_VALUE) {
                                                 for (column in columns) {
                                                     val value = column.shown(column.value(row))
                                                     if (value.isEmpty()) continue
                                                     val text = buildAnnotatedString {
                                                         withStyle(SpanStyle(color = palette.muted)) { append(column.title + " ") }
-                                                        append(marked(value, highlight, mark))
+                                                        if (highlight.isEmpty()) append(value) else append(marked(value, highlight, mark))
                                                     }
-                                                    Text(text, color = color, singleLine = limited, overflow = TextOverflow.Ellipsis)
+                                                    Text(text, style = body, color = color, singleLine = limited, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                         }
                                     } else {
-                                        Row(Modifier.fillMaxWidth().height(metrics.row).background(background), verticalAlignment = Alignment.CenterVertically) {
+                                        Row(Modifier.fillMaxWidth().height(metrics.row).then(background), verticalAlignment = Alignment.CenterVertically) {
                                             if (numbers != null) {
                                                 Row(Modifier.width(numberWidth).fillMaxHeight().then(divider).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     if (onMove != null) UnstyledIcon(Lucide.GripVertical, null, Modifier.size(12.dp), tint = palette.faint)
-                                                    Text(numbers(row), Modifier.weight(1f).testTag("number"), color = color, singleLine = true, textAlign = TextAlign.End)
+                                                    Text(if (indexed) index.toString() else numbers(row), Modifier.weight(1f).testTag("number"), style = body, color = if (eva && selected && color == palette.text) palette.accent else color, singleLine = true, textAlign = TextAlign.End)
                                                 }
                                             }
                                             if (flags != null) Flags(flags(row), flagWidth, Modifier.fillMaxHeight().then(divider))
-                                            for (column in columns) {
+                                            val range = visibleColumns
+                                            for (i in columns.indices) {
+                                                val column = columns[i]
+                                                if (i !in range) {
+                                                    // offscreen text stays accessible without measuring a paragraph
+                                                    Spacer(cellModifiers[i].wrapContentHeight().height(textHeight).semantics {
+                                                        text = marked(column.shown(column.value(row)), highlight, mark)
+                                                    })
+                                                    continue
+                                                }
                                                 val value = column.value(row)
                                                 val icon = column.icon(row, value)
-                                                Row(Modifier.width(drawn(column)).fillMaxHeight().then(divider).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                val shownValue = column.shown(value)
+                                                val status = if (eva && shownValue.isNotEmpty() && column.key in statusColumns) {
+                                                    if (color != palette.text) color else palette.tintOf(icon) ?: when (shownValue.lowercase()) {
+                                                        "active", "bound", "connected", "established", "online", "running", "up" -> palette.success
+                                                        "down", "error", "failed", "offline", "unreachable" -> palette.danger
+                                                        "connecting", "pending", "searching", "waiting" -> palette.warning
+                                                        else -> palette.accent
+                                                    }
+                                                } else null
+                                                if (icon == null && status == null && highlight.isEmpty()) {
+                                                    val style = if (color == palette.text) normalCell else body.copy(color = color)
+                                                    BasicText(shownValue, cellModifiers[i].wrapContentHeight(), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    continue
+                                                }
+                                                Row(cellModifiers[i], verticalAlignment = Alignment.CenterVertically) {
                                                     if (icon != null) UnstyledIcon(icon.vector, null, Modifier.padding(end = 4.dp).size(metrics.icon).testTag("cell-icon"), tint = palette.tintOf(icon)?.takeIf { color == palette.text } ?: color)
-                                                    Text(marked(column.shown(value), highlight, mark), color = color, singleLine = true, overflow = TextOverflow.Ellipsis)
+                                                    val label = if (status == null) Modifier else Modifier.drawBehind {
+                                                        val pad = 3.dp.toPx()
+                                                        drawRect(status.copy(alpha = 0.12f), Offset(-pad, 0f), Size(size.width + 2 * pad, size.height))
+                                                    }
+                                                    Text(marked(shownValue, highlight, mark), label, style = body, color = status ?: color, singleLine = true, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                         }
@@ -601,13 +708,8 @@ fun <T, K : Any> DataTable(
             if (empty != null && rows.isEmpty()) Text(empty, Modifier.align(Alignment.Center).padding(16.dp).testTag("table-empty"), color = palette.muted, style = Theme.type.small)
             // the button of the columns stays at the end of the header while the columns scroll under it
             if (picker != null && !detail) {
-                val classic = Theme.classic
                 Box(
-                    Modifier.align(Alignment.TopEnd).height(metrics.row).background(palette.raised).drawWithContent {
-                        drawContent()
-                        drawLine(palette.line, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1f)
-                        if (!classic) drawLine(palette.line, Offset(0f, 0.5f), Offset(size.width, 0.5f), 1f)
-                    },
+                    Modifier.align(Alignment.TopEnd).height(metrics.row).background(palette.raised).then(headerFrame),
                     contentAlignment = Alignment.Center,
                 ) { picker() }
             }
@@ -618,14 +720,16 @@ fun <T, K : Any> DataTable(
 
 // a descending first key reads the rows backwards, so that equal ones come out reversed too, as the reverse of the ascending order
 internal fun <T> sorted(rows: List<T>, columns: List<TableColumn<T>>, sort: List<SortKey>): List<T> {
+    if (rows.size < 2) return rows
     val keyed = sort.mapNotNull { key ->
         columns.firstOrNull { it.key == key.column }?.let { column -> key.ascending to rows.map { cellKey(column.value(it)) } }
     }
     val first = keyed.firstOrNull() ?: return rows
-    val indices = if (first.first) rows.indices.toList() else rows.indices.reversed()
-    val comparator = Comparator<Int> { a, b ->
+    val indices = MutableList(rows.size) { if (first.first) it else rows.lastIndex - it }
+    indices.sortWith { a, b ->
         var result = 0
-        for ((ascending, cells) in keyed) {
+        for (i in keyed.indices) {
+            val (ascending, cells) = keyed[i]
             result = cells[a].compareTo(cells[b])
             if (result != 0) {
                 if (!ascending) result = -result
@@ -634,13 +738,20 @@ internal fun <T> sorted(rows: List<T>, columns: List<TableColumn<T>>, sort: List
         }
         result
     }
-    return indices.sortedWith(comparator).map { rows[it] }
+    return indices.map { rows[it] }
 }
 
 private fun gap(list: LazyListState, y: Float): Int {
     val items = list.layoutInfo.visibleItemsInfo
     val item = items.firstOrNull { y < it.offset + it.size } ?: return (items.lastOrNull()?.index ?: -1) + 1
     return if (y < item.offset + item.size / 2f) item.index else item.index + 1
+}
+
+private val statusColumns = setOf("state", "status", "link-status", "oper-state", "tcp-state", "connection-state", "dhcp-status")
+
+private fun Modifier.evaDivider(palette: Palette): Modifier = drawWithContent {
+    drawContent()
+    drawLine(palette.accent, Offset(size.width - 0.5f, 0f), Offset(size.width - 0.5f, size.height), 1f)
 }
 
 private fun Modifier.sunkenEnd(palette: Palette): Modifier = drawWithContent {
@@ -653,6 +764,7 @@ private fun Modifier.sunkenEnd(palette: Palette): Modifier = drawWithContent {
 @Composable
 private fun <T> Header(column: TableColumn<T>, width: Dp, state: TableState<*>, separators: Boolean, onResize: (Dp) -> Unit, onDrop: ((Dp) -> Unit)?) {
     val palette = Theme.palette
+    val eva = evangelionActive()
     val density = LocalDensity.current
     val position = state.sort.indexOfFirst { it.column == column.key }
     val mark = when {
@@ -664,6 +776,7 @@ private fun <T> Header(column: TableColumn<T>, width: Dp, state: TableState<*>, 
     val drop by rememberUpdatedState(onDrop)
     val classic = Theme.classic
     val divider = when {
+        eva -> Modifier.evaDivider(palette)
         classic -> Modifier.sunkenEnd(palette)
         separators -> Modifier.drawWithContent {
             drawContent()
@@ -720,9 +833,10 @@ private fun <T> Header(column: TableColumn<T>, width: Dp, state: TableState<*>, 
                 .hand()
                 // after the pointer handlers, so that only the drawing follows the pointer and the drag keeps its own frame
                 .offset { IntOffset(dragged.roundToInt(), 0) }
-                .background(if (dragged != 0f) palette.selection else palette.raised)
+                .background(if (dragged != 0f || eva && position >= 0) palette.selection else palette.raised)
                 .padding(horizontal = 6.dp, vertical = if (classic) 0.dp else 3.dp),
-            color = palette.muted,
+            style = if (eva) Theme.type.section else Theme.type.body,
+            color = if (eva) palette.accent else palette.muted,
             singleLine = true,
             overflow = TextOverflow.Ellipsis,
         )
@@ -770,23 +884,58 @@ private fun CategoryHeader(name: String, count: Int?, folded: Boolean, modifier:
 private fun Flags(letters: String, width: Dp, modifier: Modifier = Modifier) {
     Box(modifier.width(width), contentAlignment = Alignment.Center) {
         if (letters.isNotEmpty()) {
+            val eva = evangelionActive()
+            val badge = if (eva) Modifier.background(Theme.palette.badge) else Modifier.background(Theme.palette.badge, RoundedCornerShape(3.dp))
             Text(
                 letters,
-                Modifier.background(Theme.palette.badge, RoundedCornerShape(3.dp)).padding(horizontal = 3.dp),
+                badge.padding(horizontal = 3.dp),
                 style = Theme.type.small,
-                color = Theme.palette.muted,
+                color = if (eva) Theme.palette.accent else Theme.palette.muted,
                 singleLine = true,
             )
         }
     }
 }
 
-internal fun marked(text: String, highlight: String, mark: SpanStyle): AnnotatedString = buildAnnotatedString {
-    append(text)
-    if (highlight.isEmpty()) return@buildAnnotatedString
+internal fun columnRange(ends: IntArray, left: Int, viewport: Int): IntRange {
+    if (viewport <= 0 || ends.isEmpty() || ends.last() <= viewport) return ends.indices
+    // one extra column on each side for horizontal scrolling
+    val first = ends.indexOfFirst { it > left }
+    val last = ends.indexOfFirst { it >= left + viewport }
+    if (first < 0) return ends.lastIndex..ends.lastIndex
+    val end = if (last < 0) ends.lastIndex else minOf(ends.lastIndex, last + 1)
+    return maxOf(0, first - 1)..end
+}
+
+internal fun marked(text: String, highlight: String, mark: SpanStyle): AnnotatedString {
+    if (highlight.isEmpty()) return AnnotatedString(text)
     var at = text.indexOf(highlight, ignoreCase = true)
-    while (at >= 0) {
-        addStyle(mark, at, at + highlight.length)
-        at = text.indexOf(highlight, at + highlight.length, ignoreCase = true)
+    if (at < 0) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        while (at >= 0) {
+            addStyle(mark, at, at + highlight.length)
+            at = text.indexOf(highlight, at + highlight.length, ignoreCase = true)
+        }
     }
+}
+
+private data class DuplicateKey(val key: Any, val occurrence: Int)
+
+@Suppress("UNCHECKED_CAST")
+private fun <K : Any> sourceKey(value: Any): K = (if (value is DuplicateKey) value.key else value) as K
+
+private fun <K : Any> uniqueKeys(keys: List<K>): List<Any> {
+    val seen = HashSet<K>(keys.size)
+    var result: MutableList<Any>? = null
+    val counts = HashMap<K, Int>()
+    keys.forEachIndexed { index, value ->
+        if (!seen.add(value)) {
+            val count = (counts[value] ?: 1) + 1
+            counts[value] = count
+            val copy = result ?: keys.toMutableList<Any>().also { result = it }
+            copy[index] = DuplicateKey(value, count)
+        }
+    }
+    return result ?: keys
 }

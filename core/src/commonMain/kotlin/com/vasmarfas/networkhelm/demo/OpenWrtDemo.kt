@@ -75,6 +75,13 @@ internal fun openWrtDemo(): DemoSession = demoSession(
         row("address=192.168.30.1/24", "interface=guest", "device=br-guest")
         row("address=10.200.0.1/24", "interface=wg0", "device=wg0")
     }
+    list("status/interfaces", writable = false) {
+        row(".id=lan", "name=lan", "running=true", "uptime=12d7h41m", "l3-device=br-lan", "ipv4-address=192.168.1.1/24", "ipv6-address=")
+        row(".id=wan", "name=wan", "running=true", "uptime=2d3h18m", "l3-device=wan", "ipv4-address=203.0.113.64/24", "ipv6-address=")
+        row(".id=wan6", "name=wan6", "running=true", "uptime=2d3h18m", "l3-device=wan", "ipv4-address=", "ipv6-address=")
+        row(".id=guest", "name=guest", "running=true", "uptime=12d7h41m", "l3-device=br-guest", "ipv4-address=192.168.30.1/24", "ipv6-address=")
+        row(".id=wg0", "name=wg0", "running=true", "uptime=12d7h40m", "l3-device=wg0", "ipv4-address=10.200.0.1/24", "ipv6-address=")
+    }
     list("status/devices", writable = false) {
         row(".id=lo", "name=lo", "type=Network device", "devtype=loopback", "running=true", "mtu=65536", "mac-address=00:00:00:00:00:00", "rx-byte=4119022", "tx-byte=4119022")
         row(".id=lan1", "name=lan1", "type=Network device", "devtype=dsa", "running=true", "mtu=1500", "mac-address=00:00:5E:00:53:10", "rx-byte=812044310", "tx-byte=6190421077")
@@ -114,6 +121,16 @@ internal fun openWrtDemo(): DemoSession = demoSession(
         row("interface=phy1-ap0", "mac-address=00:00:5E:00:53:65", "signal=-48 dBm", "connected-time=3h12m", "rx-bytes=412809221", "tx-bytes=88120344")
         row("interface=phy1-ap0", "mac-address=00:00:5E:00:53:66", "signal=-57 dBm", "connected-time=41m", "rx-bytes=18002133", "tx-bytes=2200112")
         row("interface=phy0-ap0", "mac-address=00:00:5E:00:53:79", "signal=-71 dBm", "connected-time=9d2h", "rx-bytes=3204411", "tx-bytes=611900")
+    }
+    list("network/wireguard_*", fields = listOf(choice("interface", "wg0"), many("allowed_ips")) + flags("route_allowed_ips", "disabled")) {
+        row(
+            "interface=wg0", "description=phone", "public_key=xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=", "allowed_ips=10.200.0.2/32",
+            "route_allowed_ips=1", "persistent_keepalive=25", "disabled=0", "endpoint=198.51.100.77:51820", "last-handshake=1m12s", "rx=1843201", "tx=902211",
+        )
+        row(
+            "interface=wg0", "description=laptop", "public_key=yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=", "allowed_ips=10.200.0.3/32",
+            "route_allowed_ips=1", "disabled=0", "endpoint=192.0.2.88:40412", "last-handshake=3h41m", "rx=88430211", "tx=12099871",
+        )
     }
     list("status/wireguard", writable = false) {
         row("interface=wg0", "name=phone", "endpoint=198.51.100.77:51820", "allowed-address=10.200.0.2/32", "last-handshake=1m12s", "rx=1843201", "tx=902211")

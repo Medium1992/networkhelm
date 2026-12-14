@@ -10,13 +10,14 @@ private val handedOver = setOf("u32_network", "any_network", "multi_network")
 // the types of the Telnet window of WinBox: the router connects by an address or by a MAC address
 private val clients = mapOf(1L to "telnet", 3L to "mac-telnet")
 
-private val windowKinds = setOf("map", "item", "query", "action")
+private val windowKinds = setOf("map", "item", "query", "action", "doit")
 
 // an item of the context menu of a table: the window it opens by its group, name and tab (or the window of the client that stands for it), and the fields it fills from the row
 internal class UiMenu(val label: String, val group: String?, val entry: String, val tab: String?, val fill: List<PackFill>, val autostart: Boolean, val global: Boolean, val client: String? = null)
 
 // a condition on fields the table does not show, or one item for several rows, cannot be told from the rows the client reads
 internal fun contextMenus(window: UiNode): List<UiMenu> = window.children.filter { it.kind == "contextmenu" }.mapNotNull { node ->
+    if (node.flag("hide") || node.flag("nonpublic")) return@mapNotNull null
     val entry = node.text("open") ?: return@mapNotNull null
     val label = node.name?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
     if (node.flag("mergeobjs") || node.text("on")?.let { !everyRow(window, it) } == true) return@mapNotNull null
@@ -38,6 +39,16 @@ private fun everyRow(window: UiNode, name: String): Boolean {
 }
 
 private fun linkOf(item: JgValue) = (item as? JgObject)?.let { UiNode(null, it.fields, emptyList()) }
+
+internal fun UiNode.selects(name: String?): Boolean {
+    val links = (attrs["link"] as? JgList)?.items ?: return false
+    val targets = links.map { item ->
+        val link = linkOf(item) ?: return false
+        if (link.text("conv") != "u32_u32vector" || link.text("src") != null) return false
+        link.text("dst") ?: return false
+    }
+    return name != null && name in targets
+}
 
 private fun client(node: UiNode): String? {
     if (node.text("open") != "Telnet") return null
@@ -63,29 +74,54 @@ private fun fills(node: UiNode, identity: String?, typed: Boolean): List<PackFil
     return fill
 }
 
-internal fun menuLinks(menus: List<UiMenu>, entries: List<UiNode>, packs: List<Pack>, hidden: Map<List<String>, String> = emptyMap()): List<PackLink> = menus.mapNotNull { menu ->
-    val path = if (menu.client != null) "" else target(menu, packs) ?: menu.tab?.let { hidden[listOf(squeezed(menu.entry), squeezed(it))] } ?: return@mapNotNull null
-    val opened = window(menu, entries)
-    // the field of the window that holds the id of a row, as User of Change Password, takes the id of the row
-    val fill = menu.fill.map { fill -> if (opened?.children?.any { it.name == fill.to && it.text("id") == ROW_ID } == true) PackFill("id", ".id") else fill }
-    PackLink(menu.label, path, menu.client, fill = fill, autostart = menu.autostart, global = menu.global, item = menu.client == null && fill.isNotEmpty() && opened?.kind == "map")
-}.distinctBy { it.title to it.path to it.window }
+internal class UiTargets(entries: List<UiNode>, packs: List<Pack>, private val hidden: Map<List<String>, String>) {
+    private val sources = entries.groupBy { squeezed(it.name.orEmpty()) }
+    private val menus = HashMap<List<String>, MutableList<Pack>>()
+    private val first = HashMap<String, Pack>()
+    private val tools = HashMap<List<String>, Pack>()
 
-// the tab the item names, among the packs the router describes and those the client brings
-private fun target(menu: UiMenu, packs: List<Pack>): String? {
-    val place = listOfNotNull(menu.group, menu.entry).map(::squeezed)
-    val wanted = squeezed(menu.tab ?: menu.entry)
-    return packs.filter { pack -> pack.menu.map(::squeezed) == place }.firstNotNullOfOrNull { pack ->
-        pack.window.tabs.firstOrNull { squeezed(it.title) == wanted }?.path ?: pack.window.tabs.singleOrNull()?.path?.takeIf { wanted == place.last() }
-    } ?: packs.firstOrNull { pack -> pack.menu.map(::squeezed) == place + wanted }?.window?.tabs?.firstOrNull()?.path
-    // a query or an action of the entry, as Download Backup a row of Cloud Backup opens, is a pack of its own under the entry
-}
+    init {
+        for (pack in packs) {
+            val menu = pack.menu.map(::squeezed)
+            val entry = menu.lastOrNull() ?: continue
+            menus.getOrPut(menu) { mutableListOf() } += pack
+            if (entry !in first) first[entry] = pack
+            if (menu.size < 2) continue
+            val key = menu.takeLast(2)
+            if (key !in tools) tools[key] = pack
+        }
+    }
 
-private fun window(menu: UiMenu, entries: List<UiNode>): UiNode? {
-    val group = squeezed(menu.group.orEmpty())
-    val entry = entries.firstOrNull { node ->
-        squeezed(node.name.orEmpty()) == squeezed(menu.entry) && squeezed((node.text("group") ?: node.text("section")).orEmpty()) == group
-    } ?: return null
-    val wanted = squeezed(menu.tab ?: menu.entry)
-    return entry.children.firstOrNull { it.kind in windowKinds && squeezed(it.label.orEmpty()) == wanted }
+    // a query or an action of the entry, as Download Backup of Cloud Backup, is a pack of its own under the entry
+    fun tab(entry: String, title: String): String? {
+        val key = listOf(squeezed(entry), squeezed(title))
+        return hidden[key] ?: tools[key]?.window?.tabs?.firstOrNull()?.path
+            ?: first[key.first()]?.window?.tabs?.firstOrNull { squeezed(it.title) == key.last() }?.path
+    }
+
+    fun links(items: List<UiMenu>): List<PackLink> = items.mapNotNull { menu ->
+        val name = squeezed(menu.entry)
+        val group = menu.group?.let(::squeezed)
+        val place = listOfNotNull(group, name)
+        val wanted = menu.tab?.let(::squeezed) ?: name
+        val path = if (menu.client != null) "" else menus[place]?.firstNotNullOfOrNull { pack ->
+            pack.window.tabs.firstOrNull { squeezed(it.title) == wanted }?.path ?: pack.window.tabs.singleOrNull()?.path?.takeIf { wanted == name }
+        } ?: menus[place + wanted]?.firstOrNull()?.window?.tabs?.firstOrNull()?.path
+            ?: menu.tab?.let { hidden[listOf(name, wanted)] } ?: return@mapNotNull null
+        val candidates = sources[name].orEmpty()
+        val entry = candidates.firstOrNull { node -> squeezed((node.text("group") ?: node.text("section")).orEmpty()) == group.orEmpty() }
+            ?: candidates.singleOrNull()?.takeIf { group == null }
+        val opened = entry?.children?.firstOrNull { it.kind in windowKinds && squeezed(it.label.orEmpty()) == wanted }
+        // the field of the window that holds the id of a row, as User of Change Password, takes the id of the row
+        val ids = opened?.requestFields().orEmpty().filter { it.text("id") == ROW_ID }
+        val hiddenId = ids.firstOrNull { field -> field.flag("nonpublic") && menu.fill.any { it.to == field.name } }
+        val fill = if (hiddenId == null) menu.fill else menu.fill.mapNotNull { fill ->
+            when {
+                fill.to == hiddenId.name -> PackFill("id", ".id")
+                ids.any { it.name == fill.to && it.flag("ro") } -> null
+                else -> fill
+            }
+        }
+        PackLink(menu.label, path, menu.client, fill = fill, autostart = menu.autostart && opened?.kind != "item", global = menu.global, item = menu.client == null && fill.isNotEmpty() && opened?.kind == "map")
+    }.distinctBy { it.title to it.path to it.window }
 }

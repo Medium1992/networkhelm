@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
@@ -24,10 +26,12 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +49,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -87,6 +92,8 @@ import com.composables.icons.lucide.PanelLeft
 import com.composables.icons.lucide.Redo
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.MessageSquare
+import com.composables.icons.lucide.Network
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.Undo
@@ -97,6 +104,7 @@ import com.composeunstyled.AnchorSide
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledDropdownMenu
 import com.composeunstyled.UnstyledIcon
+import com.vasmarfas.networkhelm.LocalToolContent
 import com.vasmarfas.networkhelm.app.LocalSettings
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.DeviceInfo
@@ -118,6 +126,7 @@ import com.vasmarfas.networkhelm.session.SafeMode
 import com.vasmarfas.networkhelm.transport.tcpListening
 import com.vasmarfas.networkhelm.ui.chart.ChartPanelView
 import com.vasmarfas.networkhelm.ui.chart.LocalCharts
+import com.vasmarfas.networkhelm.ui.chart.bits
 import com.vasmarfas.networkhelm.ui.files.FileWindow
 import com.vasmarfas.networkhelm.ui.files.LocalFileExchange
 import com.vasmarfas.networkhelm.ui.files.LocalTransfers
@@ -131,6 +140,7 @@ import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.LocalFold
 import com.vasmarfas.networkhelm.ui.kit.LocalTouchScreen
 import com.vasmarfas.networkhelm.ui.kit.MenuPanel
+import com.vasmarfas.networkhelm.ui.kit.WindowKeyScope
 import com.vasmarfas.networkhelm.ui.kit.ScrollArea
 import com.vasmarfas.networkhelm.ui.kit.Select
 import com.vasmarfas.networkhelm.ui.kit.TabStrip
@@ -190,6 +200,8 @@ import networkhelm.app.shared.generated.resources.main_more
 import networkhelm.app.shared.generated.resources.main_offline
 import networkhelm.app.shared.generated.resources.main_redo
 import networkhelm.app.shared.generated.resources.main_reload_structure
+import networkhelm.app.shared.generated.resources.assistant_title
+import networkhelm.app.shared.generated.resources.fleet_title
 import networkhelm.app.shared.generated.resources.main_safe_mode
 import networkhelm.app.shared.generated.resources.main_search
 import networkhelm.app.shared.generated.resources.main_undo
@@ -223,6 +235,8 @@ import networkhelm.app.shared.generated.resources.update_router_installed
 import networkhelm.app.shared.generated.resources.update_router_title
 import networkhelm.app.shared.generated.resources.update_router_update
 import networkhelm.app.shared.generated.resources.window_loading
+import networkhelm.app.shared.generated.resources.initial_interfaces
+import networkhelm.app.shared.generated.resources.initial_interfaces_error
 import networkhelm.app.shared.generated.resources.workspace_create
 import networkhelm.app.shared.generated.resources.workspace_main
 import networkhelm.app.shared.generated.resources.workspace_copy
@@ -249,6 +263,10 @@ fun MainScreen(
     onStay: () -> Unit = {},
     connections: Boolean = false,
     onConnections: (() -> Unit)? = null,
+    active: Boolean = true,
+    onFleet: (() -> Unit)? = null,
+    alerts: Int = 0,
+    onAssistant: (() -> Unit)? = null,
 ) {
     val palette = Theme.palette
     val winBox = LocalSettings.current.winBoxMode
@@ -273,6 +291,15 @@ fun MainScreen(
     var problem by remember { mutableStateOf<String?>(null) }
     var naming by remember { mutableStateOf<Pair<Naming, TextFieldState>?>(null) }
     val scope = rememberCoroutineScope()
+    DisposableEffect(tab, scope) {
+        tab.tableScope = scope
+        onDispose {
+            if (tab.tableScope === scope) {
+                tab.tableScope = null
+                tab.specs.values.forEach { it.stopReading() }
+            }
+        }
+    }
 
     // Safe Mode rolls the changes back when the session ends, so leaving with it on asks first
     fun leave(how: suspend (SafeMode) -> Unit) {
@@ -322,30 +349,37 @@ fun MainScreen(
 
     val search = remember { FocusRequester() }
     val compact = LocalCompact.current
-    Box(
-        Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-            if (event.type != KeyEventType.KeyDown || event.key != Key.F) return@onPreviewKeyEvent false
+    val shortcut: (KeyEvent) -> Boolean = { event ->
+        if (event.type != KeyEventType.KeyDown || event.key != Key.F) {
+            false
+        } else {
             // AltGr comes as Ctrl with Alt, and with it the key is a character of the layout
             when {
-                (event.isCtrlPressed && !event.isAltPressed || event.isMetaPressed) && event.isShiftPressed -> onSearch()
-                event.isAltPressed && !event.isCtrlPressed && !compact -> search.requestFocus()
-                else -> return@onPreviewKeyEvent false
+                (event.isCtrlPressed && !event.isAltPressed || event.isMetaPressed) && event.isShiftPressed -> true.also { onSearch() }
+                event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !compact -> true.also { search.requestFocus() }
+                else -> false
             }
-            true
-        },
-    ) {
+        }
+    }
+    WindowKeyScope(active && !leaving && naming == null, shortcut) {
         val fold = LocalFold.current
         val density = LocalDensity.current
         var origin by remember { mutableStateOf(Offset.Zero) }
         // a window keeps what it shows while the layout of a phone and the wide one take turns, as when a foldable folds
         val secure by rememberUpdatedState(onSecure)
         val shown = remember(tab) { HashMap<Long, @Composable () -> Unit>() }
-        val content: (WindowState) -> @Composable () -> Unit = { window -> shown.getOrPut(window.id) { movableContentOf { CompositionLocalProvider(LocalCharts provides tab.charts) { WindowContent(tab, window, secure) } } } }
+        val content: (WindowState) -> @Composable () -> Unit = { window ->
+            if (window === tab.workspace.tool) {
+                { LocalToolContent.current?.invoke(window) }
+            } else {
+                shown.getOrPut(window.id) { movableContentOf { CompositionLocalProvider(LocalCharts provides tab.charts) { WindowContent(tab, window, secure) } } }
+            }
+        }
         SideEffect { shown.keys.retainAll(tab.workspace.windows.mapTo(HashSet<Long>()) { it.id }) }
         val bar = LocalSettings.current.resourceBar
         val barAbove = LocalSettings.current.barAbove
         val bars: @Composable () -> Unit = {
-            Toolbar(tab, problem, { problem = it }, onAbout, onSettings, onTools, onSearch, others, release, ::compare, { naming = it to TextFieldState(if (it == Naming.Rename) tab.workspaceName else "") }, connections, onConnections) {
+            Toolbar(tab, problem, { problem = it }, onAbout, onSettings, onTools, onSearch, onFleet, onAssistant, alerts, others, release, ::compare, { naming = it to TextFieldState(if (it == Naming.Rename) tab.workspaceName else "") }, connections, onConnections) {
                 if (safe) leaving = true else onDisconnect()
             }
             if (bar && barAbove) ResourceBar(tab)
@@ -365,8 +399,8 @@ fun MainScreen(
         }
         val titleTabs: @Composable (WindowState, Color) -> Unit = { window, colour ->
             tab.specs[window.id]?.takeIf { it.selector || it.tabs.size > 1 }?.let { spec ->
-                if (spec.selector) Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.CenterStart) { ModeSelect(spec) }
-                else TabStrip(spec.tabs.map { it.title }, spec.selected, { spec.selected = it }, Modifier.fillMaxHeight(), titleText = colour)
+                if (spec.selector) Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.CenterStart) { ModeSelect(spec, tab.session) }
+                else TabStrip(spec.tabs.map { it.title }, spec.selected, { spec.select(it, tab.session, scope) }, Modifier.fillMaxHeight(), titleText = colour)
             } ?: ContainersTitleTabs(tab, window, colour)
         }
         val windows: @Composable (Modifier) -> Unit = { modifier ->
@@ -381,7 +415,7 @@ fun MainScreen(
                 ?.takeIf { (top, bottom) -> top >= FOLD_PART && maxHeight - bottom >= FOLD_PART }
             if (across != null) {
                 Column(Modifier.fillMaxSize().testTag("tabletop")) {
-                    val front = tab.workspace.windows.lastOrNull()
+                    val front = tab.workspace.active
                     Box(Modifier.fillMaxWidth().height(across.first)) {
                         if (!compact) windows(Modifier.fillMaxSize()) else if (front != null) PhoneWindow(content(front), Modifier.fillMaxSize())
                     }
@@ -465,6 +499,7 @@ private fun WindowContent(tab: RouterTab, window: WindowState, onSecure: (suspen
         }
     }
     tab.files[window.id]?.let { FileWindow(tab.session, it, window, close) }
+    tab.clients[window.id]?.let { ClientWindow(tab, it) }
     tab.logEntries[window.id]?.let { LogEntryView(it, window, tab.logWindows) }
     if (window.id == tab.journalWindow) JournalView(tab.journal, tab.session.device.platform, tab::nativeTitle)
     tab.charts.panels[window.id]?.let { ChartPanelView(tab.charts, it) }
@@ -483,7 +518,7 @@ private fun WindowContent(tab: RouterTab, window: WindowState, onSecure: (suspen
     if (window.id == tab.prepareWindow) PrepareView(tab.session, onSecure)
     if (window.id == tab.dhcpSetupWindow) DhcpSetupView(tab.session)
     if (window.id in tab.terminals) {
-        val ssh = tab.session.ssh
+        val ssh = tab.session.terminalSession
         val terminal = LocalTerminal.current
         val sudo = if (tab.session.device.platform == Platform.Ssh) tab.sudo.orEmpty() else null
         if (ssh != null && terminal != null) {
@@ -513,14 +548,17 @@ private fun WindowContent(tab: RouterTab, window: WindowState, onSecure: (suspen
 
 @Composable
 private fun Phone(tab: RouterTab, content: (WindowState) -> @Composable () -> Unit, modifier: Modifier) {
-    val front = tab.workspace.windows.lastOrNull()
-    if (front == null) {
-        LeftMenu(tab, remember { FocusRequester() }, modifier)
-        return
-    }
+    val front = tab.workspace.active
     Column(modifier) {
-        PhoneTitle(tab, front)
-        PhoneWindow(content(front), Modifier.weight(1f).fillMaxWidth())
+        if (front == null) {
+            LeftMenu(tab, remember { FocusRequester() }, Modifier.weight(1f).fillMaxWidth())
+            tab.workspace.tool?.let { tool ->
+                ToolbarButton(tool.title, Lucide.AppWindow, { tab.workspace.bringToFront(tool) }, Modifier.fillMaxWidth().testTag("tool-restore"))
+            }
+        } else {
+            PhoneTitle(tab, front)
+            PhoneWindow(content(front), Modifier.weight(1f).fillMaxWidth())
+        }
     }
 }
 
@@ -532,7 +570,10 @@ private fun PhoneTitle(tab: RouterTab, front: WindowState) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         IconButton(Lucide.ArrowLeft, stringResource(Res.string.main_back), { tab.workspace.close(front) }, Modifier.testTag("back"))
-        Text(front.title, style = Theme.type.strong, singleLine = true, overflow = TextOverflow.Ellipsis)
+        Text(front.title, Modifier.weight(1f), style = Theme.type.strong, singleLine = true, overflow = TextOverflow.Ellipsis)
+        tab.workspace.tool?.takeUnless { it === front }?.let { tool ->
+            ToolbarButton(tool.title, Lucide.AppWindow, { tab.workspace.bringToFront(tool) }, Modifier.widthIn(max = 148.dp).testTag("tool-return"))
+        }
     }
 }
 
@@ -557,6 +598,9 @@ private fun Toolbar(
     onSettings: () -> Unit,
     onTools: () -> Unit,
     onSearch: () -> Unit,
+    onFleet: (() -> Unit)?,
+    onAssistant: (() -> Unit)?,
+    alerts: Int,
     others: List<RouterTab>,
     release: Release?,
     onCompare: (RouterTab?) -> Unit,
@@ -645,13 +689,13 @@ private fun Toolbar(
         // the button keeps its place when the last window goes: a second tap there would otherwise land on Undo, which the router takes at once
         IconButton(Lucide.X, stringResource(Res.string.main_close_all_windows), ::closeAll, Modifier.testTag("close-all"), enabled = tab.workspace.windows.isNotEmpty())
         val canWrite = tab.session.device.canWrite
+        var stepped by remember(tab) { mutableIntStateOf(0) }
         if (canWrite && tab.session.device.platform == Platform.RouterOs) {
             val undo = stringResource(Res.string.main_undo)
             val redo = stringResource(Res.string.main_redo)
             // how many changes made in this tab the router can take back, and how many it can do again: counted after a change made here and after each undo
             // or redo, not at the login, which would open the console only for it. The router keeps the last 100 actions of every session since it started,
             // so the count runs from the first change of this tab, found as the undoable record as deep as the journal is long at the first read
-            var stepped by remember(tab) { mutableIntStateOf(0) }
             var first by remember(tab) { mutableStateOf<String?>(null) }
             val edits by tab.journal.records.collectAsState()
             val steps by produceState<Pair<Int, Int>?>(null, tab.session, edits.size, stepped) {
@@ -676,7 +720,12 @@ private fun Toolbar(
             if (active) {
                 val keep = stringResource(Res.string.safe_keep)
                 ActionsMenu(if (compact) "$actions" else "$title $actions", Lucide.Shield, listOf(keep, stringResource(Res.string.safe_rollback)), { true }, modifier = Modifier.testTag("safe-mode"), active = true, lit = palette.success) {
-                    act { if (it == keep) safeMode.commit() else safeMode.rollback() }
+                    act {
+                        if (it == keep) safeMode.commit() else {
+                            safeMode.rollback()
+                            stepped++
+                        }
+                    }
                 }
             } else {
                 val how = when (tab.session.capabilities.safeMode) {
@@ -744,6 +793,8 @@ private fun Toolbar(
         val settings = stringResource(Res.string.settings_title)
         val tools = stringResource(Res.string.tools_title)
         val reload = stringResource(Res.string.main_reload_structure)
+        val devices = stringResource(Res.string.fleet_title) + if (alerts > 0) " ($alerts)" else ""
+        val assistant = stringResource(Res.string.assistant_title)
         val reloads = tab.session.device.platform == Platform.RouterOs
         SyncMark()
         if (compact) {
@@ -754,6 +805,8 @@ private fun Toolbar(
                 if (tab.session.capabilities.export) for (other in others + null) add("$compare: ${other?.title ?: file}" to { onCompare(other) })
                 if (reloads) add(reload to { act { tab.reloadStructure() } })
                 add(search to onSearch)
+                if (onFleet != null) add(devices to onFleet)
+                if (onAssistant != null) add(assistant to onAssistant)
                 add(tools to onTools)
                 add(about to onAbout)
                 add(settings to onSettings)
@@ -762,6 +815,11 @@ private fun Toolbar(
         } else {
             if (reloads) IconButton(Lucide.RefreshCw, reload, { act { tab.reloadStructure() } }, Modifier.testTag("reload-structure"))
             IconButton(Lucide.Search, search, onSearch, Modifier.testTag("router-search"))
+            if (onAssistant != null) IconButton(Lucide.MessageSquare, assistant, onAssistant, Modifier.testTag("router-assistant"))
+            if (onFleet != null) {
+                IconButton(Lucide.Network, devices, onFleet, Modifier.testTag("router-fleet"))
+                if (alerts > 0) Text(alerts.toString(), style = Theme.type.strong, color = Theme.palette.danger)
+            }
             IconButton(Lucide.Wrench, tools, onTools, Modifier.testTag("tools"))
             // the buttons a finger takes are wider, and on a tablet the words of these two would push Disconnect off the bar
             val touch = LocalTouchScreen.current
@@ -824,12 +882,49 @@ private fun UpdateChip(text: String, hint: String, color: Color, compact: Boolea
 }
 
 @Composable
+private fun InitialInterfaces(tab: RouterTab, text: String) {
+    val session = tab.session
+    var failed by remember(session) { mutableStateOf(false) }
+    val rows by produceState<List<Item>>(emptyList(), session) {
+        delay(700)
+        if (tab.menu != null) return@produceState
+        value = try {
+            withContext(Dispatchers.Default) { session.initialInterfaces() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+            emptyList()
+        }
+    }
+    if (failed) Text(stringResource(Res.string.initial_interfaces_error), Modifier.padding(12.dp), style = Theme.type.small, color = Theme.palette.muted)
+    if (rows.isEmpty()) return
+    val shown = remember(rows, text) { rows.filter { it["name"]?.contains(text, true) == true } }
+    val palette = Theme.palette
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("initial-interfaces")) {
+        Text(stringResource(Res.string.initial_interfaces, shown.size), style = Theme.type.strong)
+        LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(shown.size) { i ->
+                val row = shown[i]
+                Column(Modifier.fillMaxWidth().background(palette.surface).padding(6.dp)) {
+                    Text(row["name"].orEmpty(), style = Theme.type.body)
+                    val rx = row["rx-bits-per-second"]?.toDoubleOrNull()
+                    val tx = row["tx-bits-per-second"]?.toDoubleOrNull()
+                    if (rx != null) Text("Rx  " + bits(rx), style = Theme.type.small, color = palette.success)
+                    if (tx != null) Text("Tx  " + bits(tx), style = Theme.type.small, color = palette.accent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LeftMenu(tab: RouterTab, search: FocusRequester, modifier: Modifier) {
     val palette = Theme.palette
     val query = remember { TextFieldState() }
     val text = query.text.toString().trim()
     val band = palette.band?.takeIf { Theme.classic && !LocalCompact.current }
-    val terminal = LocalTerminal.current != null && tab.session.ssh != null
+    val terminal = LocalTerminal.current != null && tab.session.terminalSession != null
     val menu = tab.menu?.filter { it.window != "terminal" || terminal }?.filter { it.window != "tunnels" || tab.session.ssh?.canForward == true && tcpListening }
     val typed = remember(text) { consolePath(text) }
     val deeper by produceState<Pair<String, MenuEntry>?>(null, typed) {
@@ -844,7 +939,10 @@ private fun LeftMenu(tab: RouterTab, search: FocusRequester, modifier: Modifier)
         }
     }
     val results = listOfNotNull(deeper, nardyFound(text)) + if (menu != null && text.length >= 2) found(tab, menu, text) else emptyList()
-    var chosen by remember(text) { mutableIntStateOf(0) }
+    var selected by remember(tab, text) { mutableStateOf(results.firstOrNull()) }
+    fun chosen() = selected?.let { (title, entry) ->
+        results.indexOfFirst { (name, item) -> name == title && item.path == entry.path && item.window == entry.window && item.page == entry.page }
+    } ?: 0
     val browser = LocalUriHandler.current
     val open: (MenuEntry) -> Unit = { entry ->
         val page = entry.page
@@ -858,9 +956,9 @@ private fun LeftMenu(tab: RouterTab, search: FocusRequester, modifier: Modifier)
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp).focusRequester(search).testTag("menu-search").onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
-                        Key.DirectionDown -> chosen = (chosen + 1).coerceAtMost(results.lastIndex.coerceAtLeast(0))
-                        Key.DirectionUp -> chosen = (chosen - 1).coerceAtLeast(0)
-                        Key.Enter, Key.NumPadEnter -> open((results.getOrNull(chosen) ?: return@onPreviewKeyEvent false).second)
+                        Key.DirectionDown -> selected = results.getOrNull((chosen() + 1).coerceAtMost(results.lastIndex))
+                        Key.DirectionUp -> selected = results.getOrNull((chosen() - 1).coerceAtLeast(0))
+                        Key.Enter, Key.NumPadEnter -> open((results.getOrNull(chosen()) ?: return@onPreviewKeyEvent false).second)
                         Key.Escape -> if (text.isEmpty()) return@onPreviewKeyEvent false else query.clearText()
                         else -> return@onPreviewKeyEvent false
                     }
@@ -874,15 +972,19 @@ private fun LeftMenu(tab: RouterTab, search: FocusRequester, modifier: Modifier)
             if (menu == null) {
                 Text(stage?.let { stageText(it) } ?: stringResource(Res.string.window_loading), Modifier.padding(horizontal = 12.dp).testTag("stage"), color = palette.muted, style = Theme.type.small)
                 stage?.let(::stageShare)?.let { Meter(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) }
+                if (tab.session.device.platform == Platform.RouterOs) InitialInterfaces(tab, text)
                 return@Column
             }
             ScrollArea(Modifier.weight(1f)) {
                 if (text.length >= 2) {
+                    val picked = chosen()
                     results.forEachIndexed { index, (title, entry) ->
-                        MenuRow(title, false, active = index == chosen, highlight = text, icon = menuIcon(title.substringBefore(" > ")), locked = locked(tab.session.device, entry)) { open(entry) }
+                        MenuRow(title, false, active = index == picked, highlight = text, icon = menuIcon(title.substringBefore(" > ")), locked = locked(tab.session.device, entry)) { open(entry) }
                     }
                 } else {
-                    for (entry in menu) MenuItem(entry, tab.session.device, open)
+                    for (entry in menu) key(entry.title, entry.path, entry.window) {
+                        MenuItem(entry, tab.session.device, open)
+                    }
                 }
             }
             if (stage != null) {

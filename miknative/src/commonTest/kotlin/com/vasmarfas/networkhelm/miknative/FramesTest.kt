@@ -12,8 +12,11 @@ import kotlin.test.assertNull
 
 internal class MemoryStream(private val bytes: ByteArray, private val piece: Int = Int.MAX_VALUE) : ByteStream {
     private var position = 0
+    var reads = 0
+        private set
 
     override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        reads++
         if (position == bytes.size) return -1
         val count = minOf(length, piece, bytes.size - position)
         bytes.copyInto(buffer, offset, position, position + count)
@@ -68,6 +71,18 @@ class FramesTest {
                 assertNull(reader.next())
             }
         }
+    }
+
+    @Test
+    fun severalFramesShareAReadAcrossChunkBoundaries() = runTest {
+        val payload = ByteArray(65_535) { it.toByte() }
+        val stream = MemoryStream(encodeFrame(6, payload) + encodeFrame(6, byteArrayOf(9)))
+        val reader = FrameReader(stream)
+        assertContentEquals(payload, checkNotNull(reader.next()).payload)
+        assertContentEquals(byteArrayOf(9), checkNotNull(reader.next()).payload)
+        assertEquals(5, stream.reads)
+        assertNull(reader.next())
+        assertNull(reader.next())
     }
 
     @Test

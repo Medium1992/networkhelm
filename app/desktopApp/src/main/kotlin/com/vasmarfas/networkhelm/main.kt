@@ -41,10 +41,13 @@ import com.vasmarfas.networkhelm.app.quit
 import com.vasmarfas.networkhelm.app.rememberFrameState
 import com.vasmarfas.networkhelm.app.rememberShown
 import com.vasmarfas.networkhelm.app.reportStartupFailure
+import com.vasmarfas.networkhelm.app.trainTables
 import com.vasmarfas.networkhelm.ui.about.appIcon
 import com.vasmarfas.networkhelm.ui.chart.LocalCharts
 import com.vasmarfas.networkhelm.ui.kit.HintHost
+import com.vasmarfas.networkhelm.ui.kit.LocalWindowKeys
 import com.vasmarfas.networkhelm.ui.kit.TextMenus
+import com.vasmarfas.networkhelm.ui.kit.WindowKeys
 import com.vasmarfas.networkhelm.ui.main.PathWindow
 import com.vasmarfas.networkhelm.ui.main.RouterTab
 import com.vasmarfas.networkhelm.ui.settings.BrowserAccessMark
@@ -53,19 +56,35 @@ import com.vasmarfas.networkhelm.ui.terminal.LocalTerminal
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
+import org.jetbrains.jewel.foundation.util.JewelLogger
 import org.jetbrains.jewel.window.DecoratedWindow
 import org.jetbrains.jewel.window.TitleBar
 import org.jetbrains.jewel.window.newFullscreenControls
 import org.jetbrains.jewel.window.utils.clientRegion
+import java.awt.GraphicsEnvironment
 import java.awt.MouseInfo
 import java.awt.Window.Type
 import java.io.File
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 fun main(args: Array<String>) {
+    if (System.getProperty("networkhelm.appcds") == "verify") {
+        val launcher = File(System.getProperty("jpackage.app-path"))
+        check(launcher.parentFile == File(System.getProperty("user.dir"))) { "user.dir must point to the launcher directory" }
+        return
+    }
     try {
         val directory = applicationDirectory()
         val launches = launches(args.toList(), directory) ?: return
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            thread(isDaemon = true, name = "window-theme") {
+                JewelLogger.getInstance("NetworkHelm")
+                GraphicsEnvironment.getLocalGraphicsEnvironment().availableFontFamilyNames
+                darkFrame
+                lightFrame
+            }
+        }
         startApplication(directory, launches)
     } catch (e: Throwable) {
         reportStartupFailure(e)
@@ -76,9 +95,10 @@ fun main(args: Array<String>) {
 private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) = application {
     val scope = rememberCoroutineScope()
     val shell = remember { Shell(desktopServices(directory), scope, canDetach = true) }
-    if (System.getProperty("networkhelm.appcds") != null) {
+    val archive = System.getProperty("networkhelm.appcds")
+    if (archive != null) {
         LaunchedEffect(Unit) {
-            delay(5000)
+            if (archive == "train") shell.trainTables() else delay(5000)
             exitApplication()
         }
     }
@@ -101,11 +121,13 @@ private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) 
                         if (raise != null) raise() else front()
                     }
                 }
+                val keys = remember { WindowKeys() }
                 DecoratedWindow(
                     onCloseRequest = { shell.quit { quit() } },
                     state = frame,
                     title = tab?.let(::frameTitle) ?: "NetworkHelm",
                     icon = appIcon(),
+                    onPreviewKeyEvent = keys::dispatch,
                 ) {
                     SideEffect { main.value = window }
                     val shown = rememberShown()
@@ -117,13 +139,20 @@ private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) 
                             ShellTheme(shell) { BrowserAccessMark(access, Modifier.align(Alignment.End).clientRegion("access")) { shell.accessShown = true } }
                         }
                     }
-                    CompositionLocalProvider(LocalTerminal provides { channel, modifier -> BossTerminal(channel, modifier) }) {
+                    CompositionLocalProvider(LocalTerminal provides { channel, modifier -> BossTerminal(channel, modifier) }, LocalWindowKeys provides keys) {
                         ResizeEdges { MenuLook(shell) { App(shell, tabsInTitle = true, shown = shown) } }
                     }
                 }
                 // the dialogs of the app show in the main window, whichever window opened them
                 val dialog = shell.about || shell.settingsShown || shell.toolsShown || shell.searchShown || shell.syncShown || shell.accessShown || shell.snippetsShown
                 LaunchedEffect(dialog) { if (dialog) front() }
+                LaunchedEffect(shell.toolRequest) { if (shell.toolRequest > 0) front() }
+                LaunchedEffect(shell.searchTarget) {
+                    shell.searchTarget?.let { router ->
+                        apart[router]?.invoke()
+                        shell.searchTarget = null
+                    }
+                }
                 shell.pulled?.takeUnless { shell.homing }?.let { TabGhost(shell, it.title) }
                 // the tab of a window of its own carried over the main window lands in its strip when let go
                 val carried = shell.pulled?.takeIf { it in shell.apart }
@@ -143,11 +172,13 @@ private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) 
                             val at = MouseInfo.getPointerInfo()?.location
                             WindowState(position = at?.let { WindowPosition((it.x - 120).dp, (it.y - 16).dp) } ?: WindowPosition.PlatformDefault, size = frame.size * 0.8f)
                         }
+                        val apartKeys = remember { WindowKeys() }
                         DecoratedWindow(
                             onCloseRequest = { shell.rejoin(router) },
                             state = state,
                             title = frameTitle(router),
                             icon = appIcon(),
+                            onPreviewKeyEvent = apartKeys::dispatch,
                         ) {
                             DisposableEffect(window) {
                                 apart[router] = {
@@ -168,7 +199,7 @@ private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) 
                                     }
                                 }
                             }
-                            CompositionLocalProvider(LocalTerminal provides { channel, modifier -> BossTerminal(channel, modifier) }) {
+                            CompositionLocalProvider(LocalTerminal provides { channel, modifier -> BossTerminal(channel, modifier) }, LocalWindowKeys provides apartKeys) {
                                 ResizeEdges { MenuLook(shell) { ApartRouter(shell, router) } }
                             }
                         }

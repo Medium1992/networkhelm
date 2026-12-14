@@ -18,6 +18,8 @@ class OrderingTest {
     @Test
     fun limitsRatesDurationsAndDatesCompareByTheirValue() {
         fun ordered(values: List<String>) = values.sortedBy { cellKey(it) }
+        val large = listOf("1d", "1000000:00:00", "4294967296s", "9999999999:00:00")
+        assertEquals(large, ordered(large.reversed()))
         assertEquals(listOf("", "1500", "100k", "9M", "10M"), ordered(listOf("10M", "100k", "9M", "1500", "")))
         assertEquals(listOf("0 bps", "9.5 kbps", "71.0 kbps", "1.2 Mbps"), ordered(listOf("71.0 kbps", "1.2 Mbps", "0 bps", "9.5 kbps")))
         assertEquals(listOf("106.8 MiB", "5.1 GiB"), ordered(listOf("5.1 GiB", "106.8 MiB")))

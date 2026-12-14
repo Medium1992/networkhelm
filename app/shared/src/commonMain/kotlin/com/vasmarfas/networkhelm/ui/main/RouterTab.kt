@@ -15,7 +15,9 @@ import androidx.compose.ui.unit.dp
 import com.vasmarfas.networkhelm.app.Snippet
 import com.vasmarfas.networkhelm.app.Storage
 import com.vasmarfas.networkhelm.app.parseAddress
+import com.vasmarfas.networkhelm.app.swOsPage
 import com.vasmarfas.networkhelm.journal.EditJournal
+import com.vasmarfas.networkhelm.journal.JournalingSession
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Item
@@ -23,6 +25,7 @@ import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.NodeKind
 import com.vasmarfas.networkhelm.model.Platform
+import com.vasmarfas.networkhelm.model.closedBy
 import com.vasmarfas.networkhelm.openwrt.RouterOsLayer
 import com.vasmarfas.networkhelm.packs.DEFAULT_MENU_PRIO
 import com.vasmarfas.networkhelm.packs.Menu
@@ -31,6 +34,7 @@ import com.vasmarfas.networkhelm.packs.NATIVE_PATHS
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.packs.PackFieldsSession
 import com.vasmarfas.networkhelm.packs.PackForm
+import com.vasmarfas.networkhelm.packs.PackLink
 import com.vasmarfas.networkhelm.packs.PackPath
 import com.vasmarfas.networkhelm.packs.PackTab
 import com.vasmarfas.networkhelm.packs.bundledMenu
@@ -39,6 +43,7 @@ import com.vasmarfas.networkhelm.packs.packName
 import com.vasmarfas.networkhelm.packs.tablesWindow
 import com.vasmarfas.networkhelm.packs.withTablesAsTabs
 import com.vasmarfas.networkhelm.packs.worded
+import com.vasmarfas.networkhelm.routeros.ReadyWindows
 import com.vasmarfas.networkhelm.routeros.RouterOsLogin
 import com.vasmarfas.networkhelm.routeros.RouterOsVersion
 import com.vasmarfas.networkhelm.routeros.schema.label
@@ -58,6 +63,7 @@ import com.vasmarfas.networkhelm.ui.games.NardyGame
 import com.vasmarfas.networkhelm.ui.log.LogEntryWindow
 import com.vasmarfas.networkhelm.ui.log.LogRequest
 import com.vasmarfas.networkhelm.ui.log.LogWindows
+import com.vasmarfas.networkhelm.ui.log.isLog
 import com.vasmarfas.networkhelm.ui.sync.RouterFiles
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.terminal.Consoles
@@ -65,9 +71,13 @@ import com.vasmarfas.networkhelm.ui.terminal.TelnetCall
 import com.vasmarfas.networkhelm.ui.workspace.WindowState
 import com.vasmarfas.networkhelm.ui.workspace.WorkspaceState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -81,16 +91,72 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
-class Recall {
+internal const val RECALLED_ROWS = 2_000
+private const val LARGE_ROWS = 10_000
+private const val RECALL_LIMIT = 20_000
+private val LARGE_AGE = 10.seconds
+
+class Recall(private val time: TimeSource = TimeSource.Monotonic) {
     val schemas = HashMap<MenuPath, MenuSchema>()
-    val rows = HashMap<String, List<Item>>()
+    val rows = linkedMapOf<String, List<Item>>()
+    private val savedAt = HashMap<String, TimeMark>()
+    internal var access: String? = null
+    internal var loginMs: Long? = null
+    internal var menuMs: Long? = null
+    internal var descriptionsMs: Long? = null
+    internal var checkingMs: Long? = null
+    internal var sources = emptyMap<String, String>()
+    private class Recent(val key: String, val items: List<Item>, val at: TimeMark)
+    private var large: Recent? = null
+
+    fun previous(key: String): List<Item>? {
+        if (large?.at?.let { it.elapsedNow() >= LARGE_AGE } == true) large = null
+        return rows[key] ?: large?.takeIf { it.key == key }?.items
+    }
+
+    fun age(key: String): Long? {
+        if (previous(key) == null) return null
+        return (savedAt[key] ?: large?.takeIf { it.key == key }?.at)?.elapsedNow()?.inWholeMilliseconds
+    }
+
+    fun keep(key: String, items: List<Item>) {
+        rows.remove(key)
+        if (items.size <= RECALLED_ROWS) {
+            rows[key] = items
+            savedAt[key] = time.markNow()
+            var total = rows.values.sumOf { it.size }
+            while (total > RECALL_LIMIT || rows.size > 64) {
+                val oldest = rows.keys.first()
+                total -= rows.remove(oldest).orEmpty().size
+                savedAt.remove(oldest)
+            }
+        } else {
+            savedAt.remove(key)
+        }
+        if (items.size in (RECALLED_ROWS + 1)..LARGE_ROWS) {
+            large = Recent(key, items, time.markNow())
+        } else if (large?.let { it.key == key || it.at.elapsedNow() >= LARGE_AGE } == true) large = null
+    }
 
     fun clear() {
         schemas.clear()
         rows.clear()
+        savedAt.clear()
+        sources = emptyMap()
+        large = null
     }
+}
+
+internal const val FILTERED_ROWS = "filtered-rows"
+
+internal fun PackLink.entry(element: String?, values: Map<String, String>, targetNames: Map<String, String> = emptyMap()): MenuEntry {
+    val arguments = argument?.let { name -> element?.takeIf { it.isNotEmpty() }?.let { mapOf(name to it) } }.orEmpty()
+    val start = autostart && !item && (argument == null || arguments.isNotEmpty()) && values.size == fill.size
+    return MenuEntry(title, path.ifEmpty { null }, window = window, arguments = arguments, fill = values, start = start, item = item, targetNames = targetNames)
 }
 
 class WindowTab(
@@ -102,12 +168,59 @@ class WindowTab(
     val prefill: Map<String, String> = emptyMap(),
     val recall: Recall? = null,
     val start: Boolean = false,
-)
+    val targetNames: Map<String, String> = emptyMap(),
+) {
+    internal var samples: List<Item>? = null
+}
 
 @Stable
 class WindowSpec(val title: String, tabs: List<WindowTab>, start: Int, val automatic: Boolean = false, val selector: Boolean = false) {
     var tabs by mutableStateOf(tabs)
     var selected by mutableIntStateOf(start)
+    internal val filters = mutableMapOf<WindowTab, TableFilters>()
+    private var pending: TableStart? = null
+
+    internal fun keepFilters(previous: WindowSpec) {
+        if (previous.filters.isEmpty()) return
+        val available = previous.tabs.toMutableList()
+        for (tab in tabs) {
+            val old = available.firstOrNull {
+                it.path == tab.path && it.shown?.where == tab.shown?.where && it.shown?.quick == tab.shown?.quick
+            } ?: continue
+            available.remove(old)
+            previous.filters[old]?.let { filters[tab] = it }
+        }
+    }
+
+    internal fun select(index: Int, session: DeviceSession, scope: CoroutineScope?) {
+        if (selected == index) return
+        selected = index
+        if (scope != null) prepare(session, scope) else stopReading()
+    }
+
+    internal fun prepare(session: DeviceSession, scope: CoroutineScope) {
+        stopReading()
+        val tab = tabs.getOrNull(selected) ?: return
+        val pack = tab.shown ?: return
+        val native = pack.native ?: return
+        if (native.single || native.query != null || native.log || pack.files || pack.isLog || pack.where.isNotEmpty()) return
+        if (tab.path.segments.firstOrNull() != NATIVE_PATHS || !session.nativeStands(tab.path)) return
+        if (session.device.closedBy(tab.path) != null || session.device.platform != Platform.RouterOs) return
+        pending = TableStart(session, tab, scope)
+    }
+
+    internal fun takeRead(session: DeviceSession, tab: WindowTab): TableStart? {
+        val read = pending ?: return null
+        if (read.session !== session || read.tab !== tab || !read.waiting) return null
+        pending = null
+        read.claim()
+        return read
+    }
+
+    internal fun stopReading() {
+        pending?.cancel()
+        pending = null
+    }
 }
 
 @Stable
@@ -128,6 +241,8 @@ class ItemSpec(
     // what was typed into the form stays with its window while the window is not drawn:
     // minimized, under another one on a phone, behind the tab of another router
     internal var edits: FormState? = null
+    internal var selectedTab by mutableIntStateOf(0)
+    internal var pinnedTabs by mutableStateOf(emptySet<Int>())
 }
 
 @Serializable
@@ -173,6 +288,8 @@ class RouterTab(
     private val tablesAsTabs: () -> Boolean = { false },
 ) {
     private val base: DeviceSession = if (session.capabilities.menuContents || session.device.platform != Platform.RouterOs) session else PackFieldsSession(session, packs)
+    private val journalSession = session as? JournalingSession
+    internal val writer get() = journalSession.takeIf { session === base }
     private val layer by lazy { RouterOsLayer(base) }
 
     var session by mutableStateOf(base)
@@ -183,10 +300,21 @@ class RouterTab(
     private val bundled = packs
     private var plainPacks by mutableStateOf(shown(session.device.platform))
     private val packs by derivedStateOf { arranged(plainPacks) }
-    private val recall = Recall()
+    private val owners by derivedStateOf {
+        val index = mutableMapOf<MenuPath, MutableList<Pack>>()
+        for (pack in this@RouterTab.packs) {
+            for (tab in pack.window.tabs) {
+                if (running?.within(tab.since, tab.until) != false) index.getOrPut(MenuPath.parse(tab.path)) { mutableListOf() }.add(pack)
+            }
+        }
+        index
+    }
+    internal val recall = Recall()
+    internal var tableScope: CoroutineScope? = null
     val workspace = WorkspaceState { id ->
-        specs -= id
+        specs.remove(id)?.stopReading()
         items -= id
+        clients -= id
         files -= id
         logEntries -= id
         comparisons -= id
@@ -205,6 +333,7 @@ class RouterTab(
     val charts: ChartWindows = ChartWindows(workspace, storage) { session }
     val specs = mutableStateMapOf<Long, WindowSpec>()
     val items = mutableStateMapOf<Long, ItemSpec>()
+    internal val clients = mutableStateMapOf<Long, ClientSpec>()
     val files = mutableStateMapOf<Long, FileSpec>()
     val logEntries = mutableStateMapOf<Long, LogEntryWindow>()
     val logWindows = LogWindows(::openLogEntry, ::showInLog)
@@ -284,6 +413,19 @@ class RouterTab(
     }
 
     fun open(entry: MenuEntry) {
+        if (entry.window == CLIENT_WINDOW) {
+            val target = clientEntry(entry.title, entry.arguments)?.arguments ?: return
+            val client = ClientSpec(target)
+            val shown = workspace.windows.firstOrNull { clients[it.id]?.key == client.key }
+            if (shown != null) {
+                workspace.bringToFront(shown)
+                return
+            }
+            val shift = (workspace.windows.size % 8) * 24
+            val title = "${entry.title}: ${client.key}"
+            clients[workspace.open(title, DpOffset((96 + shift).dp, (52 + shift).dp), DpSize(620.dp, 560.dp)).id] = client
+            return
+        }
         if (entry.window == FILE_WINDOW) {
             openFile(FileSpec(entry.arguments["name"] ?: return, entry.arguments["id"]?.ifEmpty { null }, entry.arguments["size"]?.toLongOrNull(), entry.arguments["type"].orEmpty()))
             return
@@ -356,24 +498,29 @@ class RouterTab(
         val path = MenuPath.parse(entry.path ?: return)
         val pack = owner(entry, path)
         val title = pack?.window?.title ?: entry.title
-        val given = entry.arguments + filled(path, entry.fill)
+        val values = filled(path, entry.fill)
+        val given = entry.arguments + values
+        val start = entry.start && values.size == entry.fill.size
         if (entry.item) {
             openItem(pack?.window?.tabs?.firstOrNull { MenuPath.parse(it.path) == path }?.title ?: title, path, null, null, given)
             return
         }
         val open = workspace.windows.firstOrNull { window -> specs[window.id]?.let { it.title == title && it.tabs.any { tab -> tab.path == path } } == true }
-        if (open != null && given.isEmpty() && !entry.start) {
-            specs[open.id]?.let { spec -> spec.selected = spec.tabs.indexOfFirst { it.path == path } }
+        if (open != null && given.isEmpty() && !start) {
+            specs[open.id]?.let { spec ->
+                spec.select(spec.tabs.indexOfFirst { it.path == path }, session, tableScope)
+            }
             workspace.bringToFront(open)
             return
         }
-        open?.let(workspace::close)
+        if (entry.window != FILTERED_ROWS) open?.let(workspace::close)
         val spec = if (pack != null) {
-            packSpec(pack, path, given, entry.start)
+            packSpec(pack, path, given, start, entry.targetNames)
         } else {
-            WindowSpec(title, listOf(windowTab(title, path.toString(), prefill = given, start = entry.start)), 0, automatic = true)
+            WindowSpec(title, listOf(windowTab(title, path.toString(), prefill = given, start = start)), 0, automatic = true)
         }
         val shift = (workspace.windows.size % 8) * 24
+        if (given.isEmpty() && !start) tableScope?.let { spec.prepare(session, it) }
         val columns = spec.tabs.getOrNull(spec.selected)?.shown?.columns?.size ?: 0
         val strip = if (spec.selector) 0 else (spec.tabs.sumOf { it.title.length * 7 + 26 } + title.length * 9 + 150).coerceAtMost(1100)
         val height = if (spec.tabs.getOrNull(spec.selected)?.shown?.log == true) 560.dp else 440.dp
@@ -381,9 +528,12 @@ class RouterTab(
         place(spec, DpOffset((16 + shift).dp, (16 + shift).dp), kept ?: DpSize(maxOf(760, columns * 120 + 60, strip).dp, height)).sized = kept != null
     }
 
-    private fun packSpec(pack: Pack, path: MenuPath, arguments: Map<String, String>, start: Boolean = false): WindowSpec {
+    private fun packSpec(pack: Pack, path: MenuPath, arguments: Map<String, String>, start: Boolean = false, targetNames: Map<String, String> = emptyMap()): WindowSpec {
         val tabs = pack.window.tabs.filter { running?.within(it.since, it.until) != false }
-            .map { windowTab(it.title, it.path, pack, if (MenuPath.parse(it.path) == path) arguments else emptyMap(), start && MenuPath.parse(it.path) == path) }
+            .map {
+                if (MenuPath.parse(it.path) == path) windowTab(it.title, it.path, pack, arguments, start, targetNames)
+                else windowTab(it.title, it.path, pack)
+            }
         return WindowSpec(pack.window.title, withoutOwnLinks(tabs), tabs.indexOfFirst { it.path == path }, selector = pack.window.selector)
     }
 
@@ -393,7 +543,7 @@ class RouterTab(
         return tabs.map { tab ->
             val shown = tab.shown ?: return@map tab
             val kept = shown.links.filterNot { it.opensTable && it.path in paths }
-            if (kept.size == shown.links.size) tab else WindowTab(tab.title, tab.path, shown.copy(links = kept), tab.labels, tab.form, tab.prefill, tab.recall, tab.start)
+            if (kept.size == shown.links.size) tab else WindowTab(tab.title, tab.path, shown.copy(links = kept), tab.labels, tab.form, tab.prefill, tab.recall, tab.start, tab.targetNames)
         }
     }
 
@@ -401,8 +551,13 @@ class RouterTab(
     private fun filled(path: MenuPath, fill: Map<String, String>): Map<String, String> {
         if (fill.isEmpty()) return emptyMap()
         val tab = windowTab("", path.toString())
-        val properties = (tab.form?.tabs.orEmpty().flatMap { it.properties } + tab.shown?.columns.orEmpty() + tab.labels.keys).distinct()
-        return fill.mapNotNull { (title, value) -> properties.singleOrNull { (tab.labels[it] ?: label(it)).equals(title, ignoreCase = true) }?.let { it to value } }.toMap()
+        val request = tab.shown?.native?.query?.request
+        val properties = request?.map { it.name } ?: (tab.form?.tabs.orEmpty().flatMap { it.properties } + tab.shown?.columns.orEmpty() + tab.labels.keys).distinct()
+        return fill.mapNotNull { (title, value) ->
+            val name = properties.singleOrNull { (tab.labels[it] ?: label(it)).equals(title, ignoreCase = true) }
+                ?: request?.singleOrNull { it.name == title }?.name
+            name?.let { it to value }
+        }.toMap()
     }
 
     fun trail(window: WindowState): List<String> {
@@ -431,12 +586,13 @@ class RouterTab(
     }
 
     private fun owner(entry: MenuEntry, path: MenuPath): Pack? {
-        val owners = packs.filter { pack -> pack.window.tabs.any { MenuPath.parse(it.path) == path } }
-        return owners.firstOrNull { it.menu.last() == entry.title } ?: owners.firstOrNull()
+        val matches = owners[path] ?: return null
+        return matches.firstOrNull { it.menu.lastOrNull() == entry.title } ?: matches.first()
     }
 
     // uhttpd redirects this plain HTTP address to HTTPS where it is set to
     fun webPage(page: String): String {
+        if (session.device.platform == Platform.SwOs) return swOsPage(address).orEmpty()
         val host = parseAddress(address)?.host ?: address
         return "http://${if (':' in host) "[$host]" else host}/cgi-bin/luci/$page"
     }
@@ -473,7 +629,7 @@ class RouterTab(
         if (window == null) {
             open(MenuEntry("Log", path.toString()))
         } else {
-            specs[window.id]?.let { spec -> spec.selected = spec.tabs.indexOfFirst { it.path == path } }
+            specs[window.id]?.let { spec -> spec.select(spec.tabs.indexOfFirst { it.path == path }, session, tableScope) }
             workspace.bringToFront(window)
         }
         logWindows.request = LogRequest(path, id)
@@ -517,13 +673,15 @@ class RouterTab(
 
     suspend fun expand(spec: WindowSpec) {
         if (!spec.automatic) {
-            val shown = spec.tabs.getOrNull(spec.selected) ?: return
-            val lacking = if (spec.tabs.size > 1) lacking(spec.tabs.map { it.path }) else emptySet()
-            val kept = spec.tabs.filter { it == shown || it.path !in lacking }
-            val added = beside(kept.map { it.path }).map { windowTab(label(it.segments.last()), it.toString()) }
-            if (kept.size == spec.tabs.size && added.isEmpty()) return
+            val tabs = spec.tabs
+            val paths = tabs.map { it.path }
+            val lacking = if (tabs.size > 1) lacking(paths) else emptySet()
+            val added = beside(paths - lacking).map { windowTab(label(it.segments.last()), it.toString()) }
+            if (spec.tabs !== tabs || lacking.isEmpty() && added.isEmpty()) return
+            val shown = tabs.getOrNull(spec.selected) ?: return
+            val kept = tabs.filter { it == shown || it.path !in lacking }
             spec.tabs = kept + added
-            spec.selected = spec.tabs.indexOf(shown)
+            spec.selected = kept.indexOf(shown)
             return
         }
         if (!spec.automatic || spec.tabs.size != 1) return
@@ -538,7 +696,8 @@ class RouterTab(
                 .map { path -> async { path.takeIf { describedOrNull(it)?.kind.let { kind -> kind == NodeKind.List || kind == NodeKind.Settings } } } }
                 .awaitAll().filterNotNull()
         }
-        val head = if (around.isEmpty()) first else windowTab(label(first.path.segments.last()), first.path.toString())
+        val head = if (around.isEmpty()) first else windowTab(label(first.path.segments.last()), first.path.toString(), prefill = first.prefill, targetNames = first.targetNames)
+        if (head !== first) spec.filters.remove(first)?.let { spec.filters[head] = it }
         val tabs = (if (own.kind == NodeKind.Directory) emptyList() else listOf(head)) + found.map { windowTab(label(it.segments.last()), it.toString()) }
         if (tabs.isNotEmpty()) spec.tabs = tabs
     }
@@ -546,6 +705,7 @@ class RouterTab(
     private suspend fun beside(tabs: List<MenuPath>): List<MenuPath> {
         if (!grows) return emptyList()
         val root = rootOf(tabs) ?: return emptyList()
+        if (root.segments.firstOrNull() == NATIVE_PATHS) return emptyList()
         val children = describedOrNull(root)?.children ?: return emptyList()
         val known = claimed(menu.orEmpty())
         return coroutineScope {
@@ -584,7 +744,9 @@ class RouterTab(
     }
 
     private suspend fun lacking(paths: List<MenuPath>): Set<MenuPath> = coroutineScope {
-        val parents = if (session.capabilities.menuContents) paths.mapNotNull { it.parent }.distinct() else emptyList()
+        val parents = if (session.capabilities.menuContents) {
+            paths.mapNotNull { it.parent }.distinct().filterNot { it.segments.firstOrNull() == NATIVE_PATHS }
+        } else emptyList()
         val listed = parents.associateWith { parent -> async { describedOrNull(parent)?.let { it.children + it.commands } } }
         paths.map { path ->
             async {
@@ -599,10 +761,10 @@ class RouterTab(
         }.awaitAll().filterNotNull().toSet()
     }
 
-    internal fun windowTab(title: String, path: String, owner: Pack? = null, prefill: Map<String, String> = emptyMap(), start: Boolean = false): WindowTab {
+    internal fun windowTab(title: String, path: String, owner: Pack? = null, prefill: Map<String, String> = emptyMap(), start: Boolean = false, targetNames: Map<String, String> = emptyMap()): WindowTab {
         val pack = owner?.takeIf { path in it.paths } ?: packs.firstOrNull { path in it.paths }
         val shown = pack?.paths?.get(path)
-        return WindowTab(title, MenuPath.parse(path), shown, pack?.labels.orEmpty() + owner?.labels.orEmpty() + shown?.labels.orEmpty(), shown?.form?.let { pack.forms[it] }, prefill, recall, start)
+        return WindowTab(title, MenuPath.parse(path), shown, pack?.labels.orEmpty() + owner?.labels.orEmpty() + shown?.labels.orEmpty(), shown?.form?.let { pack.forms[it] }, prefill, recall, start, targetNames)
     }
 
     fun place(spec: WindowSpec, position: DpOffset, size: DpSize): WindowState =
@@ -614,7 +776,7 @@ class RouterTab(
     // a twin of a window of a table or a tool with a state of its own: a second Ping goes to an address of its own and does not start by itself
     fun copy(window: WindowState) {
         val spec = specs[window.id] ?: return
-        val tabs = spec.tabs.map { if (it.start) WindowTab(it.title, it.path, it.shown, it.labels, it.form, it.prefill, it.recall) else it }
+        val tabs = spec.tabs.map { if (it.start) WindowTab(it.title, it.path, it.shown, it.labels, it.form, it.prefill, it.recall, targetNames = it.targetNames) else it }
         place(WindowSpec(spec.title, tabs, spec.selected, spec.automatic, spec.selector), window.position + DpOffset(24.dp, 24.dp), window.size).sized = window.sized
     }
 
@@ -643,6 +805,7 @@ class RouterTab(
     private fun sizeKey(spec: WindowSpec) = "${spec.title}|${spec.tabs.firstOrNull()?.path}"
 
     private fun resized(): Map<String, SavedSize> = workspace.windows.filter { it.sized }.mapNotNull { window ->
+        if (specs[window.id]?.tabs?.any { it.samples != null } == true) return@mapNotNull null
         (specs[window.id]?.let(::sizeKey) ?: items[window.id]?.let { "item|${it.path}" })?.let { it to SavedSize(window.size.width.value, window.size.height.value) }
     }.toMap()
 
@@ -770,7 +933,14 @@ class RouterTab(
         if (restoreContainers(saved)) return
         // a window of the WinBox port may bear the title of a pack of the app, as CAPsMAN bears that of the pack for RouterOS 6
         val owner = packs.firstOrNull { pack -> pack.window.title == saved.title && pack.window.tabs.any { tab -> saved.tabs.any { it.path == tab.path } } }
-        val tabs = withoutOwnLinks(saved.tabs.map { windowTab(it.title, it.path, owner) })
+        val peers = "network/wireguard_*"
+        val oldWireguard = owner != null && owner.window.tabs.any { it.path == peers } &&
+            saved.tabs.map { it.path } == listOf("network/interface", "status/wireguard")
+        val tabs = if (oldWireguard) {
+            withoutOwnLinks(owner.window.tabs.map { windowTab(it.title, it.path, owner) })
+        } else {
+            withoutOwnLinks(saved.tabs.map { windowTab(it.title, it.path, owner) })
+        }
         if (tabs.isEmpty()) return
         val paths = tabs.map { it.path }
         val twin = open.firstOrNull { window -> specs[window.id]?.let { it.title == saved.title && it.tabs.map(WindowTab::path) == paths } == true }
@@ -778,7 +948,8 @@ class RouterTab(
             open -= twin
             return
         }
-        val spec = WindowSpec(saved.title, tabs, saved.selected.coerceIn(tabs.indices), automatic = owner == null, selector = owner?.window?.selector == true)
+        val selected = if (oldWireguard && saved.selected == 1) tabs.indexOfFirst { it.path.toString() == peers } else saved.selected
+        val spec = WindowSpec(saved.title, tabs, selected.coerceIn(tabs.indices), automatic = owner == null, selector = owner?.window?.selector == true)
         val window = place(spec, DpOffset(saved.x.dp, saved.y.dp), DpSize(saved.width.dp, saved.height.dp))
         window.maximized = saved.maximized
         if (saved.minimized) workspace.minimize(window)
@@ -786,6 +957,7 @@ class RouterTab(
 
     private fun layout(): List<SavedWindow> = workspace.windows.mapNotNull { window ->
         val spec = specs[window.id] ?: return@mapNotNull containersLayout(window)
+        if (spec.tabs.any { it.samples != null }) return@mapNotNull null
         SavedWindow(
             spec.title,
             spec.tabs.map { SavedTab(it.title, it.path.toString()) },
@@ -816,9 +988,30 @@ class RouterTab(
 
     suspend fun loadMenu() {
         stage = Stage.Menu
+        val start = TimeSource.Monotonic.markNow()
+        var current: Stage = Stage.Menu
+        var since = start
+        var descriptions = 0L
+        var checking = 0L
+        fun enter(next: Stage) {
+            val now = TimeSource.Monotonic.markNow()
+            val elapsed = (now - since).inWholeNanoseconds
+            when (current) {
+                is Stage.Descriptions -> descriptions += elapsed
+                is Stage.Checking -> checking += elapsed
+                else -> Unit
+            }
+            since = now
+            current = next
+            stage = next
+        }
         try {
-            withContext(Stages { stage = it }) { readMenu() }
+            withContext(Stages(::enter)) { readMenu() }
         } finally {
+            enter(Stage.Menu)
+            recall.menuMs = start.elapsedNow().inWholeMilliseconds
+            recall.descriptionsMs = descriptions.takeIf { it > 0 }?.div(1_000_000)
+            recall.checkingMs = checking.takeIf { it > 0 }?.div(1_000_000)
             stage = null
         }
     }
@@ -871,7 +1064,6 @@ class RouterTab(
         } catch (e: DeviceException) {
             emptyMap()
         }
-        plainPacks = shown(base.device.platform).map { it.worded(words) }
         val native = if (view == MenuView.Native) {
             try {
                 base.nativeMenu()
@@ -885,6 +1077,9 @@ class RouterTab(
         if (native == null) {
             view = MenuView.WinBox
             if (ownMenu()) return
+        }
+        plainPacks = shown(base.device.platform).map { it.worded(words) }
+        if (native == null) {
             loadMenu(bundledMenu(base.device.platform).worded(words))
             return
         }
@@ -897,15 +1092,6 @@ class RouterTab(
     private suspend fun ownMenu(): Boolean {
         if (base.device.platform != Platform.RouterOs || !base.ownWindows()) return false
         val load = ++loads
-        val made = try {
-            session.packs(storage)
-        } catch (e: DeviceException) {
-            cut = true
-            return false
-        }
-        if (made.isEmpty()) return false
-        own = true
-        if (load != loads) return true
         fun apps(entries: List<MenuEntry>): List<MenuEntry> = entries.mapNotNull { entry ->
             when {
                 running?.within(entry.since, entry.until) == false || lacksPackage(entry.requires) -> null
@@ -914,10 +1100,29 @@ class RouterTab(
                 else -> null
             }
         }
-        hidden = emptyList()
-        plainPacks = made
-        respec(made)
-        menu = withPacks(apps(bundledMenu(Platform.RouterOs).items), made.filterNot { it.hidden })
+        fun show(made: List<Pack>) {
+            own = true
+            hidden = emptyList()
+            plainPacks = made
+            respec(made)
+            menu = withPacks(apps(bundledMenu(Platform.RouterOs).items), made.filterNot { it.hidden })
+        }
+        val caller = currentCoroutineContext().minusKey(Job)
+        val ready = ReadyWindows { packs ->
+            withContext(caller) {
+                if (load == loads && menu == null) show(packs)
+            }
+        }
+        val made = try {
+            withContext(Dispatchers.Default + ready) { base.packs(storage) }
+        } catch (e: DeviceException) {
+            if (load != loads) return true
+            cut = true
+            return false
+        }
+        if (load != loads) return true
+        if (made.isEmpty()) return false
+        show(made)
         return true
     }
 
@@ -928,15 +1133,28 @@ class RouterTab(
 
     // the windows open before the router's packs came take them
     private fun respec(made: List<Pack>) {
+        recall.sources = buildMap {
+            for (pack in made) for (tab in pack.window.tabs) {
+                if (tab.path.startsWith("native/")) {
+                    val path = relatedPath(tab.path)
+                    if (path != tab.path) put(path, tab.path)
+                }
+            }
+        }
+        if (specs.isEmpty()) return
         val windows = arranged(made)
         for ((id, spec) in specs.entries.toList()) {
             val shown = spec.tabs.getOrNull(spec.selected) ?: continue
-            val pack = windows.firstOrNull { pack -> pack.window.title == spec.title && pack.window.tabs.any { MenuPath.parse(it.path) == shown.path } }
-            specs[id] = when {
-                pack != null -> packSpec(pack, shown.path, shown.prefill)
-                spec.automatic -> WindowSpec(spec.title, spec.tabs.map { windowTab(it.title, it.path.toString(), prefill = it.prefill) }, spec.selected, automatic = true)
-                else -> continue
+            val path = shown.path.toString()
+            val pack = windows.firstOrNull { pack ->
+                pack.window.title == spec.title && pack.window.tabs.any { it.path == path && running?.within(it.since, it.until) != false }
             }
+            spec.stopReading()
+            specs[id] = when {
+                pack != null -> packSpec(pack, shown.path, shown.prefill, targetNames = shown.targetNames)
+                spec.automatic -> WindowSpec(spec.title, spec.tabs.map { windowTab(it.title, it.path.toString(), prefill = it.prefill, targetNames = it.targetNames) }, spec.selected, automatic = true)
+                else -> continue
+            }.also { it.keepFilters(spec) }
         }
     }
 
@@ -1019,9 +1237,13 @@ class RouterTab(
 
     suspend fun loadMenu(source: Menu, native: Boolean = false) {
         val load = ++loads
-        val entries = source.items
+        val entries = if (session.device.platform == Platform.SwOs && swOsPage(address) != null) {
+            source.items + MenuEntry("SwOS Web", page = "")
+        } else source.items
         hidden = source.hidden
-        val paths = flatten(entries).mapNotNull { it.path?.let(MenuPath::parse) }
+        fun supported(entry: MenuEntry) = running?.within(entry.since, entry.until) != false &&
+            (entry.window != "telnet" || session.ssh != null) && !lacksPackage(entry.requires)
+        val paths = flatten(entries).filter(::supported).mapNotNull { it.path?.let(MenuPath::parse) }.distinct()
         val parents = if (session.capabilities.menuContents) paths.mapNotNull { it.parent }.distinct() else emptyList()
         val counted = Mutex()
         var checked = 0
@@ -1039,23 +1261,9 @@ class RouterTab(
             }.awaitAll().toMap()
         }
 
-        // where a menu cannot say what it holds (RouterOS 6), each entry asks after its own path
-        val lacking = coroutineScope {
-            paths.filter { path -> path.parent?.let { known[it] } == null }.map { path ->
-                async {
-                    try {
-                        path.takeUnless { session.has(it) }
-                    } catch (e: DeviceException) {
-                        null
-                    }
-                }
-            }.awaitAll().filterNotNull().toSet()
-        }
-
+        val lacking = mutableSetOf<MenuPath>()
         fun visible(entry: MenuEntry): MenuEntry? {
-            if (running?.within(entry.since, entry.until) == false) return null
-            if (entry.window == "telnet" && session.ssh == null) return null
-            if (lacksPackage(entry.requires)) return null
+            if (!supported(entry)) return null
             if (entry.items.isNotEmpty()) {
                 val children = entry.items.mapNotNull(::visible)
                 return if (children.isEmpty()) null else MenuEntry(entry.title, entry.path, children, entry.requires, prio = entry.prio, icon = entry.icon)
@@ -1065,8 +1273,31 @@ class RouterTab(
             val siblings = path.parent?.let { known[it] } ?: return entry.takeIf { path !in lacking }
             return entry.takeIf { path.segments.last() in siblings }
         }
+        suspend fun missing(path: MenuPath) = try {
+            path.takeUnless { session.has(it) }
+        } catch (e: DeviceException) {
+            null
+        }
+        if (load != loads) return
+        if (!native && base.device.platform == Platform.RouterOs && !session.capabilities.menuContents) {
+            // leave the other consoles free for a window opened while the router checks the bundled menu
+            if (menu == null) menu = entries.mapNotNull(::visible)
+            for ((index, path) in paths.withIndex()) {
+                if (load != loads) return
+                val began = TimeSource.Monotonic.markNow()
+                missing(path)?.let { lacking += it }
+                reportStage(Stage.Checking(index + 1, paths.size))
+                if (running?.major == 6) delay(began.elapsedNow() * WARM_REST)
+            }
+        } else {
+            lacking += coroutineScope {
+                paths.filter { path -> path.parent?.let { known[it] } == null }.map { path ->
+                    async { missing(path) }
+                }.awaitAll().filterNotNull()
+            }
+        }
         val windowed = packs.filter { pack -> pack.window.tabs.any { MenuPath.parse(it.path) in paths } }.flatMap { pack -> pack.window.tabs.map { MenuPath.parse(it.path) } }
-        val named = (paths + windowed).map { it.segments.first() }.toSet() + source.hidden
+        val named = flatten(entries).mapNotNull { it.path?.substringBefore('/') }.toSet() + windowed.map { it.segments.first() } + source.hidden
         val extra = if (native) emptyList() else describedOrNull(MenuPath.Root)?.children.orEmpty().filter { it !in named }.map { MenuEntry(label(it), it) }
         val offered = entries.mapNotNull(::visible)
         val shown = if (native || !grows) offered else withNew(offered, claimed(entries))

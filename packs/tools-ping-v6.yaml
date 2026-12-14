@@ -11,9 +11,12 @@ paths:
     columns: [seq, host, time, size, ttl, status]
     readonly: [seq, host, time, status, sent, received, packet-loss, min-rtt, avg-rtt, max-rtt]
     summary: [sent, received, packet-loss, min-rtt, avg-rtt, max-rtt]
+    millis: [time, min-rtt, avg-rtt, max-rtt]
+    columnLabels: { size: Reply Size }
+    defaults: { size: "56", interval: "1000ms" }
     types:
       arp-ping: { type: yes-no }
-      count: { type: integer, scaled: true }
+      count: { type: integer, min: 1, scaled: true }
       interval: { type: time }
       size: { type: integer, scaled: true }
       ttl: { type: integer, scaled: true }
@@ -28,4 +31,13 @@ forms:
         fields: [src-address, size, ttl, dscp, routing-table, do-not-fragment]
 labels:
   address: Ping To
+  arp-ping: ARP Ping
   seq: "Seq #"
+  count: Packet Count
+  interval: Timeout (ms)
+  size: Packet Size
+  do-not-fragment: Dont Fragment
+  packet-loss: "Packet Loss, %"
+  min-rtt: Min
+  avg-rtt: Avg
+  max-rtt: Max

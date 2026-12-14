@@ -22,11 +22,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 sealed interface ApiLink {
-    class Up(val connection: ApiConnection) : ApiLink
+    class Up(val connection: ApiConnection) : ApiLink, AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<Up>
+    }
 
     class Down(val cause: Throwable, val attempt: Int, val retryIn: Duration) : ApiLink
 
@@ -54,6 +58,8 @@ class ApiClient(
 
     override suspend fun call(words: List<String>): ApiResult = connection().call(words)
 
+    override suspend fun table(words: List<String>, progress: TableProgress) = connection().table(words, progress)
+
     override fun command(words: List<String>, sent: CompletableDeferred<Unit>?): Flow<ApiReply> =
         flow { emitAll(connection().command(words, sent)) }
 
@@ -76,6 +82,11 @@ class ApiClient(
     }
 
     private suspend fun connection(after: ApiConnection? = null): ApiConnection {
+        val pinned = currentCoroutineContext()[ApiLink.Up]
+        if (pinned != null) {
+            if (link.value !== pinned || after != null) throw ApiConnectionClosedException("the connection changed")
+            return pinned.connection
+        }
         val current = link.first { it is ApiLink.Closed || it is ApiLink.Up && it.connection !== after }
         if (current is ApiLink.Up) return current.connection
         throw ApiConnectionClosedException("the client is closed", (current as ApiLink.Closed).cause)
@@ -85,7 +96,7 @@ class ApiClient(
         var connection = first
         while (true) {
             val reason = try {
-                publish(ApiLink.Up(connection))
+                if ((link.value as? ApiLink.Up)?.connection !== connection) publish(ApiLink.Up(connection))
                 coroutineScope {
                     val pinger = launch { ping(connection) }
                     connection.awaitClosed().also { pinger.cancel() }

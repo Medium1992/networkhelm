@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -28,16 +29,21 @@ import com.vasmarfas.networkhelm.ui.kit.Labeled
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.Segments
 import com.vasmarfas.networkhelm.ui.kit.TextField
+import com.vasmarfas.networkhelm.ui.main.Meter
 import com.vasmarfas.networkhelm.ui.table.DataTable
 import com.vasmarfas.networkhelm.ui.table.TableColumn
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
+import networkhelm.app.shared.generated.resources.tools_addresses
 import networkhelm.app.shared.generated.resources.tools_b_by_prefix
 import networkhelm.app.shared.generated.resources.tools_b_equal
+import networkhelm.app.shared.generated.resources.tools_b_first_address
 import networkhelm.app.shared.generated.resources.tools_b_hosts_needed
 import networkhelm.app.shared.generated.resources.tools_b_into_parts
+import networkhelm.app.shared.generated.resources.tools_b_last_address
 import networkhelm.app.shared.generated.resources.tools_b_list
 import networkhelm.app.shared.generated.resources.tools_b_need
 import networkhelm.app.shared.generated.resources.tools_b_no_room
@@ -138,27 +144,29 @@ private fun VlsmSplit(network: TextFieldState, hosts: TextFieldState) {
         Problem(stringResource(Res.string.tools_b_no_room))
         return
     }
-    Fact(stringResource(Res.string.tools_b_used), "${plan.sumOf { it.subnet.totalAddresses }} / ${span.second - span.first + 1}")
-    SubnetTable(plan.map { it.subnet }, "split-table", plan.map { it.need })
+    val used = plan.sumOf { it.subnet.totalAddresses }
+    val total = span.second - span.first + 1
+    Fact(stringResource(Res.string.tools_b_used), "$used / $total")
+    val header = listOf(Res.string.tools_network, Res.string.tools_b_need, Res.string.tools_first_host, Res.string.tools_last_host).map { stringResource(it) }.joinToString("\t")
+    val report = remember(plan, header) {
+        plan.joinToString("\n", prefix = "$header\n") { block ->
+            val subnet = block.subnet
+            "${subnet.cidr}\t${block.need}\t${Ipv4.format(subnet.firstHost)}\t${Ipv4.format(subnet.lastHost)}"
+        }
+    }
+    ResultView(report) {
+        Meter(used.toFloat() / total, Modifier.fillMaxWidth())
+        SubnetTable(plan.map { it.subnet }, "split-table", plan.map { it.need })
+    }
 }
 
 @Composable
 private fun SummaryList(list: TextFieldState) {
-    val palette = Theme.palette
-    val shape = RoundedCornerShape(Theme.metrics.radius)
     val typed = list.text.toString()
     val entries = remember(typed) { Subnets.items(typed).map { it to Ipv4.parseRange(it) } }
     val unreadable = entries.firstOrNull { it.second == null }?.first
-    Labeled(stringResource(Res.string.tools_b_list)) {
-        BasicTextField(
-            list,
-            Modifier.width(360.dp).background(palette.surface, shape).border(1.dp, if (unreadable != null) palette.danger else palette.line, shape).padding(6.dp).testTag("split-list"),
-            textStyle = Theme.type.mono.copy(color = palette.text),
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-            cursorBrush = SolidColor(palette.accent),
-            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3),
-        )
-    }
+    val palette = Theme.palette
+    NetworkList(list, stringResource(Res.string.tools_b_list), unreadable != null, "split-list")
     if (unreadable != null) {
         Problem(stringResource(Res.string.tools_b_not_a_network, unreadable))
     } else if (entries.isNotEmpty()) {
@@ -169,14 +177,44 @@ private fun SummaryList(list: TextFieldState) {
 }
 
 @Composable
-private fun SubnetTable(subnets: List<Ipv4Subnet>, tag: String, needs: List<Int>? = null) {
+internal fun NetworkList(list: TextFieldState, label: String, error: Boolean, tag: String) {
+    val palette = Theme.palette
+    val shape = RoundedCornerShape(Theme.metrics.radius)
+    val eva = evangelionActive()
+    var focused by remember { mutableStateOf(false) }
+    val field = if (eva) Modifier.onFocusChanged { focused = it.isFocused } else Modifier
+    val color = when {
+        error -> palette.danger
+        eva && focused -> palette.accent
+        else -> palette.line
+    }
+    Labeled(label) {
+        BasicTextField(
+            list,
+            field.width(360.dp).background(palette.surface, shape).border(if (eva && focused) 2.dp else 1.dp, color, shape).padding(6.dp).testTag(tag),
+            textStyle = Theme.type.mono.copy(color = palette.text),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            cursorBrush = SolidColor(palette.accent),
+            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 6),
+        )
+    }
+}
+
+@Composable
+internal fun SubnetTable(subnets: List<Ipv4Subnet>, tag: String, needs: List<Int>? = null, allAddresses: Boolean = false) {
     val rows = remember(subnets) { subnets.withIndex().toList() }
     val columns = listOfNotNull(
         needs?.let { counts -> TableColumn<SubnetRow>("need", stringResource(Res.string.tools_b_need), null, widest = "4294967294") { counts[it.index].toString() } },
         TableColumn<SubnetRow>("network", stringResource(Res.string.tools_network), null, widest = "255.255.255.255/32") { it.value.cidr },
-        TableColumn<SubnetRow>("first", stringResource(Res.string.tools_first_host), null, widest = "255.255.255.255") { Ipv4.format(it.value.firstHost) },
-        TableColumn<SubnetRow>("last", stringResource(Res.string.tools_last_host), null, widest = "255.255.255.255") { Ipv4.format(it.value.lastHost) },
-        TableColumn<SubnetRow>("hosts", stringResource(Res.string.tools_hosts), null, widest = "4294967294") { it.value.usableHosts.toString() },
+        TableColumn<SubnetRow>("first", stringResource(if (allAddresses) Res.string.tools_b_first_address else Res.string.tools_first_host), null, widest = "255.255.255.255") {
+            Ipv4.format(if (allAddresses) it.value.network else it.value.firstHost)
+        },
+        TableColumn<SubnetRow>("last", stringResource(if (allAddresses) Res.string.tools_b_last_address else Res.string.tools_last_host), null, widest = "255.255.255.255") {
+            Ipv4.format(if (allAddresses) it.value.broadcast else it.value.lastHost)
+        },
+        TableColumn<SubnetRow>("hosts", stringResource(if (allAddresses) Res.string.tools_addresses else Res.string.tools_hosts), null, widest = "4294967296") {
+            (if (allAddresses) it.value.totalAddresses else it.value.usableHosts).toString()
+        },
         TableColumn<SubnetRow>("mask", stringResource(Res.string.tools_netmask), null, widest = "255.255.255.255") { Ipv4.format(it.value.mask) },
     )
     DataTable(
@@ -184,6 +222,7 @@ private fun SubnetTable(subnets: List<Ipv4Subnet>, tag: String, needs: List<Int>
         columns = columns,
         key = { it.index },
         detail = LocalCompact.current,
+        collapseDetails = false,
         modifier = Modifier.fillMaxWidth().height(TableHeight).testTag(tag),
     )
 }

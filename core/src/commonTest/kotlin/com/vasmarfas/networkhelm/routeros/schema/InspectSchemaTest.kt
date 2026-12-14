@@ -67,6 +67,17 @@ class InspectSchemaTest {
     )
 
     @Test
+    fun checkingSeveralButtonsOnlyReadsTheParentOnceWithoutAskingForPrint() = runTest {
+        val router = Router(mapOf("child:system,resource,irq" to child("self dir irq", "child cmd print", "child dir rps")), takes = 5)
+        val schema = InspectSchema(router, MemorySchemaCache(), "7.26")
+        val found = listOf("rps", "print", "absent").map { name ->
+            async { schema.has(MenuPath.parse("system/resource/irq/$name")) }
+        }.awaitAll()
+        assertEquals(listOf(true, true, false), found)
+        assertEquals(listOf("child:system,resource,irq"), router.asked)
+    }
+
+    @Test
     fun anAnswerCutShortIsNotKeptAndTheMenuIsAskedForAgain() = runTest {
         val cache = MemorySchemaCache()
         val btest = "child:tool,bandwidth-test"
@@ -616,6 +627,24 @@ class InspectSchemaTest {
         schema.describe(MenuPath.parse("interface/vlan"))
         schema.flush()
         assertEquals(1, saved.size, "nothing new to write")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun answersArrivingDuringAWriteAreSavedOnTheNextTurn() = runTest {
+        val saved = mutableListOf<Int>()
+        val cache = object : SchemaCache by MemorySchemaCache() {
+            override suspend fun store(build: String, answers: Map<String, List<Map<String, String>>>) {
+                saved += answers.size
+                delay(500)
+            }
+        }
+        val schema = InspectSchema(Router(vlan), cache, "7.26", backgroundScope)
+        schema.remember("one", emptyList())
+        advanceTimeBy(2100)
+        schema.remember("two", emptyList())
+        advanceTimeBy(3000)
+        assertEquals(listOf(1, 2), saved)
     }
 
     @Test

@@ -30,6 +30,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -57,6 +58,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -76,6 +78,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -90,10 +93,11 @@ import com.composeunstyled.Text
 import com.composeunstyled.UnstyledButton
 import com.composeunstyled.UnstyledDropdownMenu
 import com.composeunstyled.UnstyledIcon
+import com.vasmarfas.networkhelm.ui.theme.EvaButton
 import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import com.vasmarfas.networkhelm.ui.theme.contrast
-import com.vasmarfas.networkhelm.ui.theme.lit
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import com.vasmarfas.networkhelm.ui.theme.on
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -112,10 +116,11 @@ import networkhelm.app.shared.generated.resources.tabs_later
 fun <T> Segments(value: T, choices: List<T>, label: @Composable (T) -> String, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
     val palette = Theme.palette
     val material = Theme.material
-    val shape = if (material) RoundedCornerShape(50) else RoundedCornerShape(Theme.metrics.radius)
-    val edge = if (material) palette.faint else palette.line
+    val eva = evangelionActive()
+    val shape = buttonShape()
+    val edge = if (material) palette.faint else if (eva) palette.accent else palette.line
     val least = touchTarget ?: 0.dp
-    Row(modifier.height(Theme.metrics.control).clip(shape).border(1.dp, edge, shape)) {
+    Row(modifier.height(Theme.metrics.control).clip(shape).border(if (eva) 1.5.dp else 1.dp, edge, shape)) {
         choices.forEachIndexed { index, choice ->
             val chosen = choice == value
             if (index > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(edge))
@@ -132,8 +137,8 @@ fun <T> Segments(value: T, choices: List<T>, label: @Composable (T) -> String, o
                 DisableSelection {
                     Text(
                         label(choice),
-                        style = if (material) Theme.type.strong else LocalTextStyle.current,
-                        color = if (chosen && !material) palette.on(palette.accent) else palette.text,
+                        style = if (material || eva) Theme.type.strong else LocalTextStyle.current,
+                        color = if (chosen && !material) palette.on(palette.accent) else if (eva) palette.accent else palette.text,
                         singleLine = true,
                     )
                 }
@@ -147,23 +152,25 @@ fun <T> Radios(value: T, choices: List<T>, label: @Composable (T) -> String, onS
     val palette = Theme.palette
     val dot = if (Theme.classic) palette.text else palette.accent
     val material = Theme.material
-    val edge = if (material) palette.muted else palette.line
+    val eva = evangelionActive()
+    val shape = if (eva) RectangleShape else CircleShape
+    val edge = if (material) palette.muted else if (eva) palette.accent else palette.line
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         for (choice in choices) {
             val chosen = choice == value
             Row(
-                Modifier.height(Theme.metrics.control).selectable(selected = chosen, interactionSource = null, indication = null, role = Role.RadioButton, onClick = { onSelect(choice) }).hand(),
+                Modifier.height(Theme.metrics.control).selectable(selected = chosen, interactionSource = null, indication = if (eva) LocalIndication.current else null, role = Role.RadioButton, onClick = { onSelect(choice) }).hand(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (material) 8.dp else 5.dp),
             ) {
                 Box(
-                    Modifier.size(if (material) 20.dp else 16.dp).clip(CircleShape).background(palette.surface)
-                        .border(if (material) 2.dp else 1.dp, (if (chosen && !Theme.classic) palette.accent else edge).eased(), CircleShape),
+                    Modifier.size(if (material) 20.dp else if (eva) 18.dp else 16.dp).clip(shape).background(if (eva) palette.workspace else palette.surface)
+                        .border(if (material) 2.dp else if (eva) 1.5.dp else 1.dp, (if (chosen && !Theme.classic) palette.accent else edge).eased(), shape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (chosen) Box(Modifier.size(if (material) 10.dp else 8.dp).clip(CircleShape).background(dot))
+                    if (chosen) Box(Modifier.size(if (material) 10.dp else 8.dp).clip(shape).background(dot))
                 }
-                DisableSelection { Text(label(choice), color = palette.text, singleLine = true) }
+                DisableSelection { Text(label(choice), color = if (eva && chosen) palette.accent else palette.text, singleLine = true) }
             }
         }
     }
@@ -261,10 +268,26 @@ fun <T> Select(
     apart: (T) -> Boolean = { false },
     aside: (T) -> String? = { null },
 ) {
+    LazySelect(value, { choices }, label, onSelect, modifier, dimmed, hint, apart, aside)
+}
+
+@Composable
+internal fun <T> LazySelect(
+    value: T,
+    choices: @Composable () -> List<T>,
+    label: @Composable (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier,
+    dimmed: (T) -> Boolean = { false },
+    hint: @Composable (T) -> String? = { null },
+    apart: (T) -> Boolean = { false },
+    aside: (T) -> String? = { null },
+) {
     var expanded by remember { mutableStateOf(false) }
     val palette = Theme.palette
     val material = Theme.material
-    val shape = RoundedCornerShape(Theme.metrics.radius)
+    val eva = evangelionActive()
+    val shape = if (eva) EvaButton else RoundedCornerShape(Theme.metrics.radius)
     // the focus colours the frame, as in a text field: the overlay of the theme would grey the box as if it were read only
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
@@ -274,7 +297,7 @@ fun <T> Select(
         onExpandedChange = { expanded = it },
         modifier = modifier,
         panel = {
-            ChoiceList(choices, value, label, { choice ->
+            ChoiceList(choices(), value, label, { choice ->
                 onSelect(choice)
                 expanded = false
             }, dimmed, hint, apart, aside)
@@ -285,11 +308,15 @@ fun <T> Select(
                 interactionSource = interactions,
                 contentPadding = PaddingValues(start = if (material) 10.dp else 8.dp, end = if (material) 8.dp else 6.dp),
                 modifier = Modifier.height(Theme.metrics.control).clip(shape).background(if (hovered) palette.raised else palette.surface)
-                    .border(if (material && focused) 2.dp else 1.dp, if (focused) palette.accent else if (material) palette.faint else palette.line, shape).hand(),
+                    .border(if ((material || eva) && focused) 2.dp else if (eva) 1.5.dp else 1.dp,
+                        if (focused && eva) palette.text else if (focused || eva) palette.accent else if (material) palette.faint else palette.line, shape).hand(),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DisableSelection { Text(label(value), Modifier.weight(1f), color = if (dimmed(value)) palette.faint else palette.text, singleLine = true, overflow = TextOverflow.Ellipsis) }
-                    UnstyledIcon(Lucide.ChevronDown, null, Modifier.size(14.dp), tint = palette.muted)
+                    DisableSelection {
+                        Text(label(value), Modifier.weight(1f), color = if (dimmed(value)) palette.faint else palette.text,
+                            style = if (eva) Theme.type.strong else LocalTextStyle.current, singleLine = true, overflow = TextOverflow.Ellipsis)
+                    }
+                    UnstyledIcon(Lucide.ChevronDown, null, Modifier.size(14.dp), tint = if (eva) palette.accent else palette.muted)
                 }
             }
         },
@@ -404,8 +431,14 @@ fun TabStrip(
     val classic = Theme.classic
     val material = Theme.material
     val boxed = !classic && (titleText != null || under != null)
-    val chosenBox = under ?: palette.raised
-    val otherBox = if (titleText != null) palette.surface else palette.line
+    val eva = evangelionActive()
+    val modern = !classic && !material && !eva
+    val chosenBox = when {
+        eva -> palette.accent
+        modern -> palette.selection
+        else -> under ?: palette.raised
+    }
+    val otherBox = if (eva || titleText != null) palette.surface else palette.line
     var shift by remember { mutableStateOf(false) }
     val select by rememberUpdatedState(onSelect)
     val tabMenu by rememberUpdatedState(menu)
@@ -445,7 +478,11 @@ fun TabStrip(
         return (0 until ends).count { it != index && edges[it * 2] + edges[it * 2 + 1] / 2f < middle }
     }
     val spacing = with(LocalDensity.current) { (if (boxed) 2.dp else 0.dp).toPx() }
-    val tabShape = RoundedCornerShape(topStart = Theme.metrics.radius, topEnd = Theme.metrics.radius)
+    val tabShape = when {
+        classic -> CutCornerShape(topStart = 3.dp, topEnd = 3.dp)
+        eva -> RectangleShape
+        else -> RoundedCornerShape(topStart = Theme.metrics.radius, topEnd = Theme.metrics.radius)
+    }
     Row(modifier.height(Theme.metrics.toolbar).then(if (boxed && titleText == null) Modifier.padding(start = 4.dp) else Modifier)) {
         if (titleText != null) {
             TabList(titles, selected) { index ->
@@ -555,7 +592,13 @@ fun TabStrip(
                             }
                         }
                         .then(if (classic && !active) Modifier.padding(top = 2.dp) else Modifier)
-                        .then(if (boxed) Modifier.padding(top = 4.dp).clip(tabShape).background(if (active) chosenBox else otherBox) else Modifier)
+                        .then(when {
+                            eva -> Modifier.background(if (active) chosenBox else otherBox)
+                            classic -> Modifier.clip(tabShape).background(if (active) palette.raised else palette.tab ?: palette.raised)
+                            boxed -> Modifier.padding(top = 4.dp).clip(tabShape).background(if (active) chosenBox else otherBox)
+                            modern && active -> Modifier.clip(tabShape).background(chosenBox)
+                            else -> Modifier
+                        })
                         .selectable(selected = active, interactionSource = null, indication = LocalIndication.current, role = Role.Tab, onClick = {
                             if (shift && onAdd != null) onAdd(index) else onSelect(index)
                             scope.launch { places[index].bringIntoView() }
@@ -564,32 +607,54 @@ fun TabStrip(
                         .drawBehind {
                             if (classic) {
                                 val px = 1.dp.toPx()
-                                if (!active) drawRect(palette.tab ?: palette.raised)
-                                drawLine(palette.line, Offset(px / 2, 0f), Offset(px / 2, size.height), px)
-                                drawLine(palette.line, Offset(0f, px / 2), Offset(size.width, px / 2), px)
-                                drawLine(palette.line, Offset(size.width - px / 2, 0f), Offset(size.width - px / 2, size.height), px)
-                                drawLine(palette.lit, Offset(px * 1.5f, px), Offset(px * 1.5f, size.height), px)
+                                val cut = 3 * px
+                                val cap = if (active) palette.accent else palette.line
+                                drawLine(palette.line, Offset(px / 2, cut), Offset(px / 2, size.height), px)
+                                drawLine(palette.line, Offset(size.width - px / 2, cut), Offset(size.width - px / 2, size.height), px)
+                                drawLine(cap, Offset(0f, cut + px / 2), Offset(cut, px / 2), px)
+                                drawLine(cap, Offset(size.width, cut + px / 2), Offset(size.width - cut, px / 2), px)
+                                drawRect(cap, size = Size(size.width, if (active) 2 * px else px))
                                 if (!active) drawLine(palette.line, Offset(0f, size.height - px / 2), Offset(size.width, size.height - px / 2), px)
                             } else if (material) {
                                 val thick = 3.dp.toPx()
                                 val inset = if (boxed) 0f else 12.dp.toPx()
                                 val width = (size.width - inset * 2) * mark
                                 drawRoundRect(palette.accent, Offset((size.width - width) / 2, if (boxed) 0f else size.height - thick), Size(width, thick), CornerRadius(thick))
+                            } else if (eva) {
+                                val px = 1.dp.toPx()
+                                drawLine(palette.line, Offset(size.width - px / 2, 0f), Offset(size.width - px / 2, size.height), px)
+                                drawRect(palette.accent, Offset(0f, size.height - px), Size(size.width, px))
                             } else if (active) {
-                                val top = if (boxed) 0f else size.height - 2.dp.toPx()
-                                drawRect(palette.accent, Offset(0f, top), Size(size.width, 2.dp.toPx()))
+                                val thick = 3.dp.toPx()
+                                val top = if (boxed) 0f else size.height - thick
+                                drawRect(palette.accent, Offset(0f, top), Size(size.width, thick))
+                            } else {
+                                val px = 1.dp.toPx()
+                                drawRect(palette.line, Offset(0f, size.height - px), Size(size.width, px))
                             }
                         }
                         .padding(horizontal = if (classic) 6.dp else 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     val tabGround = when {
-                        boxed -> if (active) chosenBox else otherBox
+                        eva || boxed -> if (active) chosenBox else otherBox
+                        modern && active -> chosenBox
                         classic && !active -> palette.tab ?: palette.raised
                         else -> palette.raised
                     }
-                    val color = tabTextColor(palette, active, classic, material, boxed, titleText != null, tabGround)
-                    DisableSelection { Text(title, style = if (active && !classic) Theme.type.strong else Theme.type.body, color = color) }
+                    DisableSelection {
+                        if (eva) {
+                            val ink = if (active) palette.on(chosenBox) else palette.muted
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text((index + 1).toString().padStart(2, '0'), Modifier.clearAndSetSemantics {},
+                                    style = Theme.type.section, color = if (active) ink else palette.accent)
+                                Text(title, style = Theme.type.strong, color = ink, singleLine = true)
+                            }
+                        } else {
+                            val color = tabTextColor(palette, active, classic, material, boxed, titleText != null, tabGround)
+                            Text(title, style = if (active && !classic) Theme.type.strong else Theme.type.body, color = color)
+                        }
+                    }
                     if (menuOf == index) {
                         Box(Modifier.align(Alignment.BottomStart)) {
                             UnstyledDropdownMenu(

@@ -13,13 +13,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.ContinuationInterceptor
+
+private const val FIRST_ROWS = 32
+private const val PAGE_ROWS = 128
 
 class ApiTrapException(val category: Int?, message: String) : Exception(message)
 
@@ -50,9 +52,27 @@ class ApiConnection(
     override fun command(words: List<String>, sent: CompletableDeferred<Unit>?): Flow<ApiReply> =
         exchange(words, sent).filter { it.type == "!re" }
 
-    override suspend fun call(words: List<String>): ApiResult {
-        val replies = exchange(words).toList()
-        return ApiResult(replies.filter { it.type == "!re" }.map { it.attributes }, replies.last().attributes)
+    override suspend fun call(words: List<String>) = read(words, null)
+
+    override suspend fun table(words: List<String>, progress: TableProgress) = read(words, progress).rows
+
+    private suspend fun read(words: List<String>, progress: TableProgress?): ApiResult {
+        val rows = ArrayList<Map<String, String>>()
+        var done = emptyMap<String, String>()
+        var sent = 0
+        exchange(words).collect { reply ->
+            if (reply.type == "!done") {
+                done = reply.attributes
+                return@collect
+            }
+            rows.add(reply.attributes)
+            if (progress != null && (rows.size == FIRST_ROWS || rows.size - sent == PAGE_ROWS)) {
+                if (sent == 0) progress(0, 0, emptyList())
+                progress(rows.size, 0, rows.subList(sent, rows.size).toList())
+                sent = rows.size
+            }
+        }
+        return ApiResult(rows, done)
     }
 
     suspend fun login(user: String, password: String) {

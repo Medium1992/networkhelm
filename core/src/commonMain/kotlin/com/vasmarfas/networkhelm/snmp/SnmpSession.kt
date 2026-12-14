@@ -36,20 +36,20 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
-class SnmpLogin(val host: String, val community: String, val port: Int = 161, val user: SnmpUser? = null)
+class SnmpLogin(val host: String, val community: String, val port: Int = 161, val user: SnmpUser? = null, val swOs: Boolean = false)
 
 suspend fun connectSnmp(login: SnmpLogin): SnmpSession {
     stage(Stage.LoggingIn)
     val client = SnmpClient(openUdp(login.host, login.port), login.community, user = login.user)
     try {
-        return openSnmp(client, login.host, v3 = login.user != null)
+        return openSnmp(client, login.host, v3 = login.user != null, swOs = login.swOs)
     } catch (e: Exception) {
         client.close()
         throw e
     }
 }
 
-internal suspend fun openSnmp(client: SnmpClient, host: String, v3: Boolean): SnmpSession {
+internal suspend fun openSnmp(client: SnmpClient, host: String, v3: Boolean, swOs: Boolean = false): SnmpSession {
     var plain = false
     val system = try {
         client.get(listOf(SYS_NAME, SYS_DESCR))
@@ -60,8 +60,10 @@ internal suspend fun openSnmp(client: SnmpClient, host: String, v3: Boolean): Sn
         client.get(listOf(SYS_DESCR))
     }.associate { it.oid to it.value }
     val board = text(system[SYS_DESCR]).lineSequence().first().take(80)
+    val platform = if (swOs) Platform.SwOs else Platform.Snmp
+    val policies = if (swOs) setOf("read") else setOf("read", "write")
     return SnmpSession(
-        client, DeviceInfo(Platform.Snmp, text(system[SYS_NAME]).ifEmpty { host }, "", "", board, emptySet(), setOf("read", "write")), plain = plain,
+        client, DeviceInfo(platform, text(system[SYS_NAME]).ifEmpty { host }, "", "", board, emptySet(), policies), plain = plain,
         agent = "$host ${text(system[SYS_DESCR])}",
     )
 }
@@ -96,15 +98,19 @@ class SnmpSession(
     // an agent with the 64-bit counters for every interface is not asked the 32-bit ones again, which puts two rows in one answer instead of one
     private var wide = false
 
-    private val mib = MibWindows(client, SnmpMib.standard, WalkBudget(), time, agent)
+    private val swOs = device.platform == Platform.SwOs
+    private val schemas = if (swOs) switchSchemas else standardSchemas
+    private val mib by lazy { MibWindows(client, SnmpMib.standard, WalkBudget(), time, agent) }
 
     // the walk of the agent runs here, once, after the menu of the hand-made windows is shown, and the next login a day long takes it from the store
-    override suspend fun packs(store: TextStore?): List<Pack> = calls { mib.packs(store) }
+    override suspend fun packs(store: TextStore?): List<Pack> = if (swOs) emptyList() else calls { mib.packs(store) }
 
-    override suspend fun forgetStructure() = mib.forget()
+    override suspend fun forgetStructure() {
+        if (!swOs) mib.forget()
+    }
 
     override suspend fun describe(path: MenuPath): MenuSchema = calls {
-        if (path.inMib) return@calls mib.describe(path)
+        if (!swOs && path.inMib) return@calls mib.describe(path)
         val children = schemas.keys.filter { it.parent == path }.map { it.segments.last() } +
             schemas.keys.mapNotNull { it.parent }.filter { it.parent == path && it !in schemas }.map { it.segments.last() }
         val arguments = schemas[path]
@@ -112,7 +118,7 @@ class SnmpSession(
             arguments != null -> {
                 if ((path == NEIGHBOR || path == STORAGE) && read(path).isEmpty()) throw DeviceException(ErrorCategory.MissingItem, "the SNMP agent has no rows of $path")
                 val kind = if (path in settings) NodeKind.Settings else NodeKind.List
-                val written = writes[path].orEmpty()
+                val written = if (swOs) emptySet() else writes[path].orEmpty()
                 val commands = (if (path == INTERFACE) listOf("print", "monitor-traffic") else listOf("print")) + listOfNotNull("set".takeIf { written.isNotEmpty() })
                 MenuSchema(path, kind, emptyList(), commands, arguments.map { Argument(it, if (it == "disabled") ValueType.Flag else ValueType.Text(), readOnly = it !in written) })
             }
@@ -122,18 +128,19 @@ class SnmpSession(
     }
 
     override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
-        if (path !in schemas && !path.inMib) throw DeviceException(ErrorCategory.MissingItem, "SNMP has no $path here")
-        emitAll(polled(if (path.inMib) maxOf(pollInterval, MIB_POLL) else pollInterval) { calls { read(path) }.filter { filter?.matches(it) != false } })
+        if (path !in schemas && (swOs || !path.inMib)) throw DeviceException(ErrorCategory.MissingItem, "SNMP has no $path here")
+        emitAll(polled(if (path.inMib || path == HOSTS) maxOf(pollInterval, MIB_POLL) else pollInterval) { calls { read(path) }.filter { filter?.matches(it) != false } })
     }
 
     override suspend fun get(path: MenuPath, id: String?, properties: List<String>?): Item? = calls { read(path).firstOrNull { id == null || it.id == id } }
 
     override suspend fun count(path: MenuPath, filter: Filter?): Int = calls { read(path).count { filter?.matches(it) != false } }
 
-    override suspend fun add(path: MenuPath, values: Map<String, String>): String = if (path.inMib) calls { mib.add(path, values) } else throw unsupported()
+    override suspend fun add(path: MenuPath, values: Map<String, String>): String = if (!swOs && path.inMib) calls { mib.add(path, values) } else throw unsupported()
 
     // all the changes of one call go in one SET, which an agent applies whole or not at all
     override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) {
+        if (swOs) throw unsupported()
         if (path.inMib) return calls { mib.set(path, id, changes) }
         val written = writes[path] ?: throw unsupported()
         val values = changes.map { (name, value) ->
@@ -151,6 +158,7 @@ class SnmpSession(
     }
 
     override suspend fun remove(path: MenuPath, ids: List<String>) {
+        if (swOs) throw unsupported()
         if (path.inMib) return calls { mib.remove(path, ids) }
         throw unsupported()
     }
@@ -206,8 +214,9 @@ class SnmpSession(
         throw DeviceException(ErrorCategory.ConnectionLost, e.message ?: e::class.simpleName.orEmpty(), e)
     }
 
-    private suspend fun read(path: MenuPath): List<Item> = if (path.inMib) mib.read(path) else when (path) {
+    private suspend fun read(path: MenuPath): List<Item> = if (!swOs && path.inMib) mib.read(path) else when (path.takeIf { it in schemas }) {
         RESOURCE -> listOf(Item("", resource()))
+        HOSTS -> hosts()
         CLOCK -> listOf(Item("", clock()))
         INTERFACE -> interfaces()
         ADDRESS -> addresses().filter { it["address"]?.contains(':') == false }
@@ -219,6 +228,28 @@ class SnmpSession(
         NEIGHBOR -> lldp()
         STORAGE -> storage()
         else -> throw DeviceException(ErrorCategory.MissingItem, "SNMP has no $path here")
+    }
+
+    private suspend fun hosts(): List<Item> {
+        val columns = client.columns(listOf(FDB_PORT, FDB_STATUS, BRIDGE_IF_INDEX))
+        val ports = columns.getValue(FDB_PORT)
+        if (ports.isEmpty()) return emptyList()
+        val names = names()
+        return ports.mapNotNull { (index, value) ->
+            if (index.size != 6 || index.any { it !in 0L..255L }) return@mapNotNull null
+            val mac = hex(ByteArray(6) { index[it].toByte() })
+            val port = number(value)?.takeIf { it > 0 }
+            val status = number(columns.getValue(FDB_STATUS)[index])
+            Item(mac, buildMap {
+                put("mac-address", mac)
+                if (port != null) {
+                    put("bridge-port", "$port")
+                    val id = number(columns.getValue(BRIDGE_IF_INDEX)[listOf(port)])
+                    names[id]?.let { put("on-interface", it) }
+                }
+                if (status != null) put("status", hostStates.getOrElse(status.toInt() - 1) { "$status" })
+            })
+        }
     }
 
     private suspend fun names(): Map<Long, String> {
@@ -233,19 +264,29 @@ class SnmpSession(
 
     // an agent that did not answer the first request is not asked for the objects a community may be unable to write
     private suspend fun scalars(): Map<Oid, SnmpValue> {
+        val uptime = if (swOs) emptyList() else listOf(HR_SYSTEM_UPTIME)
         if (!plain) {
             try {
-                return client.get(listOf(SYS_NAME, SYS_DESCR, SYS_CONTACT, SYS_LOCATION, SYS_OBJECT_ID, SYS_UP_TIME, HR_SYSTEM_UPTIME)).associate { it.oid to it.value }
+                return client.get(listOf(SYS_NAME, SYS_DESCR, SYS_CONTACT, SYS_LOCATION, SYS_OBJECT_ID, SYS_UP_TIME) + uptime).associate { it.oid to it.value }
             } catch (e: DeviceException) {
                 if (e.category != ErrorCategory.ConnectionLost) throw e
             }
         }
-        return client.get(listOf(SYS_DESCR, SYS_OBJECT_ID, SYS_UP_TIME, HR_SYSTEM_UPTIME)).associate { it.oid to it.value }.also { plain = true }
+        return client.get(listOf(SYS_DESCR, SYS_OBJECT_ID, SYS_UP_TIME) + uptime).associate { it.oid to it.value }.also { plain = true }
     }
 
     private suspend fun resource(): Map<String, String> {
         val scalars = scalars()
         val uptime = (scalars[HR_SYSTEM_UPTIME] as? SnmpValue.Number ?: scalars[SYS_UP_TIME] as? SnmpValue.Number)?.value
+        val system = buildMap {
+            put("name", text(scalars[SYS_NAME]))
+            put("description", text(scalars[SYS_DESCR]))
+            put("contact", text(scalars[SYS_CONTACT]))
+            put("location", text(scalars[SYS_LOCATION]))
+            put("object-id", text(scalars[SYS_OBJECT_ID]))
+            uptime?.let { put("uptime", duration(it / 100)) }
+        }
+        if (swOs) return system
         val storage = client.columns(listOf(HR_STORAGE_TYPE, HR_STORAGE_DESCR, HR_STORAGE_UNITS, HR_STORAGE_SIZE, HR_STORAGE_USED))
         val memory = storage.getValue(HR_STORAGE_TYPE).filterValues { (it as? SnmpValue.Id)?.oid == HR_STORAGE_RAM }.keys.firstOrNull()
         val available = storage.getValue(HR_STORAGE_DESCR).filterValues { text(it) == "Available memory" }.keys.firstOrNull()
@@ -257,12 +298,7 @@ class SnmpSession(
         val total = bytes(HR_STORAGE_SIZE, memory)
         val free = bytes(HR_STORAGE_SIZE, available) ?: total?.let { it - (bytes(HR_STORAGE_USED, memory) ?: 0) }
         return buildMap {
-            put("name", text(scalars[SYS_NAME]))
-            put("description", text(scalars[SYS_DESCR]))
-            put("contact", text(scalars[SYS_CONTACT]))
-            put("location", text(scalars[SYS_LOCATION]))
-            put("object-id", text(scalars[SYS_OBJECT_ID]))
-            uptime?.let { put("uptime", duration(it / 100)) }
+            putAll(system)
             load()?.let { put("cpu-load", "$it") }
             total?.let { put("total-memory", "$it") }
             free?.let { put("free-memory", "$it") }
@@ -491,6 +527,8 @@ class SnmpSession(
         val ARP = MenuPath.parse("ip/arp")
         val NEIGHBOR6 = MenuPath.parse("ipv6/neighbor")
         val NEIGHBOR = MenuPath.parse("ip/neighbor")
+        val HOSTS = MenuPath.parse("interface/bridge/host")
+        val hostStates = listOf("other", "invalid", "learned", "self", "management")
         val STORAGE = MenuPath.parse("system/storage")
 
         val settings = setOf(RESOURCE, CLOCK)
@@ -500,8 +538,9 @@ class SnmpSession(
 
         val writes = mapOf(INTERFACE to setOf("disabled", "comment"), RESOURCE to setOf("name", "contact", "location"))
 
-        val schemas = mapOf(
-            RESOURCE to listOf("name", "description", "contact", "location", "object-id", "uptime", "cpu-load", "total-memory", "free-memory"),
+        val systemFields = listOf("name", "description", "contact", "location", "object-id", "uptime")
+        val standardSchemas = mapOf(
+            RESOURCE to systemFields + listOf("cpu-load", "total-memory", "free-memory"),
             CLOCK to listOf("date", "time"),
             INTERFACE to listOf(
                 "name", "type", "mtu", "mac-address", "speed", "status", "running", "disabled", "comment", "description",
@@ -515,6 +554,11 @@ class SnmpSession(
             NEIGHBOR6 to listOf("address", "mac-address", "interface", "type", "status", "dynamic", "complete"),
             NEIGHBOR to listOf("interface", "identity", "address", "mac-address", "chassis-id", "interface-name", "port-description", "system-description"),
             STORAGE to listOf("description", "type", "size", "used", "free"),
+        )
+        val switchSchemas = mapOf(
+            RESOURCE to systemFields,
+            INTERFACE to standardSchemas.getValue(INTERFACE),
+            HOSTS to listOf("mac-address", "on-interface", "bridge-port", "status"),
         )
     }
 }
@@ -639,6 +683,9 @@ private val IF_OUT_OCTETS = oid("1.3.6.1.2.1.2.2.1.16")
 private val IF_OUT_UCAST = oid("1.3.6.1.2.1.2.2.1.17")
 private val IF_OUT_DISCARDS = oid("1.3.6.1.2.1.2.2.1.19")
 private val IF_OUT_ERRORS = oid("1.3.6.1.2.1.2.2.1.20")
+private val BRIDGE_IF_INDEX = oid("1.3.6.1.2.1.17.1.4.1.2")
+private val FDB_PORT = oid("1.3.6.1.2.1.17.4.3.1.2")
+private val FDB_STATUS = oid("1.3.6.1.2.1.17.4.3.1.3")
 private val IF_NAME = oid("1.3.6.1.2.1.31.1.1.1.1")
 private val IF_HC_IN_OCTETS = oid("1.3.6.1.2.1.31.1.1.1.6")
 private val IF_HC_IN_UCAST = oid("1.3.6.1.2.1.31.1.1.1.7")

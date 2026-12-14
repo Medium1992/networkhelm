@@ -79,22 +79,19 @@ internal fun trap(message: String): ApiTrapException {
     return ApiTrapException(category, message)
 }
 
-internal fun rows(text: String): List<Map<String, String>> {
+internal fun rows(text: String, onRedundantPlain: (() -> Unit)? = null): List<Map<String, String>> {
     val tables = text.lines().filter { it.isNotBlank() }.map(::table).ifEmpty { listOf(table(text)) }
     if (tables.size == 1) return tables.single()
+    if (onRedundantPlain != null) {
+        val detail = tables[1].associateBy { it[".id"] }
+        val plain = tables.first()
+        if (plain.isNotEmpty() && plain.all { row -> detail[row[".id"]]?.keys?.containsAll(row.keys) == true }) onRedundantPlain()
+    }
     val joined = LinkedHashMap<String, MutableMap<String, String>>()
     for (table in tables) table.forEachIndexed { at, row ->
         joined.getOrPut(row[".id"] ?: "#$at") { LinkedHashMap() }.putAll(row)
     }
     return joined.values.toList()
-}
-
-// the first table is the plain view, the second detail
-internal fun plainAddsNothing(text: String): Boolean {
-    val tables = text.lines().filter { it.isNotBlank() }.map(::table)
-    val detail = tables.getOrNull(1)?.associateBy { it[".id"] } ?: return false
-    val plain = tables.first().filter { it[".id"] in detail }
-    return plain.isNotEmpty() && plain.all { row -> detail.getValue(row[".id"]).keys.containsAll(row.keys) }
 }
 
 private fun table(text: String): List<Map<String, String>> = when (val json = Json.parseToJsonElement(text.trim())) {
@@ -114,7 +111,7 @@ internal fun text(json: JsonElement): String? = when (json) {
     is JsonObject -> json.toString()
     is JsonPrimitive -> when {
         json.isString -> sinceEpoch(unmapped(json.content))
-        '.' in json.content && json.content.toDoubleOrNull() != null -> json.content.trimEnd('0').trimEnd('.')
+        '.' in json.content && !json.content.contains('e', ignoreCase = true) && json.content.toDoubleOrNull() != null -> json.content.trimEnd('0').trimEnd('.')
         else -> json.content
     }
 }
@@ -122,9 +119,9 @@ internal fun text(json: JsonElement): String? = when (json) {
 // each number of a list divided by the scale, the fraction without its trailing zeros: 2412500 under 1000 is 2412.5
 internal fun unscaled(value: String, scale: Int): String = value.split(',').joinToString(",") { part ->
     val number = part.toLongOrNull() ?: return@joinToString part
-    val whole = if (number < 0) -number else number
-    val fraction = (whole % scale).toString().padStart(scale.toString().length - 1, '0').trimEnd('0')
-    (if (number < 0) "-" else "") + (whole / scale) + if (fraction.isEmpty()) "" else ".$fraction"
+    val fraction = (number % scale).toString().removePrefix("-").padStart(scale.toString().length - 1, '0').trimEnd('0')
+    val sign = if (number < 0 && number / scale == 0L) "-" else ""
+    sign + (number / scale) + if (fraction.isEmpty()) "" else ".$fraction"
 }
 
 // :put writes the elements of an array one after another, each starting where a key comes again

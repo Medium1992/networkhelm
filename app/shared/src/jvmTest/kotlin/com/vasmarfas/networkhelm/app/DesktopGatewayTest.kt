@@ -132,12 +132,14 @@ class DesktopGatewayTest {
     }
 
     @Test
-    fun theBrowserNeitherReadsNorChangesTheKeysOfSynchronisation() = runBlocking {
+    fun localKeysAreNotAvailableToTheGateway() = runBlocking {
         val store = DesktopStore(storage, secrets, FileGatewayStore(gatewayHome, Master(ByteArray(32)).sealing))
-        secrets.put("sync/key", "rd-test-key")
-        assertNull(store.secret("sync/key"))
-        assertFailsWith<DeviceException> { store.keep("sync/key", "rd-test-other") }
-        assertFailsWith<DeviceException> { store.forget("sync/key") }
-        assertEquals("rd-test-key", secrets.get("sync/key"))
+        for (key in listOf("sync/key", MODEL_PROFILES, PLAN_SECRETS + "session")) {
+            secrets.put(key, "rd-test-key")
+            assertNull(store.secret(key))
+            assertFailsWith<DeviceException> { store.keep(key, "rd-test-other") }
+            assertFailsWith<DeviceException> { store.forget(key) }
+            assertEquals("rd-test-key", secrets.get(key))
+        }
     }
 }

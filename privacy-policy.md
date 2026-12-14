@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 3 December 2026
+Last updated: 13 December 2026
 
 NetworkHelm is a client for managing network routers: MikroTik RouterOS, OpenWrt and its derivatives, OPNsense, pfSense, VyOS, Keenetic and Netcraze, plain Linux hosts over SSH, and devices that answer SNMP, UPnP or TR-064. This policy covers the desktop apps for Windows, macOS and Linux, the Android and iOS apps, and the browser gateway that the desktop app or the separate gateway server provides.
 
@@ -10,11 +10,21 @@ The app has no account with the developer, no analytics, no crash reporting, no 
 
 ## Connections the app makes
 
-Apart from the check for a new version, the list of changes of a RouterOS version and synchronisation, all described below, the app connects only to the addresses you enter or pick, and only by the protocol you choose for each of them: the RouterOS API, API-SSL and REST, SSH and SFTP, the ubus interface of OpenWrt over SSH or HTTP, the REST APIs of OPNsense, pfSense and VyOS, RCI of Keenetic, SNMP v2c, UPnP and TR-064. When you route a connection through another router ("Via"), the app opens an SSH tunnel through that router. Your login, the commands you run and the configuration you read or change travel between your device and your routers only.
+For device management the app connects to the addresses you enter or pick over the protocol you choose. This includes TCP 8291, MAC-Telnet, the RouterOS API, API-SSL and REST, SSH and SFTP, the ubus interface of OpenWrt over SSH or HTTP, the REST APIs of OPNsense, pfSense and VyOS, RCI of Keenetic, SNMP v2c, UPnP and TR-064. When you route a connection through another router ("Via"), the app opens an SSH tunnel through that router. Device monitoring and group operations can open background connections to saved devices even when their tabs are closed.
 
 Some protocols the app offers are not encrypted (the RouterOS API on port 8728, REST and ubus over HTTP, RCI over HTTP, SNMP v2c, UPnP). The app marks them in the connection window and in the main window. Over such a protocol the password and every value can be read by anyone on the network path.
 
 Discovery of routers on the local network listens for MikroTik Neighbor Discovery (MNDP) broadcasts. The subnet scan, which you start yourself, opens a TCP connection to the ports of the supported protocols on each address of the subnet you choose and closes it at once, without a login.
+
+## Optional assistant
+
+Each selected service receives your message, instructions, relevant excerpts of attached documents and up to eight earlier exchanges. Each MAGI participant gets its own conversation history. The advisor has no device access. Other modes can send resource usage, interface names, types, counters, platform information and tool results. New device chats default to diagnostics with configuration sharing on the current tab. You can disable these options before sending a message. Enabling All tabs shares open device names and allows queries on those devices. Configuration sharing adds addresses, routes, DNS records, connection details and firewall rule fields. Diagnostic probes run from the device to a single domain or IP you supply or confirm. Automatic mode can apply changes on the current tab without asking for each one. Avoid including passwords and other secrets in messages or reference files.
+
+When platform reference is on, the app requests documentation pages related to your question. Platform reference and MCP search through Context7 on supported platforms start enabled and can be disabled. The MCP server receives a preset documentation topic and platform. These requests do not include chat messages or device configuration. Retrieved excerpts can be sent to the selected model providers.
+
+The app keeps up to 24 chats in the local encrypted store where available. History contains questions and model answers, which can include details repeated by a model. Raw tool results and permission grants are excluded. History stays in memory in the browser or when encrypted storage is unavailable. You can delete individual chats or start a temporary chat before sending a message. The app saves profiles and API keys in the local secrets store. Browser sign-in opens the provider's website and returns to a temporary local address. The app stores the account label, registration and tokens separately for each profile. Signing out clears local tokens and keeps the registration for the next sign-in. If remote revocation cannot be confirmed, disconnect the app in the provider's account settings.
+
+If you select a local command line client, it receives the request and uses its own account and settings. The service or command line client you choose may keep its own logs and history. Its privacy policy applies to the data you send.
 
 ## Check for a new version
 

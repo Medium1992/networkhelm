@@ -246,7 +246,13 @@ class NativeEncodeTest {
         for (kind in NATIVE_WRITABLE_KINDS) {
             val names = mapOf(1L to "1")
             val sample = samples[kind] ?: if (kind == "string" || kind == "script" || kind == "multistring") "a" else "1"
-            val shaped = if (kind == "multi") PackNativeField("x", 0x10, kind, letter = "M", parts = listOf(field("number", "u")), writable = true) else field(kind, letters[kind] ?: "u", names = names)
+            val shaped = when (kind) {
+                "multi", "tags" -> {
+                    val part = if (kind == "tags") field("string", "s") else field("number", "u")
+                    PackNativeField("x", 0x10, kind, letter = "M", parts = listOf(part), writable = true)
+                }
+                else -> field(kind, letters[kind] ?: "u", names = names)
+            }
             assertTrue(encoded(shaped, sample, null).isNotEmpty(), kind)
         }
     }
@@ -284,6 +290,19 @@ class NativeEncodeTest {
         assertEquals(listOf(0x1A8 to M2Value.Bool(true), 0x45 to M2Value.U32(3), 0x47 to M2Value.U32(1)), encoded(nth, "3 1", null))
         assertEquals(listOf(0x1A8 to M2Value.Bool(false)), encoded(nth, "", null))
         assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { encoded(nth, "3", null) }.category)
+    }
+
+    @Test
+    fun aRateTakesBothNamedAndNumericPeriodsInsideTheTuple() {
+        val rate = PackNativeField("rate", 54, "unit", letter = "u")
+        val names = PackNativeField("period", 57, "enm", mapOf(1L to "sec", 60L to "min"), letter = "u")
+        val seconds = PackNativeField("period", 57, "number", letter = "u")
+        val period = PackNativeField("period", 57, "union", members = listOf(names, seconds))
+        val tuple = PackNativeField("rate", -1, "tuple", parts = listOf(rate, period), writable = true)
+        assertEquals(listOf(54 to M2Value.U32(31), 57 to M2Value.U32(60)), encoded(tuple, "31 min", null))
+        assertEquals(listOf(54 to M2Value.U32(31), 57 to M2Value.U32(23)), encoded(tuple, "31 23", null))
+        assertEquals(listOf(54 to M2Value.U32(0), 57 to M2Value.U32(0)), encoded(tuple, null, null))
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { encoded(tuple, "31 bad", null) }.category)
     }
 
     @Test

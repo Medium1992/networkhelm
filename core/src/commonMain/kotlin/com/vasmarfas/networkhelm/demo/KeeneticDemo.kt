@@ -178,7 +178,7 @@ internal fun keeneticDemo(): DemoSession = demoSession(
         row(".id=WifiMaster1/AccessPoint0", "name=WifiMaster1/AccessPoint0", "interface-name=AccessPoint_5G", "type=AccessPoint", "description=Wi-Fi access point", "link=up", "state=up", "mac=00:00:5e:00:53:75", "mtu=1500", "ssid=Demo-5", "uptime=8d19h")
         row(".id=Wireguard0", "name=Wireguard0", "interface-name=Wireguard0", "type=Wireguard", "description=Office", "link=up", "state=up", "mtu=1420", "address=10.8.0.2", "mask=255.255.255.0", "uptime=1d2h")
     }
-    command("interface/monitor-traffic", text("interface"), run = ::monitorTraffic)
+    trafficMonitor("PPPoE0")
     list("show/ipv6/addresses", writable = false) {
         row("address=2001:db8:10::1", "prefix-length=64", "interface=Bridge0", "proto=SLAAC", "valid-lifetime=infinite")
         row("address=fe80::200:5eff:fe00:5372", "prefix-length=64", "interface=Bridge0", "proto=KERNEL", "valid-lifetime=infinite")

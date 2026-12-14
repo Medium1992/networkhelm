@@ -104,6 +104,36 @@ class WindowKindsTest {
     }
 
     @Test
+    fun nativeDnsUnitsStayOutsideTheEditorAndOutOfTheUpdate() = runDesktopComposeUiTest(1100, 700) {
+        val dns = MenuPath.parse("ip/dns")
+        val fields = listOf(
+            Argument("query-server-timeout", ValueType.Decimal(unit = "s")),
+            Argument("cache-size", ValueType.Integer(unit = "KiB"), default = "2048 KiB"),
+        )
+        val schema = MenuSchema(dns, NodeKind.Settings, emptyList(), listOf("print", "set"), fields)
+        val settings = Item("", mapOf("query-server-timeout" to "2 s", "cache-size" to "2048 KiB", "cache-used" to "40 KiB"))
+        val router = FakeRouter(mapOf(dns.toString() to listOf(settings)), schemas = mapOf(dns.toString() to schema))
+        show(router, MenuEntry("DNS", dns.toString()))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("40 KiB")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("gauge-cache-used").assertExists()
+        val size = onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("field-cache-size")))
+        val timeout = onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("field-query-server-timeout")))
+        size.assertTextEquals("2048")
+        timeout.assertTextEquals("2")
+        size.performTextReplacement(" 4096 KiB ")
+        waitForIdle()
+        size.assertTextEquals("4096")
+        size.performTextReplacement("2048")
+        waitForIdle()
+        onNodeWithText("Apply").assertIsNotEnabled()
+        timeout.performTextReplacement(" 1.5 s ")
+        waitForIdle()
+        onNodeWithText("Apply").performClick()
+        waitUntil(timeoutMillis = 5_000) { router.changed.isNotEmpty() }
+        assertEquals(mapOf("query-server-timeout" to "1.5"), router.changed.single().second)
+    }
+
+    @Test
     fun aLinkToAMenuTheRouterLacksIsNotOffered() = runDesktopComposeUiTest(1100, 700) {
         val dns = MenuPath.parse("ip/dns")
         val schema = MenuSchema(dns, NodeKind.Settings, emptyList(), listOf("print", "set"), listOf(Argument("servers", ValueType.Text())))
@@ -515,6 +545,31 @@ class WindowKindsTest {
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Ping To")).fetchSemanticsNodes().isNotEmpty() && onAllNodes(hasText("Sent: 3")).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    @Test
+    fun pingOnRouterOs6RunsAtTheRootAndKeepsThePacketSizeSeparateFromTheReplySize() = runDesktopComposeUiTest(1100, 700) {
+        val ping = MenuPath.parse("ping")
+        val schema = MenuSchema(
+            ping, NodeKind.Command, emptyList(), emptyList(),
+            listOf(
+                Argument("address", ValueType.Text()), Argument("arp-ping", ValueType.YesNo),
+                Argument("count", ValueType.Integer(1, 100)), Argument("interval", ValueType.Time), Argument("size", ValueType.Integer(28, 65535)),
+            ),
+        )
+        val reply = Item("", mapOf("seq" to "0", "host" to "127.0.0.1", "size" to "56", "sent" to "1", "received" to "1"))
+        val router = FakeRouter(schemas = mapOf("ping" to schema), output = mapOf("ping" to listOf(reply)), version = "6.49.23")
+        show(router, MenuEntry("Ping", "ping"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Ping To")).fetchSemanticsNodes().isNotEmpty() }
+        for (name in listOf("ARP Ping", "Packet Count", "Timeout (ms)")) assertTrue(onAllNodes(hasText(name)).fetchSemanticsNodes().isNotEmpty(), name)
+        lines("address").onLast().performTextInput("127.0.0.1")
+        lines("interval").onLast().performTextReplacement("200")
+        onNodeWithText("Start").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Sent: 1")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("ping" to mapOf("address" to "127.0.0.1", "interval" to "200ms"), router.ran.single())
+        assertTrue(onAllNodes(hasText("Reply Size")).fetchSemanticsNodes().isNotEmpty())
+        onNodeWithText("Advanced").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Packet Size")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
     // export-certificate takes file-name only since 6.43
     @Test
     fun aCommandShowsTheSectionOfItsRelease() = runDesktopComposeUiTest(1100, 700) {
@@ -762,10 +817,14 @@ class WindowKindsTest {
     }
 
     @Test
-    fun aMenuTheRouterLacksSaysSo() = runDesktopComposeUiTest(1100, 700) {
+    fun aMenuTheRouterLacksSaysSo() = runDesktopComposeUiTest(360, 780) {
         show(FakeRouter(lacking = setOf("interface/vxlan")), MenuEntry("VXLAN", "interface/vxlan"))
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("This router has no /interface vxlan", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(onAllNodes(hasText("no such command prefix", substring = true)).fetchSemanticsNodes().isEmpty())
+        val layouts = mutableListOf<TextLayoutResult>()
+        val _ = onNodeWithTag("problem").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertTrue(layouts.single().lineCount > 1)
+        assertFalse(layouts.single().hasVisualOverflow)
     }
 
     @Test

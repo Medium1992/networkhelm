@@ -4,6 +4,7 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.DeviceInfo
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.routeros.RouterOsSession
+import com.vasmarfas.networkhelm.routeros.RouterOsVersion
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 import com.vasmarfas.networkhelm.routeros.schema.SchemaCache
 import com.vasmarfas.networkhelm.session.NativeSide
@@ -74,6 +75,14 @@ suspend fun connectRouterOsKnown(
             null
         }
     } ?: return null
+    val version = try {
+        RouterOsVersion.parse(saved.version)
+    } catch (e: NumberFormatException) {
+        null
+    } ?: return null
+    if (saved.platform != Platform.RouterOs || version.major !in 6..7) return null
+    val expected = if (version >= SERIALIZING) Dialect.Serialize else Dialect.Classic
+    if (saved.dialect != expected) return null
     if (clock.now() - Instant.fromEpochMilliseconds(saved.at) >= KEPT) return null
     stage(Stage.Device)
     val mark = native.mark(port) ?: return null

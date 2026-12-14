@@ -32,12 +32,14 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.install
 import io.ktor.server.engine.applicationEnvironment
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.engine.sslConnector
 import io.ktor.server.http.content.CompressedFileType
 import io.ktor.server.http.content.StaticContentConfig
+import io.ktor.server.http.content.staticFileSystem
 import io.ktor.server.http.content.staticFiles
 import io.ktor.server.http.content.staticResources
 import io.ktor.server.netty.Netty
@@ -72,6 +74,7 @@ import org.slf4j.LoggerFactory
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.net.URI
+import java.nio.file.FileSystems
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
@@ -235,7 +238,15 @@ fun Application.gateway(
             }
         }
         synchronisation(gateway)
-        if (web != null) staticFiles("/", web) { packed() } else staticResources("/", "web") { packed() }
+        when {
+            web == null -> staticResources("/", "web") { packed() }
+            web.isFile && web.extension == "zip" -> {
+                val files = FileSystems.newFileSystem(web.toPath(), emptyMap<String, Any>())
+                monitor.subscribe(ApplicationStopped) { files.close() }
+                staticFileSystem("/", files.getPath("/"), files.getPath("index.html")) { packed() }
+            }
+            else -> staticFiles("/", web) { packed() }
+        }
     }
 }
 

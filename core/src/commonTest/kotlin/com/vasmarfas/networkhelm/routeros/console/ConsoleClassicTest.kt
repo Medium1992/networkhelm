@@ -12,7 +12,8 @@ class ConsoleClassicTest {
     @Test
     fun elementsAreFoundAndEachIsGotWhole() {
         val call = call("/ip/address/print", "=.proplist=.id,address", "?disabled=false", "?interface=ether1")
-        assertEquals(":foreach i in=[/ip address find where disabled=no && interface=\"ether1\"] do={ \$rdrow [/ip address get \$i] }", call.line)
+        val row = recordLine("/ip address get \$i")
+        assertEquals(":foreach i in=[/ip address find where disabled=no && interface=\"ether1\"] do={$row}", call.line)
         assertEquals(Reply.Records, call.reply)
         assertEquals(listOf("address"), call.proplist)
         assertEquals("/ip address", call.menu)
@@ -22,7 +23,7 @@ class ConsoleClassicTest {
     @Test
     fun aMenuOfSettingsIsGotAtOnce() {
         val call = call("/ip/dns/print", refused = mapOf("/ip dns" to setOf("find")))
-        assertEquals("\$rdrow [/ip dns get]", call.line)
+        assertEquals(":foreach k,v in=[/ip dns get] do={:put (\"\\01\".\$k.\"\\02\".[:typeof \$v].\"\\02\".[:tostr \$v])};:put \"\\03\"", call.line)
         assertEquals(emptySet(), call.offered)
     }
 
@@ -53,13 +54,42 @@ class ConsoleClassicTest {
     @Test
     fun theRatesOfSeveralInterfacesAreAskedForOneByOne() {
         val call = call("/interface/monitor-traffic", "=interface=ether1,lo", "=once=")
-        assertEquals(":foreach n in={\"ether1\";\"lo\"} do={ \$rdrow [/interface monitor-traffic \$n once as-value] }", call.line)
+        val row = recordLine("/interface monitor-traffic \$n once as-value")
+        assertEquals(":foreach n in={\"ether1\";\"lo\"} do={$row}", call.line)
         assertFailsWith<ApiTrapException> { call("/interface/monitor-traffic", "=once=") }
     }
 
     @Test
-    fun aCommandThatOnlyPrintsTextIsNotThere() {
-        assertEquals(0, assertFailsWith<ApiTrapException> { call("/tool/ping", "=address=127.0.0.1") }.category)
+    fun pingUsesTheClassicFlagsAndQuotesTheArguments() {
+        val ping = call("/ping", "=address=192.0.2.1", "=interface=lan 1", "=arp-ping=true", "=do-not-fragment=yes", "=count=1")
+        assertEquals("/ping address=192.0.2.1 interface=\"lan 1\" arp-ping=yes do-not-fragment count=1", ping.line)
+        assertEquals(Reply.Ping, ping.reply)
+        assertEquals("/ping address=\"host\\3B\\5Btest\\5D\" count=1", call("/ping", "=address=host;[test]", "=count=1").line)
+        assertEquals(1, assertFailsWith<ApiTrapException> { call("/ping", "=address=") }.category)
+        assertEquals(1, assertFailsWith<ApiTrapException> { call("/ping", "=address=127.0.0.1", "=bad;name=yes") }.category)
+        assertEquals(0, assertFailsWith<ApiTrapException> { call("/tool/romon/ping", "=address=127.0.0.1") }.category)
+    }
+
+    @Test
+    fun pingKeepsEmptyColumnsAndSkipsTheSummary() {
+        val rows = pingRows(
+            listOf(
+                "SEQ HOST                                     SIZE TTL TIME  STATUS",
+                "    0 127.0.0.1                                  56  64 0ms",
+                "    1 127.0.0.1                                               timeout",
+                "    2                                                         no route to host",
+                "    sent=3 received=1 packet-loss=66% min-rtt=0ms avg-rtt=0ms max-rtt=0ms",
+            ).joinToString("\n"),
+        )
+        assertEquals(
+            listOf(
+                mapOf("seq" to "0", "host" to "127.0.0.1", "size" to "56", "ttl" to "64", "time" to "0ms"),
+                mapOf("seq" to "1", "host" to "127.0.0.1", "status" to "timeout"),
+                mapOf("seq" to "2", "status" to "no route to host"),
+            ),
+            rows,
+        )
+        assertEquals("invalid value", assertFailsWith<ApiTrapException> { pingRows("invalid value") }.message)
     }
 
     @Test
@@ -82,7 +112,7 @@ class ConsoleClassicTest {
             "\u0001local\u0002ip6\u0002::ffff:192.0.2.66",
             "\u0001servers\u0002array\u0002::ffff:1.1.1.1;2001:db8::1",
             "\u0003",
-            "\u0001.id\u0002id\u0002*2",
+            "\u0001.id\u0002id\u0002*2ab",
             "\u0001ttl\u0002time\u000200:00:02",
             "\u0003",
         ).joinToString("\n")
@@ -93,7 +123,7 @@ class ConsoleClassicTest {
                     ".id" to "*1", "uptime" to "1w2d3h4m5s", "policy" to "local,ssh,!dude", "disabled" to "false", "comment" to "line one\nline two; a=b",
                     "local" to "192.0.2.66", "servers" to "1.1.1.1,2001:db8::1",
                 ),
-                mapOf(".id" to "*2", "ttl" to "2s"),
+                mapOf(".id" to "*2AB", "ttl" to "2s"),
             ),
             records.rows,
         )

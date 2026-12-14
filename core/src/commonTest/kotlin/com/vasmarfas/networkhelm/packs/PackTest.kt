@@ -47,6 +47,8 @@ class PackTest {
     @Test
     fun anActionTakesTheRowsAsItsCommandDoes() {
         val rows = listOf("*1", "*2")
+        assertEquals(emptyList(), PackAction("Reset Counters", "reset-counters", selection = true).runs(emptyList()))
+        assertEquals(listOf(emptyMap()), PackAction("Reset All Counters", "reset-counters-all").runs(emptyList()))
         assertEquals(listOf(mapOf("numbers" to "*1,*2")), PackAction("Reset Counters", "reset-counters", selection = true).runs(rows))
         assertEquals(listOf(mapOf("number" to "*1"), mapOf("number" to "*2")), PackAction("Run Script", "run", selection = true, argument = "number").runs(rows))
         assertEquals(listOf(emptyMap()), PackAction("Reset All Counters", "reset-counters-all").runs(rows))

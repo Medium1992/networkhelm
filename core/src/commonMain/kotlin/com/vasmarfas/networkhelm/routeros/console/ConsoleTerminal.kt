@@ -1,7 +1,6 @@
 package com.vasmarfas.networkhelm.routeros.console
 
-import com.vasmarfas.networkhelm.model.DeviceException
-import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.routeros.RouterOsVersion
 import com.vasmarfas.networkhelm.routeros.api.ApiConnectionClosedException
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 import com.vasmarfas.networkhelm.ssh.ShellChannel
@@ -16,6 +15,7 @@ private val RESTART = Regex("Restart console[^\n]*\\[y/N\\] ?$")
 private val ARGUMENT = Regex("(?:^|\n)([A-Za-z][A-Za-z0-9-]*): ?$")
 private val NEW_PASSWORD = Regex("new password> ?$")
 private val LICENSE = Regex("software license\\? \\[Y/n\\]:? ?$")
+private val BANNER = Regex("""^[ \t]*MikroTik RouterOS +([67]\.\d{1,3}(?:\.\d{1,3})?(?:(?:alpha|beta|rc)\d{1,3})?)(?=\s|$)""", RegexOption.MULTILINE)
 private const val TAIL = 400
 private const val QUIET_MILLIS = 150L
 private const val ECHO_MILLIS = 2_000L
@@ -49,6 +49,8 @@ internal class ConsoleTerminal private constructor(private val channel: ShellCha
 
     var expired = false
         private set
+    var version: RouterOsVersion? = null
+        private set
 
     // RouterOS 6 now and then stops for good in the middle of an echo, at times after it has run the line: a quick line gives up
     // the silent console and is asked again, any other line gives up once its echo has stood still as long
@@ -73,7 +75,9 @@ internal class ConsoleTerminal private constructor(private val channel: ShellCha
     fun close() = channel.close()
 
     private suspend fun start() {
-        read(null, null, quick = true)
+        val greeting = clean(read(null, null, quick = true))
+        version = BANNER.find(greeting)?.groupValues?.get(1)?.let(RouterOsVersion::parse)
+        if (version?.major == 6) relay = false
     }
 
     private suspend fun read(begin: String?, end: String?, quick: Boolean = false): String {
@@ -158,14 +162,10 @@ internal class ConsoleTerminal private constructor(private val channel: ShellCha
     }
 
     companion object {
-        suspend fun open(channel: suspend () -> ShellChannel, dialect: Dialect, encoding: ApiEncoding): ConsoleTerminal {
+        suspend fun open(channel: suspend () -> ShellChannel, encoding: ApiEncoding): ConsoleTerminal {
             val console = ConsoleTerminal(channel(), encoding)
             try {
                 console.start()
-                if (dialect == Dialect.Classic) {
-                    val answer = console.run(PRELUDE, quick = true)
-                    if (!answer.ok) throw DeviceException(ErrorCategory.General, "the console of the router refused what the client defines: ${answer.text}")
-                }
             } catch (e: Exception) {
                 console.close()
                 throw e

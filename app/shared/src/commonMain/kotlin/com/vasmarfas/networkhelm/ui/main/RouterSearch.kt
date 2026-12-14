@@ -64,8 +64,11 @@ import com.vasmarfas.networkhelm.ui.theme.Theme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
+import networkhelm.app.shared.generated.resources.table_client
 import networkhelm.app.shared.generated.resources.search_find
 import networkhelm.app.shared.generated.resources.search_found
 import networkhelm.app.shared.generated.resources.search_hint
@@ -116,12 +119,22 @@ class RouterSearch(private val scope: CoroutineScope) {
         job?.cancel()
         searched = text
         finds = routers.map(::RouterFinds)
-        job = scope.launch { for (found in finds) launch { found.collect(lookup) } }
+        val targets = finds
+        job = scope.launch {
+            val slots = Semaphore(3)
+            for (found in targets) launch { slots.withPermit { found.collect(lookup) } }
+        }
     }
 }
 
 @Composable
-fun RouterSearchDialog(search: RouterSearch, routers: List<RouterTab>, onOpen: (RouterTab, Finding.Hit) -> Unit, onClose: () -> Unit) {
+fun RouterSearchDialog(
+    search: RouterSearch,
+    routers: List<RouterTab>,
+    onOpen: (RouterTab, Finding.Hit) -> Unit,
+    onClient: ((RouterTab) -> Unit)? = null,
+    onClose: () -> Unit,
+) {
     val palette = Theme.palette
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -190,7 +203,20 @@ fun RouterSearchDialog(search: RouterSearch, routers: List<RouterTab>, onOpen: (
                             color = palette.warning,
                             style = Theme.type.small,
                         )
-                        is Line.Hit -> HitLine(line.tab, line.hit, hits.indexOf(line) == chosen) { onOpen(line.tab, line.hit) }
+                        is Line.Hit -> {
+                            val label = stringResource(Res.string.table_client)
+                            val client = remember(line.hit, label) { clientEntry(label, line.hit.item.values) }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) {
+                                    HitLine(line.tab, line.hit, hits.getOrNull(chosen) === line) { onOpen(line.tab, line.hit) }
+                                }
+                                if (client != null && onClient != null) Button(label, {
+                                    onClose()
+                                    onClient(line.tab)
+                                    line.tab.open(client)
+                                }, Modifier.testTag("router-search-client"))
+                            }
+                        }
                     }
                 }
             }

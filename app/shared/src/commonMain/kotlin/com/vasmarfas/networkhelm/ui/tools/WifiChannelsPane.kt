@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -35,6 +36,7 @@ import com.vasmarfas.networkhelm.nettools.WifiChannel
 import com.vasmarfas.networkhelm.nettools.WifiChannels
 import com.vasmarfas.networkhelm.nettools.WifiNote
 import com.vasmarfas.networkhelm.nettools.runsOf
+import com.vasmarfas.networkhelm.ui.chart.telemetryGrid
 import com.vasmarfas.networkhelm.ui.kit.Checkbox
 import com.vasmarfas.networkhelm.ui.kit.Labeled
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
@@ -42,6 +44,7 @@ import com.vasmarfas.networkhelm.ui.kit.Segments
 import com.vasmarfas.networkhelm.ui.table.DataTable
 import com.vasmarfas.networkhelm.ui.table.TableColumn
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlin.math.abs
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -161,7 +164,8 @@ internal fun WifiChannelsPane() {
 private fun ChannelChart(band: WifiBand, taken: List<WifiChannel>?, touched: Set<Int>, onPick: (WifiChannel) -> Unit, modifier: Modifier) {
     val palette = Theme.palette
     val measurer = rememberTextMeasurer()
-    val small = Theme.type.small
+    val eva = evangelionActive()
+    val small = if (eva) Theme.type.mono else Theme.type.small
     val channels = WifiChannels.of(band)
     val from = channels.minOf { it.low } - 5.0
     val to = channels.maxOf { it.high } + 5.0
@@ -185,6 +189,7 @@ private fun ChannelChart(band: WifiBand, taken: List<WifiChannel>?, touched: Set
         val labels = 18.dp.toPx()
         val base = size.height - blocks - labels
         val top = 6.dp.toPx()
+        if (eva) telemetryGrid(palette, Rect(left, top, right, base), 4, 8)
         if (band == WifiBand.Ghz5) {
             drawRect(palette.warning.copy(alpha = 0.07f), Offset(x(5250.0), top), Size(x(5730.0) - x(5250.0), base - top))
         }
@@ -239,7 +244,7 @@ private fun ChannelChart(band: WifiBand, taken: List<WifiChannel>?, touched: Set
                     if (held) palette.accent else palette.line,
                     Offset(x(block.first().low.toDouble()) + 1.dp.toPx(), y + 2.dp.toPx()),
                     Size(x(block.last().high.toDouble()) - x(block.first().low.toDouble()) - 2.dp.toPx(), rowHeight - 4.dp.toPx()),
-                    CornerRadius(3.dp.toPx()),
+                    if (eva) CornerRadius.Zero else CornerRadius(3.dp.toPx()),
                 )
             }
         }
@@ -264,7 +269,7 @@ private fun Legend(band: WifiBand) {
 @Composable
 private fun Mark(color: Color, name: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(10.dp).background(color, RoundedCornerShape(3.dp)))
+        Box(Modifier.size(10.dp).background(color, RoundedCornerShape(if (evangelionActive()) 0.dp else 3.dp)))
         Text(name, color = Theme.palette.muted, style = Theme.type.small)
     }
 }

@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=./pack.schema.json
+platform: swos
+menu: [Hosts]
+window:
+  title: Hosts
+  tabs:
+    - { title: Hosts, path: interface/bridge/host }
+paths:
+  interface/bridge/host:
+    columns: [mac-address, on-interface, bridge-port, status]
+    form: host
+forms:
+  host:
+    title: Host
+    tabs:
+      - title: Host
+        readonly: true
+        fields: [mac-address, on-interface, bridge-port, status]
+labels:
+  mac-address: MAC Address
+  on-interface: Port

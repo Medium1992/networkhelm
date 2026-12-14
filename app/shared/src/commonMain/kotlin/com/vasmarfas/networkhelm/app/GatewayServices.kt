@@ -5,6 +5,8 @@ import com.vasmarfas.networkhelm.gateway.MacTelnetLogin
 import com.vasmarfas.networkhelm.gateway.NativeLogin
 import com.vasmarfas.networkhelm.transport.MemoryTrustStore
 
+internal val Services.viaGateway get() = storage is GatewayDocuments
+
 fun gatewayServices(gateway: GatewayClient): Services {
     val offers = gateway.offers
     return Services(

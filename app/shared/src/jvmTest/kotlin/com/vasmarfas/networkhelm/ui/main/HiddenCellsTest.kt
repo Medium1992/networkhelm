@@ -51,6 +51,38 @@ class HiddenCellsTest {
     )
 
     @Test
+    fun nativeDnsShowsTheAnswerOfEachRecordType() = runDesktopComposeUiTest(1520, 620) {
+        Locale.setDefault(Locale.ENGLISH)
+        val path = "native/14/3/dns/static"
+        val old = listOf("name", "regexp", "type", "ttl")
+        val answers = mapOf("address" to "A|", "ipv6-address" to "AAAA", "cname" to "CNAME", "forward-to" to "FWD")
+        val arguments = (old + answers.keys).map { key ->
+            Argument(key, ValueType.Text(), depends = listOfNotNull(answers[key]?.let { mapOf("type" to it) }))
+        }
+        val schema = MenuSchema(MenuPath.parse(path), NodeKind.List, emptyList(), listOf("print"), arguments)
+        val shown = PackPath(columns = old)
+        val columns = old.dropLast(1) + answers.keys + "ttl"
+        assertEquals(columns, listColumns(path, shown, schema, emptySet()))
+        assertEquals(columns, listColumns(path, PackPath(columns = columns), schema, emptySet()))
+        val pack = Pack(
+            menu = listOf("DNS Static"),
+            window = PackWindow("DNS Static", listOf(PackTab("Static", path))),
+            paths = mapOf(path to shown),
+        )
+        val values = mapOf("address" to "192.0.2.1", "ipv6-address" to "2001:db8::1", "cname" to "host.example", "forward-to" to "resolver.example")
+        val rows = listOf("", "AAAA", "CNAME", "FWD").mapIndexed { index, type ->
+            Item("*$index", values + mapOf("name" to "row$index.example", "type" to type))
+        }
+        val router = FakeRouter(mapOf(path to rows), schemas = mapOf(path to schema))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", listOf(pack), storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme(dark = true) { MainScreen(tab, onDisconnect = {}) } }
+        tab.open(MenuEntry("DNS Static", path))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("row3.example")).fetchSemanticsNodes().isNotEmpty() }
+        for (answer in values.values) assertEquals(1, onAllNodes(hasText(answer)).fetchSemanticsNodes().size, answer)
+    }
+
+    @Test
     fun aCellTheFormHidesForItsRowStaysEmpty() = runDesktopComposeUiTest(1000, 620) {
         Locale.setDefault(Locale.ENGLISH)
         val rows = listOf(

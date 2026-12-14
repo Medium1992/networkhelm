@@ -4,14 +4,23 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.ssh.ShellChannel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MacTelnetShellsTest {
@@ -120,6 +129,78 @@ class MacTelnetShellsTest {
             assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { shell.write("x".encodeToByteArray()) }.category)
         }
         assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { ssh.shell("vt102", 80, 24) }.category)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun closingTheConnectionStopsALoginInProgress() = runTest {
+        val second = router().apply { dropSessionStartCount = 1 }
+        val ssh = connect(router(), second)
+        try {
+            ssh.shell("vt102", 80, 24)
+            val opening = async { assertFailsWith<DeviceException> { ssh.shell("vt102", 80, 24) } }
+            runCurrent()
+            assertEquals(0, second.dropSessionStartCount)
+            ssh.close()
+            runCurrent()
+            assertTrue(opening.isCompleted)
+            assertEquals(ErrorCategory.ConnectionLost, opening.await().category)
+        } finally {
+            ssh.close()
+        }
+    }
+
+    @Test
+    fun aLoginThatFinishesDuringCloseDoesNotReturnAClosedShell() = runTest {
+        val second = router()
+        lateinit var ssh: MacTelnetSsh
+        val link = object : MacTelnetTransport by second {
+            override fun send(bytes: ByteArray, destination: String, port: Int) {
+                second.send(bytes, destination, port)
+                if (decodeHeader(bytes, fromServer = false).type == MacTelnetPacketType.SESSION_START) ssh.close()
+            }
+        }
+        ssh = connectMacTelnet(serverMac, "admin", "secret", this, clientMac, router(), "127.0.0.1", transports = { link })
+        try {
+            ssh.shell("vt102", 80, 24)
+            assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { ssh.shell("vt102", 80, 24) }.category)
+            assertFalse(second.sessionEstablished)
+        } finally {
+            ssh.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cancellingALoginLeavesOtherShellsOpen() = runTest {
+        val second = router().apply { dropSessionStartCount = 1 }
+        val ssh = connect(router(), second, router())
+        try {
+            val first = ssh.shell("vt102", 80, 24)
+            val opening = async { ssh.shell("vt102", 80, 24) }
+            runCurrent()
+            assertEquals(0, second.dropSessionStartCount)
+            opening.cancelAndJoin()
+            advanceTimeBy(300)
+            assertFalse(second.sessionEstablished)
+            assertTrue("Welcome to RouterOS" in first.banner())
+            first.write("here\r".encodeToByteArray())
+            assertTrue("Welcome to RouterOS" in ssh.shell("vt102", 80, 24).banner())
+        } finally {
+            ssh.close()
+        }
+    }
+
+    @Test
+    fun aCallerTimeoutCancelsBothKindsOfLogin() = runTest {
+        val console = router().apply { dropSessionStartCount = 1 }
+        val native = router().apply { dropSessionStartCount = 1 }
+        assertNull(withTimeoutOrNull(10) { this@runTest.connect(console) })
+        assertNull(withTimeoutOrNull(10) {
+            connectMacNative(serverMac, "admin", "secret", this@runTest, clientMac, native, "127.0.0.1")
+        })
+        assertEquals(0, console.dropSessionStartCount)
+        assertEquals(0, native.dropSessionStartCount)
     }
 
     @Test

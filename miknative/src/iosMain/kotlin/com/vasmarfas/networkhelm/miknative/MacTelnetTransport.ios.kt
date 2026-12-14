@@ -24,6 +24,7 @@ private const val POLL_MILLIS = 1_000
 private class UdpMacTelnetTransport : MacTelnetTransport {
     private val socket = DatagramSocket.udp()
     private val reader = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var handler: ((ByteArray, String, Int) -> Unit)? = null
 
     @Volatile
@@ -53,7 +54,8 @@ private class UdpMacTelnetTransport : MacTelnetTransport {
     }
 
     override fun send(bytes: ByteArray, destination: String, port: Int) {
-        if (!closed) socket.send(bytes, destination, port)
+        if (closed) throw DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet socket is closed")
+        socket.send(bytes, destination, port)
     }
 
     override fun close() {

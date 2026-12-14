@@ -179,15 +179,16 @@ internal class DesktopStore(private val storage: Storage, private val secrets: S
 
     override suspend fun write(name: String, text: String) = if (name in shared) storage.write(name, text) else own.write(name, text)
 
-    // the keys of synchronisation stay with the app: the page of the gateway works with its data and never synchronises
-    override suspend fun secret(key: String) = if (key.startsWith(SYNC_SECRETS)) null else secrets.get(key)
+    private fun local(key: String) = key.startsWith(SYNC_SECRETS) || key == MODEL_PROFILES || key.startsWith(PLAN_SECRETS)
+
+    override suspend fun secret(key: String) = if (local(key)) null else secrets.get(key)
 
     override suspend fun keep(key: String, value: String) = secrets.put(changeable(key), value)
 
     override suspend fun forget(key: String) = secrets.delete(changeable(key))
 
     private fun changeable(key: String) = key.also {
-        if (it.startsWith(SYNC_SECRETS)) throw DeviceException(ErrorCategory.PermissionDenied, "the page of the gateway does not change the keys of synchronisation")
+        if (local(it)) throw DeviceException(ErrorCategory.PermissionDenied, "the key belongs to the desktop app")
     }
 }
 

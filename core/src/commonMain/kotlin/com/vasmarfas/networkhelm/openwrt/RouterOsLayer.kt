@@ -199,7 +199,9 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
             },
             add = { values ->
                 val name = values["name"] ?: required("name")
-                val key = values["private-key"] ?: base.get(path(WIREGUARD_KEY), null)?.get("private-key") ?: required("private-key")
+                val key = values["private-key"]?.takeIf { it.isNotBlank() }
+                    ?: path(WIREGUARD_KEY).takeIf { base.has(it) }?.let { base.get(it, null)?.get("private-key") }
+                    ?: required("private-key")
                 base.add(path(NETWORK_INTERFACE), mapOf(NAME to name, "proto" to "wireguard", "private_key" to key) + wireguardOptions(values).present())
             },
             set = { id, changes -> base.set(path(NETWORK_INTERFACE), id, wireguardOptions(changes) + renamed(changes, mapOf("private-key" to "private_key"))) },
@@ -209,10 +211,11 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
                 if (peers.isNotEmpty()) base.remove(path(WIREGUARD_PEERS), peers)
                 base.remove(path(NETWORK_INTERFACE), ids)
             },
+            optional = setOf(WIREGUARD_INTERFACES),
         ),
         "interface/wireguard/peers" to LayerFace(
             NodeKind.List,
-            listOf(WIREGUARD_PEERS, WIREGUARD_STATUS),
+            listOf(WIREGUARD_PEERS),
             {
                 listOf(
                     Argument("interface", ValueType.Enumeration(), wireguardNames()),
@@ -231,11 +234,9 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
                     Argument("tx", ValueType.Text(), readOnly = true),
                 )
             },
-            { (peers, status) ->
-                val reported = status.associateBy { "${it["interface"]} ${it["public-key"]}" }
+            { (peers) ->
                 peers.map { peer ->
                     val iface = peer[TYPE].orEmpty().removePrefix(PEER_TYPE)
-                    val state = reported["$iface ${peer["public_key"]}"]
                     Item(
                         peer.id,
                         buildMap {
@@ -248,13 +249,13 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
                             peer["persistent_keepalive"]?.let { put("persistent-keepalive", "${it}s") }
                             peer["description"]?.let { put("comment", it) }
                             put("disabled", "${peer["disabled"] in Flag}")
-                            state?.get("endpoint")?.let {
+                            peer["endpoint"]?.let {
                                 put("current-endpoint-address", it.substringBeforeLast(':').removeSurrounding("[", "]"))
                                 put("current-endpoint-port", it.substringAfterLast(':'))
                             }
-                            state?.get("last-handshake")?.let { put("last-handshake", it) }
-                            state?.get("rx")?.let { put("rx", it) }
-                            state?.get("tx")?.let { put("tx", it) }
+                            peer["last-handshake"]?.let { put("last-handshake", it) }
+                            peer["rx"]?.let { put("rx", it) }
+                            peer["tx"]?.let { put("tx", it) }
                         },
                     )
                 }
@@ -262,7 +263,7 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
             add = { values ->
                 val iface = values["interface"] ?: required("interface")
                 if (values["public-key"] == null) required("public-key")
-                base.add(path("network/$PEER_TYPE$iface"), peerOptions(values).present())
+                base.add(path(WIREGUARD_PEERS), peerOptions(values).present() + ("interface" to iface))
             },
             set = { id, changes ->
                 if ("interface" in changes) throw DeviceException(ErrorCategory.ArgumentValue, "a peer stays on its interface here: OpenWrt keeps it in a section of that interface")
@@ -852,14 +853,18 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
     private suspend fun lacking(): Set<MenuPath> = lock.withLock {
         lacking ?: run {
             val absent = faces.values.flatMap { it.sources - it.optional }.distinct().filterNot { has(it) }.toSet()
-            faces.filterValues { face -> (face.sources - face.optional).any { it in absent } }.keys
+            faces.filterValues { face ->
+                (face.sources - face.optional).any { it in absent } || WIREGUARD_INTERFACES in face.sources && WIREGUARD_PEERS in absent
+            }.keys
         }.also { lacking = it }
     }
 
     // over /ubus a config that no application of LuCI is installed for is denied to the session, not missing
     private suspend fun has(source: String) = try {
-        base.describe(MenuPath.parse(source))
-        true
+        if (source == WIREGUARD_PEERS) base.has(path(source)) else {
+            base.describe(MenuPath.parse(source))
+            true
+        }
     } catch (e: DeviceException) {
         if (e.category != ErrorCategory.MissingItem && e.category != ErrorCategory.PermissionDenied) throw e
         false
@@ -1355,7 +1360,7 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
         putAll(renamed(values, names))
         if ("allowed-address" in values) put("allowed_ips", values["allowed-address"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.joinToString(LIST)?.ifEmpty { null })
         if ("persistent-keepalive" in values) put("persistent_keepalive", values["persistent-keepalive"]?.let(::seconds))
-        putAll(flag(values, "disabled", "disabled"))
+        if ("disabled" in values) put("disabled", if (values["disabled"] in Flag) "1" else "0")
     }
 
     private suspend fun addPort(bridge: String, port: String): String {
@@ -1544,7 +1549,6 @@ class RouterOsLayer(private val base: DeviceSession) : DeviceSession by base {
         const val SQM_QUEUES = "sqm/queue"
         const val WIREGUARD_INTERFACES = "status/wireguard-interfaces"
         const val WIREGUARD_KEY = "status/wireguard-key"
-        const val WIREGUARD_STATUS = "status/wireguard"
         const val WIREGUARD_PEERS = "network/wireguard_*"
         const val PEER_TYPE = "wireguard_"
         const val TYPE = ".type"

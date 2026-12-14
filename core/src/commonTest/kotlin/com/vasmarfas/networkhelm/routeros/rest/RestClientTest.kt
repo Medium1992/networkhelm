@@ -1,8 +1,14 @@
 package com.vasmarfas.networkhelm.routeros.rest
 
+import com.vasmarfas.networkhelm.model.Capabilities
 import com.vasmarfas.networkhelm.model.DeviceException
+import com.vasmarfas.networkhelm.model.DeviceInfo
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.LinkState
+import com.vasmarfas.networkhelm.model.MenuPath
+import com.vasmarfas.networkhelm.model.Platform
+import com.vasmarfas.networkhelm.model.SafeModeKind
+import com.vasmarfas.networkhelm.routeros.RouterOsSession
 import com.vasmarfas.networkhelm.routeros.api.ApiConnectionClosedException
 import com.vasmarfas.networkhelm.routeros.api.ApiTrapException
 import com.vasmarfas.networkhelm.transport.ByteStream
@@ -13,12 +19,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RestClientTest {
@@ -82,7 +92,13 @@ class RestClientTest {
         val memory = answer(200, """[{"free-memory":"100000"}]""")
         val second = answer(200, rows(2_000 until 2_500))
         val progress = mutableListOf<Pair<Int, Int>>()
-        assertEquals(2_500, client.table(addresses) { read, total -> progress += read to total }.size)
+        assertEquals(2_500, client.table(addresses) { read, total, added ->
+            progress += read to total
+            if (read == 2_000) {
+                assertEquals("*1999", added.last()[".id"])
+                assertTrue(second.written.isEmpty())
+            } else assertTrue(added.isEmpty())
+        }.size)
         assertEquals(listOf(0 to 2_500, 2_000 to 2_500, 2_500 to 2_500), progress)
         assertEquals("""{"count-only":"",".query":["list=blocked"]}""".let(Json::parseToJsonElement), body(count))
         assertEquals("""{".proplist":[".id"],".query":["list=blocked"]}""".let(Json::parseToJsonElement), body(ids))
@@ -153,6 +169,56 @@ class RestClientTest {
         answer(401, """{"error":401,"message":"Unauthorized"}""")
         assertEquals("failure: already have such entry", assertFailsWith<ApiTrapException> { client.call(listOf("/ip/address/add")) }.message)
         assertEquals(ErrorCategory.PermissionDenied, assertFailsWith<DeviceException> { client.call(listOf("/system/identity/print")) }.category)
+    }
+
+    @Test
+    fun aPreparedWriteChecksTheLicenseBeforeThePostButSingleEditsDoNot() = runTest {
+        fun router(id: String?) = RouterOsSession(
+            client,
+            DeviceInfo(Platform.RouterOs, "lab", "7.20", "x86_64", "CHR", emptySet(), setOf("write"), id = id),
+            Capabilities(false, false, false, SafeModeKind.None, terminal = false, files = false, export = false, menuContents = false),
+        )
+        val path = MenuPath.parse("system/identity")
+        val fields = mapOf("name" to "new")
+        val unknown = router(null)
+        assertFalse(unknown.supportsWritePlan(path))
+        assertNull(unknown.writeContext)
+        val session = router("first")
+        assertTrue(session.supportsWritePlan(path))
+        val first = assertNotNull(session.writeContext)
+        for (field in listOf("software-id", "system-id")) {
+            val license = answer(200, """[{"$field":"first"}]""")
+            val write = answer(200, "{}")
+            withContext(first) { session.set(path, null, fields) }
+            assertTrue(license.written.toString().startsWith("POST /rest/system/license/print "))
+            assertTrue(write.written.toString().startsWith("POST /rest/system/identity/set "))
+        }
+        answer(200, """[{"system-id":"second"}]""")
+        val ordinary = answer(200, "{}")
+        val failure = assertFailsWith<DeviceException> { withContext(first) { session.set(path, null, fields) } }
+        assertEquals(ErrorCategory.Interrupted, failure.category)
+        assertTrue(ordinary.written.isEmpty())
+        assertTrue(first !== session.writeContext)
+        session.set(path, null, fields)
+        assertTrue(ordinary.written.toString().startsWith("POST /rest/system/identity/set "))
+    }
+
+    @Test
+    fun aFailedRequestInvalidatesThePlanEvenAfterAReadRestoresTheLink() = runTest {
+        val first = assertNotNull(client.writeContext)
+        val read = listOf("/system/identity/print", "=count-only=")
+        assertFailsWith<ApiConnectionClosedException> { client.call(read) }
+        assertNull(client.writeContext)
+        answer(200, """{"ret":"1"}""")
+        client.call(read)
+        val second = assertNotNull(client.writeContext)
+        assertTrue(first !== second)
+        val pending = answer(200, "{}")
+        val change = listOf("/system/identity/set", "=name=new")
+        assertFailsWith<DeviceException> { withContext(first) { client.call(change) } }
+        assertTrue(pending.written.isEmpty())
+        withContext(second) { client.call(change) }
+        assertTrue(pending.written.toString().startsWith("POST /rest/system/identity/set "))
     }
 
     @Test

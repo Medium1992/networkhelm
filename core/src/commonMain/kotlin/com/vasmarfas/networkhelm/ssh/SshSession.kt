@@ -4,6 +4,9 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.transport.ByteStream
 import kotlinx.serialization.Serializable
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 sealed interface SshAuth {
     class Password(val password: String) : SshAuth
@@ -65,15 +68,23 @@ sealed interface SshReach {
     data class Closed(val port: Int) : SshReach
 }
 
-interface SshSession {
+abstract class SshLink : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<SshLink>
+
+    abstract val connected: Boolean
+}
+
+fun interface TerminalSession {
+    suspend fun shell(term: String, columns: Int, rows: Int): ShellChannel
+}
+
+interface SshSession : TerminalSession {
     suspend fun exec(command: String): ExecResult
 
     // a command that reads what it is given, as sudo -S reads the password
     suspend fun exec(command: String, input: String): ExecResult = throw DeviceException(ErrorCategory.Unsupported, "this channel gives a command no input")
 
     suspend fun process(command: String): ByteStream
-
-    suspend fun shell(term: String, columns: Int, rows: Int): ShellChannel
 
     suspend fun sftp(): SftpClient
 
@@ -82,6 +93,10 @@ interface SshSession {
     val canForward: Boolean get() = true
 
     val connected: Boolean get() = true
+
+    val supportsWritePlan: Boolean get() = true
+
+    val writeContext: CoroutineContext? get() = if (supportsWritePlan && connected) EmptyCoroutineContext else null
 
     suspend fun reach(fresh: Boolean = false): SshReach = SshReach.Open
 

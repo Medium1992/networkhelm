@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.app
 
 import com.vasmarfas.networkhelm.model.Platform
+import com.vasmarfas.networkhelm.nettools.Ipv4
 import com.vasmarfas.networkhelm.openwrt.OpenWrtProtocol
 import com.vasmarfas.networkhelm.routeros.RouterOsProtocol
 
@@ -25,15 +26,19 @@ enum class Access(val routerOs: RouterOsProtocol?, val openWrt: OpenWrtProtocol?
     Snmp(null, null, 161),
     Snmp3(null, null, 161),
     Upnp(null, null, 1900),
+    SwOs(null, null, 161),
     ;
 
     val defaultPort: Int get() = routerOs?.defaultPort ?: openWrt?.defaultPort ?: port
+
+    val community: Boolean get() = this == Snmp || this == SwOs
 
     val kind: DeviceKind get() = DeviceKind.entries.first { this in it.protocols }
 }
 
 enum class DeviceKind(val protocols: List<Access>) {
     RouterOs(listOf(Access.Tcp8291, Access.ApiSsl, Access.Api, Access.RestSsl, Access.Rest, Access.MacTelnet)),
+    SwOs(listOf(Access.SwOs)),
     OpenWrt(listOf(Access.OpenWrtSsh, Access.OpenWrtUbusSsl, Access.OpenWrtUbus)),
     Opnsense(listOf(Access.Opnsense)),
     Pfsense(listOf(Access.Pfsense)),
@@ -46,6 +51,7 @@ enum class DeviceKind(val protocols: List<Access>) {
     companion object {
         fun of(platform: Platform): DeviceKind = when (platform) {
             Platform.RouterOs -> RouterOs
+            Platform.SwOs -> SwOs
             Platform.OpenWrt -> OpenWrt
             Platform.Opnsense -> Opnsense
             Platform.Pfsense -> Pfsense
@@ -55,4 +61,10 @@ enum class DeviceKind(val protocols: List<Access>) {
             Platform.Snmp, Platform.Upnp -> Other
         }
     }
+}
+
+internal fun swOsPage(address: String): String? {
+    val host = parseAddress(address)?.host ?: return null
+    val ip = Ipv4.parse(host) ?: return null
+    return "http://${Ipv4.format(ip)}/"
 }

@@ -42,17 +42,18 @@ internal fun UiNode.settled(facts: RouterFacts?): UiNode? = when {
 // that holds stands without it, and what stands under one that fails goes, a tab with all it holds
 internal fun UiNode.answered(facts: RouterFacts?): UiNode {
     if (facts == null) return this
-    val answers = children.filter { it.kind == "cond" && it.name != null && it.children.isNotEmpty() && it.children.all { rule -> rule.text("on") == null } }
+    val answers = children.filter { it.kind == "cond" && it.name != null && it.text("oron") == null && it.children.isNotEmpty() && it.children.all { rule -> rule.text("on") == null } }
         .mapNotNull { cond -> cond.children.map { rule -> rule.attrs["pred"]?.let { holds(it, facts) } }.takeIf { null !in it }?.let { cond.name to (false !in it) } }.toMap()
     if (answers.isEmpty()) return this
+    val satisfied = children.filter { it.kind == "cond" && answers[it.text("oron")] == true }.mapNotNull { it.name }.toSet()
     val kept = ArrayList<UiNode>()
     var dropping = false
     for (node in children) {
         if (node.kind == "tab") dropping = false
-        if (node.kind == "cond" && node.name in answers) continue
+        if (node.kind == "cond" && (node.name in answers || node.name in satisfied)) continue
         // the parts of the window that follow the fields of its last tab are the window's, not the tab's
         val gone = dropping && node.kind !in WINDOW_KINDS
-        when (node.text("on")?.let(answers::get)) {
+        when (node.text("on")?.let { if (it in satisfied) true else answers[it] }) {
             false -> if (node.kind == "tab") dropping = true
             true -> if (!gone) kept += UiNode(node.kind, node.attrs - "on", node.children)
             null -> if (!gone) kept += node

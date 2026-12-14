@@ -29,5 +29,9 @@ runs:
         distribution: zulu
         java-version: '21'
 
+    # strict-match keeps each job from restoring a partial Gradle User Home saved by another job (e.g. Android into CI),
+    # which broke root classpath resolution with a Binary store write error after cache eviction
     - name: Set up Gradle
       uses: gradle/actions/setup-gradle@v6
+      with:
+        gradle-home-cache-strict-match: true

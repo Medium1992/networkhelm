@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenExec
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -24,6 +25,15 @@ kotlin {
 
             implementation(libs.compose.ui)
         }
+    }
+}
+
+// Binaryen 133 on Windows can crash with the default optimization passes on the full application
+if (System.getProperty("os.name").startsWith("Windows")) {
+    tasks.withType<BinaryenExec>().configureEach {
+        val flags = binaryenArguments.get()
+        val firstPass = flags.indexOf("--type-ssa")
+        if (firstPass >= 0) binaryenArguments.set(flags.take(firstPass) + listOf("-O2", "-Oz"))
     }
 }
 

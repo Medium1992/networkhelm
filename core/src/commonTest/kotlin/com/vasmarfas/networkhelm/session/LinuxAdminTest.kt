@@ -187,6 +187,20 @@ class LinuxAdminTest {
     }
 
     @Test
+    fun expiredJournalCursorFallsBackToTheLastPage() = runTest {
+        val journal = "+0000\n--rd-section--\n" + """{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1792766506000000","MESSAGE":"worker started"}"""
+        val prefix = "date +%z; echo --rd-section--; journalctl -o json "
+        val host = Host(listOf(
+            "for t in" to ok("journalctl\n"), "journalctl -q" to ok("init"),
+            "${prefix}-n 500" to ok(journal), "${prefix}--after-cursor" to ExecResult("", "Failed to seek to cursor", 1),
+        ))
+        val session = SshHostSession(host, device, linux = true)
+        assertEquals("c1", session.rows("log").single().id)
+        assertEquals("worker started", session.rows("log").single()["message"])
+        assertEquals(listOf("-n 500 --no-pager", "--after-cursor='c1' --no-pager", "-n 500 --no-pager"), host.ran.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) })
+    }
+
+    @Test
     fun aLoginOutsideTheGroupsOfTheJournalReadsTheLogsThroughSudoEveryHalfMinute() = runTest {
         val journal = "+0300\n--rd-section--\n" +
             """{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1792766506000000","PRIORITY":"6","SYSLOG_FACILITY":"4","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Accepted password for rd-test"}""" + "\n"
@@ -432,6 +446,128 @@ class LinuxAdminTest {
         assertNull(session.hostCommand(sets, EditKind.Add, emptyList(), mapOf("name" to "rdtest", "type" to "hash:ip", "elements" to "192.0.2.1; reboot")))
         session.run(sets, "save", emptyMap()).toList()
         assertTrue(host.ran.any { it.startsWith("if [ -x /usr/libexec/ipset/ipset.start-stop ]; then /usr/libexec/ipset/ipset.start-stop save;") })
+    }
+
+    @Test
+    fun networkFormsRefuseOutOfRangeValuesBeforeWriting() = runTest {
+        val host = Host(listOf(
+            "ip -j link show lo" to ok("[]"),
+            "ip -j -d -s link show" to ok("""[{"ifindex":2,"ifname":"eth0","flags":["UP"],"mtu":1500}]"""),
+        ))
+        val session = SshHostSession(host, device, linux = true)
+        val invalid = listOf(
+            "ip/address" to mapOf("address" to "192.0.2.999/24", "interface" to "eth0"),
+            "ip/address" to mapOf("address" to "192.0.2.1/33", "interface" to "eth0"),
+            "ipv6/address" to mapOf("address" to "2001:db8::1/129", "interface" to "eth0"),
+            "ipv6/neighbor" to mapOf("address" to "192.0.2.1", "interface" to "eth0", "mac-address" to "02:22:33:44:55:66"),
+            "ip/route" to mapOf("dst-address" to "default", "gateway" to "2001:db8::1"),
+            "ip/route" to mapOf("dst-address" to "default", "gateway" to "192.0.2.1", "metric" to "-1"),
+        )
+        for ((path, values) in invalid) {
+            assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { session.add(MenuPath.parse(path), values) }.category)
+        }
+        val error = assertFailsWith<DeviceException> { session.set(MenuPath.parse("interface"), "2", mapOf("mtu" to "65536")) }
+        assertEquals(ErrorCategory.ArgumentValue, error.category)
+        assertTrue(host.ran.all { it.startsWith("ip -j ") })
+    }
+
+    @Test
+    fun clearingAnOptionalRouteFieldAffectsThePreviewAndTheEdit() = runTest {
+        val host = Host(listOf(
+            "id -u" to ok("0\n"),
+            "ip -j link show lo" to ok("[]"),
+            "ip -j route show table all" to ok("""[{"dst":"192.0.2.0/24","dev":"eth0","gateway":"198.51.100.1","protocol":"static"}]"""),
+            "ip -4 route replace" to ok(),
+        ))
+        val session = SshHostSession(host, device, linux = true)
+        val path = MenuPath.parse("ip/route")
+        val id = session.rows("ip/route").single().id
+        val changes = mapOf("gateway" to null)
+        val expected = "ip -4 route replace 192.0.2.0/24 dev 'eth0'"
+        assertEquals(expected, session.hostCommand(path, EditKind.Set, listOf(id), changes))
+        session.set(path, id, changes)
+        assertEquals(expected, host.ran.last())
+    }
+
+    @Test
+    fun dashboardReadsOnlyItsOwnDataInOneRoundTrip() = runTest {
+        val resources = listOf("105.0 400.0", "0.01 0.02 0.00", "MemTotal: 2048 kB\nMemFree: 1024 kB", "cpu 1 1 1 1 1 1 1 1", "", "aarch64", "0", "")
+        val summary = MutableList(19) { "" }
+        summary[0] = "test-host"
+        summary[4] = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 200 151 10 94% /mnt/two words"
+        summary[5] = "/dev/sda1 /mnt/two\\040words ext4 rw 0 0"
+        summary[6] = "default via    192.0.2.1  dev  eth0@if3"
+        summary[8] = "2: eth0@if3 inet 192.0.2.2/24 scope global"
+        summary[15] = "1234"
+        val host = Host(listOf("cat /proc/uptime" to ok((resources + summary).joinToString("\n--rd-section--\n"))))
+        val session = SshHostSession(host, device, linux = true)
+        val path = MenuPath.parse("status")
+        session.outline(path)
+        session.describe(path)
+        val status = session.rows("status").single()
+        val command = host.ran.single()
+        assertTrue("hostname" in command && "head -n 5" in command)
+        assertEquals(listOf("test-host", "aarch64", "1048576", "1234"), listOf("hostname", "architecture-name", "free-memory", "listening").map { status[it] })
+        assertEquals(listOf("192.0.2.1", "eth0", "192.0.2.2/24"), listOf("gateway", "gateway-interface", "net.eth0.addresses").map { status[it] })
+        assertEquals(listOf("/mnt/two words", "ext4", "94", "10240"), listOf("disk.0.mount", "disk.0.type", "disk.0.use", "disk.0.free").map { status[it] })
+        assertEquals(null, session.rows("status").single()["cpu-load"])
+    }
+
+    @Test
+    fun openRcAndSystemdExposeCountsAndFailedServices() {
+        val parts = MutableList(19) { "" }
+        parts[9] = "Runlevel: default\n sshd       [ started ]\n logger     [ crashed ]\n"
+        parts[10] = "--nh-unavailable--"
+        val openRc = parseHostStatus(parts)
+        assertEquals("logger", openRc["failed"])
+        assertEquals("1", openRc["running-services"])
+        parts[9] = "logger.service loaded failed failed Logger\n"
+        parts[10] = "512\n"
+        val systemd = parseHostStatus(parts)
+        assertEquals("logger", systemd["failed"])
+        assertEquals("512", systemd["running-services"])
+    }
+
+    @Test
+    fun failedProbesDoNotReportHealthyServicesAndZeroPorts() = runTest {
+        val parts = MutableList(19) { "" }
+        for (i in listOf(9, 10, 11, 15)) parts[i] = "--nh-unavailable--\n"
+        parts[16] = "firewalld \nufw \nnftables \n"
+        val status = parseHostStatus(parts)
+        for (field in listOf("failed", "running-services", "users", "listening", "firewall")) assertNull(status[field], field)
+        val host = Host(listOf(
+            "for t in" to ok("systemctl\nss\n"), "id -u" to ok("0\n"),
+            "systemctl list-units" to ok("--nh-unavailable--\n--rd-section--\nssh.service enabled\n"),
+            "ss -H -tulnpe" to ok("--nh-unavailable--\n--rd-section--\nroot:x:0:0:root:/root:/bin/bash\n"),
+            "cat /proc/uptime" to ok("12 13\n"),
+        ))
+        val session = SshHostSession(host, device, linux = true)
+        for (path in listOf("system/service", "ip/socket/listen", "system/resource")) {
+            assertEquals(ErrorCategory.Api, assertFailsWith<DeviceException> { session.rows(path) }.category)
+        }
+    }
+
+    @Test
+    fun processGroupsAndServiceOptionsCannotBeSelectedAsRows() = runTest {
+        val host = Host(listOf("for t in" to ok("systemctl\n"), "id -u" to ok("0\n"), "kill " to ok()))
+        val session = SshHostSession(host, device, linux = true)
+        for (pid in listOf("", "0", "000", "-1", "42,0", "999999999999999")) {
+            val error = assertFailsWith<DeviceException> { session.run(MenuPath.parse("system/process"), "terminate", mapOf("numbers" to pid)).toList() }
+            assertEquals(ErrorCategory.ArgumentValue, error.category)
+        }
+        val error = assertFailsWith<DeviceException> { session.run(MenuPath.parse("system/service"), "restart", mapOf("numbers" to "-foo")).toList() }
+        assertEquals(ErrorCategory.ArgumentValue, error.category)
+        assertTrue(host.ran.none { it.startsWith("kill ") || it.startsWith("systemctl ") })
+        session.run(MenuPath.parse("system/process"), "terminate", mapOf("numbers" to "42,42,99")).toList()
+        assertEquals("kill -TERM 42 99", host.ran.last())
+    }
+
+    @Test
+    fun journalWithRepeatedFieldsAndScopedSocketsKeepTheirData() {
+        val row = journalEntry("""{"__REALTIME_TIMESTAMP":"1234567890","MESSAGE":["first","second"]}""", "+0000")
+        assertEquals("first\nsecond", row?.get("message"))
+        val sockets = parseListening("tcp LISTEN 0 16 [fe80::1]%eth0:22 [::]:* uid:42\n", "user:x:42:42:::")
+        assertEquals(listOf("fe80::1", "eth0", "22", "user"), listOf("address", "interface", "port", "user").map { sockets.single()[it] })
     }
 
     @Test

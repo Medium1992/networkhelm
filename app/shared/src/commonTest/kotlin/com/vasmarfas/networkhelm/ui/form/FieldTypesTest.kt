@@ -65,6 +65,15 @@ class FieldTypesTest {
     }
 
     @Test
+    fun onlyTheDeclaredNumericUnitMayFollowTheValue() {
+        val size = ValueType.Integer(64, 4096, "KiB")
+        val seconds = ValueType.Decimal(0.0, 10.0, "s")
+        assertEquals(listOf("2048 KiB", "64KiB"), fitting(size, "2048 KiB", "64KiB", "4097 KiB", "63 KiB", "64 MiB", "64 KiB KiB"))
+        assertEquals(listOf("2 s", "0.5s"), fitting(seconds, "2 s", "0.5s", "2ms", "10.1 s", "s", "NaN", "Infinity"))
+        assertEquals("2ms", "2ms".withoutUnit("s"))
+    }
+
+    @Test
     fun decimals() {
         val values = arrayOf("12.5", "12.5%", "100", "150", "abc")
         assertEquals(values.take(3), fitting(ValueType.Decimal(0.0, 100.0, "%"), *values))

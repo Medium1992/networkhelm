@@ -39,7 +39,7 @@ The stores check every version for a few days, so a new version shows up on the 
 
 ## First connection
 
-1. Start the app. The connection window opens.
+1. Start the app. On first launch, take the four-step tour or skip to the connection form. To try the app without a router, choose Try the RouterOS demo. Replay the tour from About, Quick start.
 2. Type the address of the router: its IP address or name. A port is needed only if it is not the standard one. The app checks which ports answer, finds out the kind of device and picks the protocol.
 3. Enter the user name and password of the router. Remember the password keeps it in the protected storage of the system.
 4. Press Connect.
@@ -50,6 +50,10 @@ If the connection is not encrypted (the API on port 8728, HTTP, SNMP v2c), the a
 
 ## What it does
 
+**Device management.** Create [dashboards](GUIDE.md#device-management) for groups and platforms. Check health, resource usage, interfaces and neighbors or save configuration exports using address book entries without opening device tabs. Client details open in a separate window. The overview shows the address, port and sources. Switch to the field view to inspect individual values.
+
+**Testing 2.0.** EVA has light and dark variants. The Linux dashboard links to services, disks and logs. Network tools compare IPv4 sets and calculate tunnel MTU. The optional [assistant](GUIDE.md#assistant-and-magi) supports separate profiles, local models and a three-model MAGI vote. The chat lives in app/shared under ui/assistant and the API clients in core under assistant.
+
 **Windows like on the router.** A menu with search (Alt+F), windows with tabs, Apply and OK buttons. Fields, tabs and columns come from the router, so the sections of a new RouterOS version show up without an update of the app. Settings has a mode Menu and windows as in WinBox: the router itself builds the menu, the windows and their buttons, as it does for WinBox.
 
 **Fast.** A MikroTik router logged in to before opens in under a second: 0.37 s on a virtual CHR, 0.5-0.7 s on an RB951Ui-2HnD, 0.03 s instead of 6-7 s on RouterOS 6.49. Firewall opens in 0.14 s on the RB951Ui. On a computer the app takes about 400 MB of memory at the connection window.
@@ -57,6 +61,8 @@ If the connection is not encrypted (the API on port 8728, HTTP, SNMP v2c), the a
 **Changes without risk.** Before Apply you see the command the change will run. A value the router will not take is marked before anything is sent. Safe Mode is on wherever the router supports it: if the connection drops, the router rolls the change back by itself. Where it does not, the app says so. A journal of the changes of the session, undo and redo.
 
 **Tables.** They update live. Filter, sort, choose columns. Selected rows copy as commands of the device itself (RouterOS, OpenWrt, VyOS, Linux, OPNsense, pfSense, Keenetic), text, CSV or JSON. Any number of a table or a form goes onto a panel of charts over time, with lines of several routers, templates and export to PNG, CSV and JSON.
+
+The [table tools](GUIDE.md#table-tools) menu saves named views, compares complete reads and shows load times. On RouterOS, open client details from a lease or an ARP row. Select an interface to see which entries refer to it.
 
 **Terminal and files.** An SSH terminal with snippets in folders, the files of the router over SFTP with an editor, SSH tunnels, connecting through another router (ProxyJump, also from `~/.ssh/config`) or RoMON, keys from ssh-agent. The page in a browser has the terminal too.
 
@@ -70,7 +76,7 @@ If the connection is not encrypted (the API on port 8728, HTTP, SNMP v2c), the a
 
 **Sync between your devices.** Routers, settings, themes, snippets and tunnels travel through a Syncthing folder, a cloud (Dropbox, Google Drive, Yandex Disk, iCloud, WebDAV, S3), a Git repository or your own NetworkHelm gateway. Off by default. Only encrypted files leave the device, and the passwords of routers only with a separate box ticked.
 
-**Themes.** Modern, Material with a colour of your own or of the system, and the look of WinBox 3. Each one light and dark, and an editor for a theme of your own.
+**Themes.** Modern, Legacy in the style of WinBox 3, Material with a custom or system colour, and EVA. Each has a light and a dark palette. You can also create your own theme in the editor.
 
 **Updates.** The app tells you when the router sees a new RouterOS and when a new NetworkHelm is out. The RouterOS versions window checks the saved routers and updates the selected ones. If GitHub does not answer, nothing is shown. What goes out for this is in the [privacy policy](privacy-policy.md).
 
@@ -91,6 +97,7 @@ If the connection is not encrypted (the API on port 8728, HTTP, SNMP v2c), the a
 | Teltonika RutOS | as OpenWrt, plus an LTE window | not tested |
 | Keenetic, Netcraze | view and change: the menu of the web interface, internet connections, VPN, firewall, firmware update, SMS and USSD, the command line over SSH | Keenetic Launcher (KN-1221) with KeeneticOS 5.1.6 and 5.1.8 |
 | Linux over SSH | view and change: system monitor, network and routes, firewall, disks, services and packages, VPN, proxies, Docker and Podman, Proxmox VE | Debian 12, Ubuntu 24.04, Fedora 44, Rocky Linux 9, Alpine 3.24, Arch Linux, openSUSE Leap 16 |
+| MikroTik SwOS | view ports, traffic, learned MAC addresses and system data over SNMP v2c, open the switch web interface for configuration | swos.demo and an SNMP test agent |
 | SNMP | find what an agent has, view and change values, create and delete table rows | a Wi-Fi router, net-snmp in a virtual machine |
 | UPnP, TR-064 | view only | UPnP on a Wi-Fi router, TR-064 not tested |
 

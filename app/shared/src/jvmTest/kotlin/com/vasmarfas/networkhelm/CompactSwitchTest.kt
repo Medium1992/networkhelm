@@ -16,19 +16,45 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Constraints
 import com.vasmarfas.networkhelm.app.MemoryStorage
+import com.vasmarfas.networkhelm.app.SavedRouters
 import com.vasmarfas.networkhelm.app.Services
+import com.vasmarfas.networkhelm.app.Storage
 import com.vasmarfas.networkhelm.demo.demoHosts
 import com.vasmarfas.networkhelm.demo.demoRouter
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.transport.MemoryTrustStore
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import java.util.Locale
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 
 @OptIn(ExperimentalTestApi::class)
 class CompactSwitchTest {
+
+    @Test
+    fun savedRoutersAreReadOnceAtStartupAndAgainOnReturn() = runDesktopComposeUiTest(1280, 800) {
+        val files = MemoryStorage()
+        runBlocking { SavedRouters(files).load() }
+        var reads = 0
+        val storage = object : Storage by files {
+            override suspend fun read(name: String): String? {
+                if (name == SavedRouters.FILE) reads++
+                return files.read(name)
+            }
+        }
+        val shell = Shell(Services(storage, MemoryTrustStore(), neighbors = null), TestScope())
+        setContent { App(shell) }
+        waitForIdle()
+        assertEquals(1, reads)
+        shell.add(assertNotNull(demoRouter(demoHosts.getValue(Platform.RouterOs))), "demo-ros")
+        waitForIdle()
+        shell.selected = shell.routers.size
+        waitForIdle()
+        assertEquals(2, reads)
+    }
 
     private fun SkikoComposeUiTest.present(text: String) = onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
 

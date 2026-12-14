@@ -54,6 +54,7 @@ import com.vasmarfas.networkhelm.ui.kit.hand
 import com.vasmarfas.networkhelm.ui.kit.rememberCopier
 import com.vasmarfas.networkhelm.ui.terminal.LocalTerminal
 import com.vasmarfas.networkhelm.ui.terminal.TerminalView
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -255,12 +256,12 @@ private fun ContainerStats(session: DeviceSession, container: String) {
     val sentName = stringResource(Res.string.docker_stats_sent)
     val readName = stringResource(Res.string.docker_stats_read)
     val writtenName = stringResource(Res.string.docker_stats_written)
-    val cpu = remember(container) { Series(cpuName, palette.accent, Ring(SAMPLES)) }
-    val memory = remember(container) { Series(memoryName, palette.success, Ring(SAMPLES)) }
-    val received = remember(container) { Series(receivedName, palette.accent, Ring(SAMPLES)) }
-    val sent = remember(container) { Series(sentName, palette.success, Ring(SAMPLES)) }
-    val read = remember(container) { Series(readName, palette.accent, Ring(SAMPLES)) }
-    val written = remember(container) { Series(writtenName, palette.warning, Ring(SAMPLES)) }
+    val cpu = remember(container) { Series(cpuName, Palette::accent, Ring(SAMPLES)) }
+    val memory = remember(container) { Series(memoryName, Palette::success, Ring(SAMPLES)) }
+    val received = remember(container) { Series(receivedName, Palette::accent, Ring(SAMPLES)) }
+    val sent = remember(container) { Series(sentName, Palette::success, Ring(SAMPLES)) }
+    val read = remember(container) { Series(readName, Palette::accent, Ring(SAMPLES)) }
+    val written = remember(container) { Series(writtenName, Palette::warning, Ring(SAMPLES)) }
     var limit by remember(container) { mutableStateOf<Double?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }

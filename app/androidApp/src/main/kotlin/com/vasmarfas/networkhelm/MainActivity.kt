@@ -20,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toComposeRect
 import androidx.compose.ui.platform.LocalConfiguration
@@ -42,6 +43,7 @@ import com.vasmarfas.networkhelm.ui.terminal.AndroidTerminal
 import com.vasmarfas.networkhelm.ui.terminal.LocalTerminal
 import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.dialogs.init
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
@@ -58,7 +60,10 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(shell) { onDispose { shell.routers.toList().forEach(shell::disconnect) } }
             val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
             val fold by remember { WindowInfoTracker.getOrCreate(this@MainActivity).windowLayoutInfo(this@MainActivity).map(::foldOf) }.collectAsState(null)
-            LaunchedEffect(Unit) { if (!localNetworkAllowed(this@MainActivity)) ask.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }
+            LaunchedEffect(shell) {
+                snapshotFlow { shell.settings.loaded && !shell.guideShown && shell.routers.getOrNull(shell.selected) == null }.first { it }
+                if (!localNetworkAllowed(this@MainActivity)) ask.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            }
             BackHandler(enabled = shell.canGoBack) { shell.back() }
             val configuration = LocalConfiguration.current
             val night = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES

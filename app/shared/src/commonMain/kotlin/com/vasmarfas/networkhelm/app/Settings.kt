@@ -16,6 +16,7 @@ import com.vasmarfas.networkhelm.sync.Record
 import com.vasmarfas.networkhelm.sync.recordJson
 import com.vasmarfas.networkhelm.ui.kit.UiDensity
 import com.vasmarfas.networkhelm.ui.table.CommentMode
+import com.vasmarfas.networkhelm.ui.theme.AccentPresets
 import com.vasmarfas.networkhelm.ui.theme.BundledThemes
 import com.vasmarfas.networkhelm.ui.theme.DefaultAccent
 import com.vasmarfas.networkhelm.ui.theme.HexColor
@@ -61,7 +62,21 @@ data class Settings(
     // null until the user shows or hides it: then the panel stands in a window wide enough for it and the toolbar of a router
     val connectionPanel: Boolean? = null,
     val connectionPanelWidth: Float? = null,
+    val assistantWindow: Boolean = false,
+    val assistantAccess: String = "Diagnostics",
+    val assistantConfig: Boolean = true,
+    val assistantDocs: Boolean = true,
+    val assistantMcp: Boolean = true,
+    val assistantTools: Boolean = true,
+    val fleetWindow: Boolean = true,
+    val assistantWidth: Float? = null,
+    val fleetWidth: Float? = null,
     val savedOrder: SavedOrder = SavedOrder.Address,
+    val fleetCpu: Boolean = true,
+    val fleetMemory: Boolean = true,
+    val fleetBoard: Boolean = true,
+    val fleetLimit: Int = 90,
+    val fleetPeriod: Int = 30,
     val resourceBar: Boolean = true,
     val barAbove: Boolean = false,
     val barOrder: List<BarItem> = BarItem.entries,
@@ -102,21 +117,34 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
     // an edit of the user and the settings of other devices go into the files one after the other
     private val lock = Mutex()
 
-    val all: List<ThemeFile> get() = BundledThemes + themes
+    // a name that became bundled may already belong to a saved theme
+    val all: List<ThemeFile>
+        get() = if (themes.isEmpty()) BundledThemes else BundledThemes.filterNot { builtIn -> themes.any { it.name == builtIn.name } } + themes
 
-    val theme: ThemeFile get() = all.firstOrNull { it.name == current.theme } ?: Modern
+    val theme: ThemeFile
+        get() {
+            val name = current.theme
+            themes.firstOrNull { it.name == name }?.let { return it }
+            return if (name == Modern.name) Modern else BundledThemes.firstOrNull { it.name == name } ?: Modern
+        }
 
     // the chosen theme in the colours it is drawn with, the system's where the settings ask for them and the platform has them
     @Composable
     fun drawnTheme(): ThemeFile {
-        val accent = systemAccent().takeIf { current.systemColours } ?: current.accent
+        val preset = current.accent.takeIf { seed -> AccentPresets.any { it.first == seed } }
+        val accent = systemAccent().takeIf { current.systemColours } ?: preset ?: DefaultAccent
         val chosen = theme
         return remember(chosen, accent) { chosen.accented(accent) }
     }
 
     suspend fun load() = lock.withLock {
-        settingRecords.match {
-            storage.read(SETTINGS)?.let { text ->
+        failure = null
+        var firstRun = false
+        settingRecords.match { existing ->
+            val text = storage.read(SETTINGS)
+            if (text == null) {
+                firstRun = !loaded && !existing
+            } else {
                 try {
                     use(json.decodeFromString(Settings.serializer(), text))
                 } catch (e: IllegalArgumentException) {
@@ -128,18 +156,22 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
             settingEntries(current)
         }
         themeRecords.match {
-            storage.read(THEMES)?.let { text ->
-                try {
-                    themes.addAll(json.decodeFromString(serializer, text))
-                } catch (e: IllegalArgumentException) {
-                    themesUnread = true
-                    failure = "$THEMES: ${e.message}"
-                    return@match null
-                }
+            val stored = try {
+                storage.read(THEMES)?.let { json.decodeFromString(serializer, it) }.orEmpty()
+            } catch (e: IllegalArgumentException) {
+                themesUnread = true
+                failure = "$THEMES: ${e.message}"
+                return@match null
+            }
+            themesUnread = false
+            if (themes != stored) {
+                themes.clear()
+                themes.addAll(stored)
             }
             themeEntries(themes)
         }
         loaded = true
+        firstRun && failure == null
     }
 
     suspend fun change(edit: (Settings) -> Settings) = lock.withLock {
@@ -246,6 +278,8 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
         val DEVICE_SETTINGS = setOf(
             "scale", "probe", "tablesAsTabs", "rowSpacing", "density", "columnLines", "listsBelow", "menuBelow", "connectSplit", "resourceBar", "barAbove",
             "connectionPanel", "connectionPanelWidth",
+            "assistantWindow", "fleetWindow", "assistantWidth", "fleetWidth",
+            "assistantAccess", "assistantConfig", "assistantDocs", "assistantMcp", "assistantTools",
             "barOrder", "barHidden", "barInterface", "terminalLines", "snippetPanel", "snippetPanelLeft", "snippetPanelWidth", "softwareRendering",
             "backgroundTabs", "backgroundMemory",
         )

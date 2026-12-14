@@ -39,7 +39,9 @@ import com.vasmarfas.networkhelm.session.TextStore
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -255,6 +257,59 @@ class LayoutTest {
     }
 
     @Test
+    fun aLinkToATabOutsideTheRouterVersionKeepsTheRequestedPath() {
+        val storage = MemoryStorage()
+        val tabs = listOf(PackTab("Old", "test/old"), PackTab("New", "test/new", since = "7.20"))
+        val pack = Pack(menu = listOf("Test"), window = PackWindow("Test", tabs), paths = tabs.associate { it.path to PackPath() })
+        val tab = RouterTab(FakeRouter(version = "7.17.2"), "192.0.2.1", listOf(pack), storage, TableLayouts(storage))
+        tab.open(MenuEntry("Test", "test/new"))
+        val spec = tab.specs.values.single()
+        assertEquals("test/new", spec.tabs[spec.selected].path.toString())
+        assertTrue(spec.automatic)
+    }
+
+    @Test
+    fun nativeTabsCheckAvailabilityWithoutDescribingHandlerIdsAsDirectories() = runBlocking {
+        val storage = MemoryStorage()
+        val session = object : DeviceSession by FakeRouter() {
+            override suspend fun outline(path: MenuPath): MenuSchema = error("unexpected outline of $path")
+            override suspend fun has(path: MenuPath) = path.toString() != "native/167/33"
+        }
+        val tab = RouterTab(session, "192.0.2.1", emptyList(), storage, TableLayouts(storage))
+        val wifi = WindowTab("WiFi", MenuPath.parse("native/167/34"))
+        val radios = WindowTab("Radios", MenuPath.parse("native/167/33"))
+        val spec = WindowSpec("WiFi", listOf(wifi, radios), 0)
+        tab.expand(spec)
+        assertEquals(listOf(wifi), spec.tabs)
+        tab.expand(spec)
+        assertEquals(listOf(wifi), spec.tabs)
+    }
+
+    @Test
+    fun aLateReplyAboutMissingTabsKeepsTheTabTheUserPicked() = runBlocking {
+        val storage = MemoryStorage()
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val session = object : DeviceSession by FakeRouter() {
+            override suspend fun has(path: MenuPath): Boolean {
+                asked.complete(Unit)
+                answer.await()
+                return path.toString() != "interface/vxlan"
+            }
+        }
+        val tab = RouterTab(session, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        tab.open(MenuEntry("Interfaces", "interface"))
+        val spec = tab.specs.values.single()
+        val expanding = launch { tab.expand(spec) }
+        withTimeout(5_000) { asked.await() }
+        spec.selected = spec.tabs.indexOfFirst { it.title == "Bonding" }
+        answer.complete(Unit)
+        expanding.join()
+        assertEquals("Bonding", spec.tabs[spec.selected].title)
+        assertTrue(spec.tabs.none { it.title == "VXLAN" })
+    }
+
+    @Test
     fun aWindowLeavesOutTheTabsItsRouterLacks() {
         val storage = MemoryStorage()
         val tab = RouterTab(FakeRouter(lacking = setOf("interface/vxlan", "interface/veth")), "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
@@ -302,6 +357,33 @@ class LayoutTest {
         val spec = tab.specs.values.single()
         runBlocking { tab.expand(spec) }
         assertEquals(listOf("Services", "Webserver"), spec.tabs.map { it.title })
+    }
+
+    @Test
+    fun routerOs6OffersPingBeforeCheckingTheRestOfTheMenu() = runBlocking {
+        val router = FakeRouter(version = "6.49.23")
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val old = object : DeviceSession by router {
+            override val capabilities = router.capabilities.copy(menuContents = false)
+            override suspend fun has(path: MenuPath): Boolean {
+                started.complete(Unit)
+                resume.await()
+                return path.toString() == "ping"
+            }
+        }
+        val storage = MemoryStorage()
+        val tab = RouterTab(old, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        val job = launch { tab.loadMenu(bundledMenu()) }
+        withTimeout(5_000) { started.await() }
+        fun paths() = tab.menu.orEmpty().flatMap { it.items + it }.mapNotNull { it.path }
+        assertTrue("ping" in paths())
+        assertTrue("tool/ping" !in paths())
+        assertTrue("interface" in paths())
+        resume.complete(Unit)
+        job.join()
+        assertTrue("ping" in paths())
+        assertTrue("interface" !in paths())
     }
 
     @Test

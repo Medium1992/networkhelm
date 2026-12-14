@@ -36,7 +36,7 @@ fun newerRelease(text: String, running: String): Release? {
         ?.let { (_, entry) -> Release(entry.tag.removePrefix("v"), entry.url) }
 }
 
-private class Version(private val numbers: List<Int>, private val stage: String?) : Comparable<Version> {
+class Version private constructor(private val numbers: List<Int>, private val stage: String?) : Comparable<Version> {
     val prerelease: Boolean get() = stage != null
 
     override fun compareTo(other: Version): Int {

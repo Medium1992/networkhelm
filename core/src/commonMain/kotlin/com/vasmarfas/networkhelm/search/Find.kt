@@ -33,9 +33,13 @@ const val SearchLimit = 20_000
 fun places(platform: Platform): List<Place> = when (platform) {
     Platform.RouterOs -> routerOsPlaces
     Platform.OpenWrt -> openWrtPlaces
-    Platform.Ssh -> emptyList()
+    Platform.Ssh -> linuxPlaces
     Platform.Opnsense -> opnsensePlaces
     Platform.Snmp -> snmpPlaces
+    Platform.SwOs -> listOf(
+        Place("interface", listOf("name", "mac-address", "comment", "description")),
+        Place("interface/bridge/host", listOf("mac-address", "on-interface", "bridge-port"), big = true),
+    )
     Platform.Upnp -> upnpPlaces
     Platform.Pfsense -> pfsensePlaces
     Platform.Keenetic -> keeneticPlaces
@@ -67,6 +71,16 @@ fun find(session: DeviceSession, lookup: Lookup, places: List<Place> = places(se
 }
 
 private val firewall = listOf("chain", "action", "src-address", "dst-address", "comment")
+
+private val linuxPlaces = listOf(
+    Place("interface", listOf("name", "mac-address", "type")),
+    Place("ip/address", listOf("address", "interface", "network")),
+    Place("ipv6/address", listOf("address", "interface")),
+    Place("ip/arp", listOf("address", "interface", "mac-address")),
+    Place("ipv6/neighbor", listOf("address", "interface", "mac-address")),
+    Place("ip/socket/listen", listOf("address", "port", "protocol", "process", "user")),
+    Place("system/service", listOf("name", "description", "status")),
+)
 
 private val routerOsPlaces = listOf(
     Place("ip/address", listOf("address", "network", "interface", "comment")),
@@ -154,6 +168,8 @@ private val keeneticPlaces = listOf(
 )
 
 private val vyosPlaces = listOf(
+    Place("status/arp", listOf("address", "mac-address", "interface")),
+    Place("status/dhcp-leases", listOf("ip-address", "mac-address", "hostname")),
     Place("interfaces/ethernet", listOf(".name", "description", "address", "hw-id")),
     Place("interfaces/bridge", listOf(".name", "description", "address")),
     Place("interfaces/wireguard", listOf(".name", "description", "address")),

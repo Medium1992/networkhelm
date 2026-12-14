@@ -1,5 +1,6 @@
 package com.vasmarfas.networkhelm.ui.table
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -168,5 +169,55 @@ class DataTableKeysTest {
         onNodeWithTag("resize-name").performMouseInput { doubleClick() }
         waitForIdle()
         assertNull(state.widths["name"])
+    }
+
+    @Test
+    fun changingTheGroupReordersTheSameRowsAndUpdatesFoldedHeaders() = runDesktopComposeUiTest(600, 340) {
+        val state = TableState<String>()
+        val rows = listOf("az", "by", "cx")
+        val field = mutableStateOf(0)
+        val folded = mutableStateOf(emptySet<String>())
+        setContent {
+            NetworkHelmTheme {
+                val index = field.value
+                DataTable(
+                    rows, listOf(TableColumn<String>("name", "Name", 200.dp) { it }), key = { it }, state = state,
+                    category = { it[index].toString() }, folded = folded.value, onFold = {},
+                )
+            }
+        }
+        waitForIdle()
+        assertTrue(top("az") < top("cx"))
+        field.value = 1
+        waitUntil(timeoutMillis = 5_000) { top("cx") < top("az") }
+        folded.value = setOf("x", "z")
+        waitForIdle()
+        onNodeWithText("az").assertDoesNotExist()
+        onNodeWithText("cx").assertDoesNotExist()
+        assertTrue(top("x") < top("by"))
+        assertTrue(top("by") < top("z"))
+    }
+
+    @Test
+    fun rowsSharingAKeyDoNotCrashTheTable() = runDesktopComposeUiTest(600, 300) {
+        val state = TableState<String>()
+        var opened = ""
+        val rows = listOf("same" to "chrome (101)", "same" to "avahi-daemon (202)", "other" to "sshd (1)")
+        setContent {
+            NetworkHelmTheme {
+                DataTable(rows, listOf(TableColumn<Pair<String, String>>("process", "Process", 240.dp) { it.second }), key = { it.first }, state = state, onOpen = { opened = it.second })
+            }
+        }
+        waitForIdle()
+        onNodeWithText("chrome (101)").assertExists()
+        onNodeWithText("avahi-daemon (202)").assertExists()
+        onNodeWithText("sshd (1)").assertExists()
+        onNodeWithText("avahi-daemon (202)").performClick()
+        onNodeWithTag("table").performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+        assertEquals("avahi-daemon (202)", opened)
+        onNodeWithTag("table").performKeyInput { pressKey(Key.DirectionDown) }
+        waitForIdle()
+        assertEquals("other", state.anchor)
     }
 }

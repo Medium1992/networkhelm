@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.ui.chart
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +17,7 @@ import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.peek
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.workspace.WorkspaceState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,17 +37,31 @@ import kotlin.time.Clock
 
 private val COLORS = listOf(0xFF3B82F6, 0xFF22C55E, 0xFFF59E0B, 0xFFEF4444, 0xFFA855F7, 0xFF14B8A6, 0xFFEC4899, 0xFF84CC16).map { Color(it) }
 
-internal fun lineColor(index: Int) = COLORS[index % COLORS.size]
+internal fun Palette.lineColor(index: Int): Color {
+    val colors = series.ifEmpty { COLORS }
+    return colors[index % colors.size]
+}
+
+internal val Palette.chartGrid: Color get() = if (series.isEmpty()) line else grid ?: line
 
 // the panels open on every router, so that a value of one router goes onto a panel of another
 internal val openPanels = mutableStateListOf<ChartPanel>()
 
 @Stable
-class ChartLine internal constructor(probe: Probe, internal val owner: ChartWindows, color: Color, rate: Boolean) {
+class ChartLine internal constructor(probe: Probe, internal val owner: ChartWindows, rate: Boolean) {
     var probe by mutableStateOf(probe)
         internal set
-    var color by mutableStateOf(color)
-    var rate by mutableStateOf(rate)
+    internal var colorIndex by mutableIntStateOf(0)
+    var stepped by mutableStateOf(false)
+    var dots by mutableStateOf(false)
+    var limit by mutableStateOf<Double?>(null)
+    private var perSecond by mutableStateOf(rate)
+    var rate: Boolean
+        get() = perSecond
+        set(value) {
+            if (value != perSecond) limit = null
+            perSecond = value
+        }
 
     // the router has no row of this name, the one of a template
     var missing by mutableStateOf(false)
@@ -70,7 +86,7 @@ class ChartLine internal constructor(probe: Probe, internal val owner: ChartWind
         val data = samples.data
         val index = if (time == null) data.size - 1 else data.from(time + 1) - 1
         if (index < 0 || time != null && time - data.times[index] > period * 3) return null
-        return values(data)[index].takeIf { !it.isNaN() }
+        return values(data)[index].takeIf { it.isFinite() }
     }
 
     // two panels may hold the line for a moment while it moves between them
@@ -88,6 +104,12 @@ class ChartBox {
     val lines = mutableStateListOf<ChartLine>()
 
     val title: String get() = lines.joinToString(", ") { it.probe.label }
+
+    internal fun nextColor(): Int {
+        val used = BooleanArray(lines.size + 1)
+        for (line in lines) if (line.colorIndex < used.size) used[line.colorIndex] = true
+        return used.indexOf(false)
+    }
 }
 
 @Stable
@@ -123,7 +145,7 @@ class ChartPanel internal constructor(val id: Long, title: String, internal val 
     fun add(lines: List<ChartLine>, to: ChartBox? = null) {
         val box = to ?: ChartBox().also { charts += it }
         for (line in lines) {
-            line.color = lineColor(box.lines.size)
+            line.colorIndex = box.nextColor()
             box.lines += line
             line.panel = this
             line.owner.attach(line, period)
@@ -151,7 +173,7 @@ class ChartPanel internal constructor(val id: Long, title: String, internal val 
         if (from === to) return
         from.lines.remove(line)
         val target = to ?: ChartBox().also { charts.add(charts.indexOf(from) + 1, it) }
-        line.color = lineColor(target.lines.size)
+        line.colorIndex = target.nextColor()
         target.lines += line
         if (from.lines.isEmpty()) charts.remove(from)
     }
@@ -204,7 +226,7 @@ class ChartPanel internal constructor(val id: Long, title: String, internal val 
 internal class Frame(val start: Long, val end: Long, val period: Long, val cursor: Long?, val marks: List<Mark>)
 
 @Serializable
-class SavedLine(val probe: Probe, val rate: Boolean)
+class SavedLine(val probe: Probe, val rate: Boolean, val stepped: Boolean = false, val dots: Boolean = false, val limit: Double? = null)
 
 @Serializable
 class ChartTemplate(val name: String, val charts: List<List<SavedLine>>, val period: Long = 1000L, val stacked: Boolean = false)
@@ -231,7 +253,7 @@ class ChartWindows(private val workspace: WorkspaceState, private val storage: S
 
     val router: String get() = session().device.identity
 
-    fun lines(probes: List<Probe>): List<ChartLine> = probes.mapIndexed { index, probe -> ChartLine(probe, this, lineColor(index), counter(probe.property) || probe.bits) }
+    fun lines(probes: List<Probe>): List<ChartLine> = probes.map { probe -> ChartLine(probe, this, counter(probe.property) || probe.bits) }
 
     fun openPanel(title: String, charts: List<List<ChartLine>> = emptyList(), from: ChartPanel? = null): ChartPanel {
         val shift = (workspace.windows.size % 8) * 24
@@ -322,7 +344,8 @@ class ChartWindows(private val workspace: WorkspaceState, private val storage: S
     }.orEmpty()
 
     suspend fun saveTemplate(name: String, panel: ChartPanel) {
-        val template = ChartTemplate(name, panel.charts.map { box -> box.lines.map { SavedLine(it.probe.portable(), it.rate) } }, panel.period, panel.stacked)
+        val charts = panel.charts.map { box -> box.lines.map { SavedLine(it.probe.portable(), it.rate, it.stepped, it.dots, it.limit) } }
+        val template = ChartTemplate(name, charts, panel.period, panel.stacked)
         change { all -> (all.filter { it.name != name } + template).sortedBy { it.name.lowercase() } }
     }
 
@@ -342,6 +365,12 @@ class ChartWindows(private val workspace: WorkspaceState, private val storage: S
             panel.title = template.name
             workspace.windows.firstOrNull { it.id == panel.id }?.title = template.name
         }
-        for (chart in template.charts) panel.add(chart.map { ChartLine(it.probe, this, Color.Unspecified, it.rate) })
+        for (chart in template.charts) panel.add(chart.map { saved ->
+            ChartLine(saved.probe, this, saved.rate).apply {
+                stepped = saved.stepped
+                dots = saved.dots
+                limit = saved.limit
+            }
+        })
     }
 }

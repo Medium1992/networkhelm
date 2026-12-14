@@ -1,38 +1,62 @@
 package com.vasmarfas.networkhelm.app
 
+import com.vasmarfas.networkhelm.Shell
+import com.vasmarfas.networkhelm.appVersion
+import com.vasmarfas.networkhelm.demo.demoHosts
+import com.vasmarfas.networkhelm.demo.demoRouter
 import com.vasmarfas.networkhelm.discovery.mndpSightings
 import com.vasmarfas.networkhelm.discovery.requestMndpRefresh
 import com.vasmarfas.networkhelm.miknative.connectMacTelnetOnInterface
 import com.vasmarfas.networkhelm.miknative.connectNativeHost
 import com.vasmarfas.networkhelm.miknative.macTelnetInterfaces
 import com.vasmarfas.networkhelm.miknative.nativeSide
+import com.vasmarfas.networkhelm.model.Platform
+import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.routeros.schema.FileSchemaCache
 import com.vasmarfas.networkhelm.session.connectWithSsh
 import com.vasmarfas.networkhelm.transport.FileTrustStore
 import com.vasmarfas.networkhelm.ui.files.LocalFile
 import com.vasmarfas.networkhelm.ui.sync.bookmarkedFolder
 import com.vasmarfas.networkhelm.ui.sync.syncLock
+import com.vasmarfas.networkhelm.update.Version
 import eu.anifantakis.lib.ksafe.KSafe
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.nio.file.FileSystems
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.time.Instant
+import java.time.format.DateTimeParseException
 import kotlin.concurrent.thread
+
+// the Windows image builds its class archive with a local table as well as the login screen
+suspend fun Shell.trainTables() {
+    delay(1500)
+    val host = demoHosts.getValue(Platform.RouterOs)
+    add(checkNotNull(demoRouter(host)), host)
+    routers.last().open(MenuEntry("Firewall", "ip/firewall/address-list"))
+    delay(4500)
+}
 
 fun desktopServices(directory: File): Services {
     // Skia picks the way it draws at the first window, before the settings load; a launcher that names it, as the one for Windows 7 does, keeps it
-    val renderChoice = System.getProperty("skiko.renderApi") == null
-    if (renderChoice && drawsInMemory(File(directory, "settings.json"))) System.setProperty("skiko.renderApi", "SOFTWARE")
+    val renderChoice = System.getProperty("skiko.renderApi") == null && System.getenv("SKIKO_RENDER_API").isNullOrBlank()
+    if (renderChoice) {
+        val software = drawsInMemory(File(directory, "settings.json")) ||
+            System.getProperty("os.name") == "Linux" && softwareDisplay(System.getenv(), File("/dev"))
+        if (software) System.setProperty("skiko.renderApi", "SOFTWARE")
+    }
     System.getenv("LOCALAPPDATA")?.let { File(it, "NetworkHelm\\portable") }?.takeIf { it.isDirectory }?.let { copies ->
-        thread(isDaemon = true, priority = Thread.MIN_PRIORITY) { removeUnpackedCopies(copies) }
+        thread(isDaemon = true, priority = Thread.MIN_PRIORITY) { removeUnpackedCopies(copies, directory) }
     }
     val storage = FileStorage(directory)
     val trust = FileTrustStore(File(directory, "known-routers"))
@@ -79,58 +103,131 @@ internal fun sshHome(home: File, user: String) = SshHome(user) { path ->
     found.map { file -> LocalFile(file.name, file.length()) { withContext(Dispatchers.IO) { file.readBytes() } } }
 }
 
-private fun webApp(): File? = System.getProperty("compose.application.resources.dir")?.let { File(it, "web") }?.takeIf { File(it, "index.html").isFile }
+private fun webApp(): File? = System.getProperty("compose.application.resources.dir")?.let {
+    val web = File(it, "web")
+    web.resolve("web.zip").takeIf(File::isFile) ?: web.takeIf { it.resolve("index.html").isFile }
+}
 
 private const val PORTABLE_DATA = "NetworkHelm data"
+
+// On virtual X displays the GL driver can hang on exit even after Skia falls back to CPU rendering.
+internal fun softwareDisplay(env: Map<String, String>, devices: File): Boolean {
+    val forced = env["LIBGL_ALWAYS_SOFTWARE"]
+    if (forced == "1" || forced.equals("true", ignoreCase = true)) return true
+    val display = env["DISPLAY"] ?: return false
+    if (!display.startsWith(':') && !display.startsWith("unix:")) return false
+    if (!env["WAYLAND_DISPLAY"].isNullOrBlank() || !env["VGL_DISPLAY"].isNullOrBlank()) return false
+    if (devices.resolve("dri").isDirectory || devices.resolve("nvidiactl").exists()) return false
+    return !devices.resolve("dxg").exists() || display !in setOf(":0", ":0.0", "unix:0", "unix:0.0")
+}
 
 // a file this version cannot read is reported when the settings load
 internal fun drawsInMemory(settings: File) = try {
     settings.isFile && AppSettings.json.decodeFromString(Settings.serializer(), settings.readText()).softwareRendering
 } catch (e: IllegalArgumentException) {
     false
+} catch (e: IOException) {
+    System.err.println("Cannot read the rendering setting: ${e.message}")
+    false
 }
 
-// the portable EXE of 1.4 unpacked every version into the local application data and left it there, the data of the user stayed beside the EXE
-internal fun removeUnpackedCopies(root: File) {
-    for (copy in root.listFiles().orEmpty().filter { File(it, ".unpacked").isFile }) {
+internal fun removeUnpackedCopies(root: File, directory: File) {
+    val current = Version.parse(appVersion) ?: return
+    val profile: Path
+    val portable: Path
+    try {
+        val attrs = Files.readAttributes(root.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        if (!attrs.isDirectory || attrs.isOther || attrs.isSymbolicLink) return
+        portable = root.toPath().toRealPath()
+        val home = directory.toPath().toAbsolutePath().normalize()
+        var existing = home
+        while (Files.notExists(existing)) existing = existing.parent ?: return
+        profile = existing.toRealPath().resolve(existing.relativize(home))
+        if (portable.startsWith(profile)) return
+    } catch (e: IOException) {
+        System.err.println("Cannot check portable directory: ${e.message}")
+        return
+    }
+    val versionName = Regex("""\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?""")
+    for (copy in portable.toFile().listFiles().orEmpty()) {
+        val version = copy.name.removeSuffix("-legacy").removeSuffix("-arm64")
+        if (!versionName.matches(version) || (Version.parse(version) ?: continue) >= current) continue
         try {
-            // the mark goes last, and a copy that runs now keeps it for a later start
-            for (part in copy.listFiles().orEmpty().filter { it.name != ".unpacked" }) Files.walkFileTree(part.toPath(), Removal)
-            Files.walkFileTree(copy.toPath(), Removal)
+            val base = copy.toPath()
+            val attrs = Files.readAttributes(base, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            if (!attrs.isDirectory || attrs.isOther || attrs.isSymbolicLink || profile.startsWith(base)) continue
+            val mark = base.resolve(".unpacked")
+            val image = base.resolve(".image-files")
+            if (!Files.isRegularFile(mark, NOFOLLOW_LINKS) || Files.readString(mark).trim() != version) continue
+            if (!Files.isRegularFile(image, NOFOLLOW_LINKS)) continue
+            val names = Files.readAllLines(image).toSet()
+            if ("NetworkHelm.exe" !in names) continue
+            val invalid = names.any { name ->
+                '\\' in name || ':' in name || name.split('/').any { it.isEmpty() || it == "." || it == ".." }
+            }
+            if (invalid) continue
+            val files = ArrayList<Path>()
+            var complete = false
+            Files.walkFileTree(base, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isOther || attrs.isSymbolicLink || dir.fileName.toString().equals(PORTABLE_DATA, ignoreCase = true)) return FileVisitResult.TERMINATE
+                    if (dir != base && base.relativize(dir).toFile().invariantSeparatorsPath !in names) return FileVisitResult.TERMINATE
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (!attrs.isRegularFile || attrs.isOther || attrs.isSymbolicLink) return FileVisitResult.TERMINATE
+                    if (file == mark || file == image) return FileVisitResult.CONTINUE
+                    if (base.relativize(file).toFile().invariantSeparatorsPath !in names) return FileVisitResult.TERMINATE
+                    files.add(file)
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(dir: Path, failed: IOException?): FileVisitResult {
+                    if (failed != null) throw failed
+                    if (dir == base) complete = true else files.add(dir)
+                    return FileVisitResult.CONTINUE
+                }
+            })
+            if (!complete) continue
+            // a running launcher is locked, so try it before any of its libraries
+            val launcher = base.resolve("NetworkHelm.exe")
+            if (files.remove(launcher)) Files.delete(launcher)
+            for (file in files) Files.delete(file)
+            Files.delete(image)
+            Files.delete(mark)
+            Files.delete(base)
         } catch (e: IOException) {
-            // a copy that runs now keeps its files until a later start
+            System.err.println("Cannot clean portable copy ${copy.name}: ${e.message}")
         }
     }
-    root.delete()
-}
-
-// a junction inside goes as a link, and what it points to stays
-private object Removal : SimpleFileVisitor<Path>() {
-    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-        if (!attrs.isOther) return FileVisitResult.CONTINUE
-        Files.delete(dir)
-        return FileVisitResult.SKIP_SUBTREE
-    }
-
-    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-        Files.delete(file)
-        return FileVisitResult.CONTINUE
-    }
-
-    override fun postVisitDirectory(dir: Path, failed: IOException?): FileVisitResult {
-        if (failed != null) throw failed
-        Files.delete(dir)
-        return FileVisitResult.CONTINUE
-    }
+    portable.toFile().delete()
 }
 
 // the class archive of the app is used only by jars with the times it recorded, which an unpacked zip gives in whole seconds
-private fun restoreJarTimes(app: File) {
-    val list = File(app, "jar-times.txt").takeIf { it.isFile } ?: return
-    for (line in list.readLines()) {
-        val jar = File(app, line.substringBefore('\t')).toPath()
-        val time = FileTime.from(Instant.parse(line.substringAfter('\t')))
-        if (Files.isRegularFile(jar) && Files.getLastModifiedTime(jar) != time) Files.setLastModifiedTime(jar, time)
+internal fun restoreJarTimes(app: File) {
+    val list = File(app, "jar-times.txt")
+    if (!Files.isRegularFile(list.toPath(), NOFOLLOW_LINKS)) return
+    val lines = try {
+        list.readLines()
+    } catch (e: IOException) {
+        System.err.println("Cannot read jar-times.txt: ${e.message}")
+        return
+    }
+    val jarName = Regex("""[A-Za-z0-9_+.() -]+\.jar""")
+    for (line in lines) {
+        val name = line.substringBefore('\t')
+        if (!jarName.matches(name)) continue
+        try {
+            val time = FileTime.from(Instant.parse(line.substringAfter('\t')))
+            val jar = Files.getFileAttributeView(app.toPath().resolve(name), BasicFileAttributeView::class.java, NOFOLLOW_LINKS)
+            val attributes = jar.readAttributes()
+            if (attributes.isRegularFile && attributes.lastModifiedTime() != time) jar.setTimes(time, null, null)
+        } catch (e: DateTimeParseException) {
+            System.err.println("Invalid timestamp for $name")
+        } catch (e: IOException) {
+            System.err.println("Cannot restore timestamp for $name: ${e.message}")
+        }
     }
 }
 

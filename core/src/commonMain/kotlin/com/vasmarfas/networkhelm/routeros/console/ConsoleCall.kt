@@ -6,7 +6,7 @@ import com.vasmarfas.networkhelm.routeros.api.ApiTrapException
 // RouterOS 7.17 and later serializes what print gives; 6 and the older 7.x have only the console a person reads
 enum class Dialect { Serialize, Classic }
 
-internal enum class Reply { Rows, Records, Count, Id, Text, Nothing, Pairs }
+internal enum class Reply { Rows, Records, Count, Id, Text, Nothing, Pairs, Ping }
 
 internal class ConsoleCall(
     val line: String,
@@ -117,17 +117,24 @@ internal fun classicCall(
     val menu = "/" + call.path.dropLast(1).joinToString(" ")
     val verb = call.path.last()
     val named = call.named
-    val bare = switches["/" + call.path.dropLast(1).joinToString("/")].orEmpty()
-    fun given() = named.joinToString("") { (name, value) -> " " + argument(name, value, name in yesNo, encoding, name in bare) }
+    val ping = call.command == "/ping" || call.command == "/tool/ping"
+    val bare = if (ping) setOf("do-not-fragment") else switches["/" + call.path.dropLast(1).joinToString("/")].orEmpty()
+    val flags = if (ping) yesNo + setOf("arp-ping", "nd-ping") else yesNo
+    fun given() = named.joinToString("") { (name, value) -> " " + argument(name, value, name in flags, encoding, name in bare) }
     val select = where(call.query, classic = true, encoding = encoding)
     return when {
         call.command == "/password" -> ConsoleCall("/password${given()}", Reply.Nothing, changes = true)
+        ping -> {
+            if (named.none { it.first == "address" && it.second.isNotBlank() }) throw ApiTrapException(1, "missing value(s) of argument(s) address")
+            val command = if (call.command == "/ping") "/ping" else "/tool ping"
+            ConsoleCall("$command${given()}", Reply.Ping)
+        }
         verb == "print" && named.any { it.first == "count-only" } -> ConsoleCall("$menu print count-only$select", Reply.Count, probe = true, quick = true)
         verb == "print" -> {
             val found = "[$menu find$select]"
             val rows = if (portion == null) found else "[:pick $found ${portion.first} ${portion.last + 1}]"
-            if (FIND in refused[menu].orEmpty()) ConsoleCall("\$rdrow [$menu get]", Reply.Records, proplist = call.proplist, quick = true)
-            else ConsoleCall(":foreach i in=$rows do={ \$rdrow [$menu get \$i] }", Reply.Records, menu = menu, offered = setOf(FIND), proplist = call.proplist, quick = true, heavy = portion != null)
+            if (FIND in refused[menu].orEmpty()) ConsoleCall(recordLine("$menu get"), Reply.Records, proplist = call.proplist, quick = true)
+            else ConsoleCall(":foreach i in=$rows do={${recordLine("$menu get \$i")}}", Reply.Records, menu = menu, offered = setOf(FIND), proplist = call.proplist, quick = true, heavy = portion != null)
         }
         verb == "add" -> ConsoleCall(":put [$menu add${given()}]", Reply.Id, changes = true)
         verb in CHANGES -> ConsoleCall(":put [$menu $verb${call.numbers}${given()}]", Reply.Nothing, changes = true)
@@ -138,7 +145,8 @@ internal fun classicCall(
         verb == "monitor-traffic" -> {
             val names = call.arguments.firstOrNull { it.first == "interface" }?.second?.split(',')?.filter { it.isNotEmpty() }
                 ?: throw ApiTrapException(1, "missing value(s) of argument(s) interface")
-            ConsoleCall(":foreach n in={${names.joinToString(";") { quoted(it, encoding) }}} do={ \$rdrow [$menu monitor-traffic \$n once as-value] }", Reply.Records)
+            val row = recordLine("$menu monitor-traffic \$n once as-value")
+            ConsoleCall(":foreach n in={${names.joinToString(";") { quoted(it, encoding) }}} do={$row}", Reply.Records)
         }
         else -> throw ApiTrapException(0, "$verb is not available over the console of RouterOS 6")
     }
@@ -175,6 +183,7 @@ private fun name(text: String): String {
 
 // a switch of the router, as fib of a routing table, is a word without a value: the console stops at fib=yes, and !fib clears it
 private fun argument(name: String, value: String, asYesNo: Boolean, encoding: ApiEncoding, switch: Boolean): String = when {
+    value.isEmpty() && name.startsWith('!') -> "!" + name(name.drop(1))
     value.isEmpty() && name in FLAGS -> name(name)
     switch -> if (value == "no" || value == "false") "!" + name(name) else name(name)
     else -> name(name) + "=" + token(value, asYesNo, encoding)
@@ -215,6 +224,8 @@ private fun flag(value: String) = when (value) {
     else -> value
 }
 
+internal fun String.consoleId() = if (startsWith('*') && ID.matches(this)) uppercase() else this
+
 private fun compare(value: String, encoding: ApiEncoding) = when {
     value == "true" || value == "yes" -> "yes"
     value == "false" || value == "no" -> "no"
@@ -243,8 +254,10 @@ private fun where(query: List<String>, classic: Boolean = false, encoding: ApiEn
                 stack.addLast(name(word.drop(1).substringBefore('=')) + word[0] + if (classic) compare(value, encoding) else quoted(value, encoding))
             }
             '=' in word -> {
-                val value = word.substringAfter('=')
-                stack.addLast(name(word.substringBefore('=')) + "=" + if (classic) compare(value, encoding) else quoted(flag(value), encoding))
+                val key = name(word.substringBefore('='))
+                val raw = word.substringAfter('=')
+                val value = if (key == ".id") raw.consoleId() else raw
+                stack.addLast("$key=" + if (classic) compare(value, encoding) else quoted(flag(value), encoding))
             }
             else -> stack.addLast(name(word))
         }

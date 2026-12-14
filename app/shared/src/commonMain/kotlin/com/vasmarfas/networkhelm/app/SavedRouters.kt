@@ -63,6 +63,12 @@ class SavedRouters(private val storage: Storage, clock: HlcClock = HlcClock()) {
 
     suspend fun remove(router: SavedRouter) = update { routers -> routers - router }
 
+    suspend fun regroup(selected: Set<SavedRouter>, path: String) = update { routers ->
+        require(routers.containsAll(selected))
+        val group = folderOf(path)
+        routers.map { if (it in selected) it.copy(group = group) else it }
+    }
+
     // a folder takes its routers and the folders under it to the new path
     suspend fun rename(folder: String, path: String) = update { routers ->
         routers.map { router ->

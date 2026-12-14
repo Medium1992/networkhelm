@@ -46,6 +46,8 @@ import com.vasmarfas.networkhelm.ui.kit.dialogPanel
 import com.vasmarfas.networkhelm.ui.kit.hand
 import com.vasmarfas.networkhelm.ui.kit.scrim
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evaPanel
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -54,7 +56,9 @@ import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
 import networkhelm.app.shared.generated.resources.tools_app_only
 import networkhelm.app.shared.generated.resources.tools_app_only_hint
+import networkhelm.app.shared.generated.resources.tools_budget
 import networkhelm.app.shared.generated.resources.tools_close
+import networkhelm.app.shared.generated.resources.tools_coverage
 import networkhelm.app.shared.generated.resources.tools_dns
 import networkhelm.app.shared.generated.resources.tools_hex
 import networkhelm.app.shared.generated.resources.tools_ip_info
@@ -94,6 +98,8 @@ enum class NetTool(val title: StringResource) {
     Subnet(Res.string.tools_subnet),
     Split(Res.string.tools_split),
     TransferTime(Res.string.tools_transfer),
+    Coverage(Res.string.tools_coverage),
+    Budget(Res.string.tools_budget),
     PortsRef(Res.string.tools_ports_ref),
     Wifi(Res.string.tools_wifi),
     WifiCountries(Res.string.tools_wifi_countries),
@@ -115,6 +121,7 @@ internal fun runs(tool: NetTool, ops: HostOps?, http: PublicHttp?, tcp: Boolean)
     NetTool.Ports, NetTool.Dns -> tcp
     NetTool.Whois -> http != null || tcp
     NetTool.IpInfo, NetTool.Speed -> http != null
+    NetTool.Coverage, NetTool.Budget -> true
     NetTool.Subnet, NetTool.Split, NetTool.TransferTime, NetTool.PortsRef, NetTool.Wifi, NetTool.WifiCountries, NetTool.Mac, NetTool.Hex, NetTool.Password -> true
 }
 
@@ -125,6 +132,7 @@ internal fun listed(ops: HostOps?, http: PublicHttp?, tcp: Boolean): List<NetToo
 @Composable
 fun ToolsDialog(vendors: suspend () -> MacRegistry = ::bundledVendors, router: DeviceSession? = null, onClose: () -> Unit) {
     val palette = Theme.palette
+    val eva = evangelionActive()
     val shape = RoundedCornerShape(Theme.metrics.radius)
     val ops = remember { hostOps() }
     val http = remember { publicHttp("NetworkHelm/$appVersion") }
@@ -139,7 +147,7 @@ fun ToolsDialog(vendors: suspend () -> MacRegistry = ::bundledVendors, router: D
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(Res.string.tools_title), Modifier.weight(1f), style = Theme.type.strong)
+                Text(stringResource(Res.string.tools_title), Modifier.weight(1f), style = if (eva) Theme.type.section else Theme.type.strong)
                 IconButton(Lucide.X, stringResource(Res.string.tools_close), onClose, Modifier.testTag("tools-cross"))
             }
             if (compact) {
@@ -147,15 +155,22 @@ fun ToolsDialog(vendors: suspend () -> MacRegistry = ::bundledVendors, router: D
                 Pane(chosen, usable(chosen), ops, http, vendors, router, Modifier.weight(1f))
             } else {
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(Modifier.width(180.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    ScrollArea(Modifier.width(180.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         for (tool in tools) {
                             DisableSelection {
+                                val active = eva && tool == chosen
+                                val fill = when {
+                                    active -> palette.accent
+                                    tool == chosen -> palette.selection
+                                    else -> palette.surface
+                                }
                                 Column(
-                                    Modifier.fillMaxWidth().clip(shape).background(if (tool == chosen) palette.selection else palette.surface)
+                                    Modifier.fillMaxWidth().clip(shape).background(fill)
                                         .clickable { chosen = tool }.hand().padding(horizontal = 10.dp, vertical = 6.dp).testTag("tool-${tool.name}"),
                                 ) {
-                                    Text(stringResource(tool.title), maxLines = 1)
-                                    if (!usable(tool)) Text(appOnly, color = palette.muted, style = Theme.type.small, maxLines = 1)
+                                    if (active) Text(stringResource(tool.title), color = palette.onAccent, style = Theme.type.strong)
+                                    else Text(stringResource(tool.title), maxLines = 1)
+                                    if (!usable(tool)) Text(appOnly, color = if (active) palette.onAccent else palette.muted, style = Theme.type.small, maxLines = 1)
                                 }
                             }
                         }
@@ -170,8 +185,8 @@ fun ToolsDialog(vendors: suspend () -> MacRegistry = ::bundledVendors, router: D
 
 @Composable
 private fun Pane(tool: NetTool, usable: Boolean, ops: HostOps?, http: PublicHttp?, vendors: suspend () -> MacRegistry, router: DeviceSession?, modifier: Modifier) {
-    ScrollArea(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        key(tool) {
+    key(tool) {
+        ScrollArea(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!usable) {
                 Text(stringResource(Res.string.tools_app_only_hint), Modifier.testTag("tool-app-only"), color = Theme.palette.muted)
             } else when (tool) {
@@ -187,6 +202,8 @@ private fun Pane(tool: NetTool, usable: Boolean, ops: HostOps?, http: PublicHttp
                 NetTool.Subnet -> SubnetPane()
                 NetTool.Split -> SplitPane()
                 NetTool.TransferTime -> TransferPane()
+                NetTool.Coverage -> CoveragePane()
+                NetTool.Budget -> BudgetPane()
                 NetTool.PortsRef -> PortsReferencePane()
                 NetTool.Wifi -> WifiChannelsPane()
                 NetTool.WifiCountries -> WifiCountriesPane(router)
@@ -209,10 +226,13 @@ internal fun RunButton(job: Job?, enabled: Boolean, onStart: () -> Unit) {
 
 @Composable
 internal fun Fact(label: String, value: String) {
-    Labeled(label) { Text(value, style = Theme.type.mono) }
+    val style = if (evangelionActive()) Theme.type.mono.copy(color = Theme.palette.accent) else Theme.type.mono
+    Labeled(label) { Text(value, style = style) }
 }
 
 @Composable
 internal fun Problem(text: String) {
-    Text(text, Modifier.testTag("tool-problem"), color = Theme.palette.danger, style = Theme.type.small)
+    val p = Theme.palette
+    val warning = if (evangelionActive()) Modifier.evaPanel(p, p.danger, hazard = true).padding(10.dp) else Modifier
+    Text(text, warning.testTag("tool-problem"), color = p.danger, style = Theme.type.small)
 }

@@ -57,12 +57,32 @@ class WorkspaceState(private val closed: (Long) -> Unit = {}) {
 
     val active: WindowState? get() = windows.lastOrNull { !it.minimized }
 
+    internal var tool by mutableStateOf<WindowState?>(null)
+        private set
+
     var viewport by mutableStateOf<DpSize?>(null)
 
     fun open(title: String, position: DpOffset, size: DpSize): WindowState {
         val room = viewport?.let { DpSize(max(MinSize.width, it.width - position.x - 8.dp), max(MinSize.height, it.height - position.y - 8.dp)) }
         val fitted = if (room == null) size else DpSize(min(size.width, room.width), min(size.height, room.height))
         return WindowState(nextId++, title, position, fitted).also { windows += it }
+    }
+
+    internal fun openTool(title: String, position: DpOffset, size: DpSize, onClose: () -> Unit): WindowState {
+        val window = open(title, position, size)
+        window.closeGuard = {
+            onClose()
+            true
+        }
+        tool = window
+        return window
+    }
+
+    internal fun detachTool(window: WindowState) {
+        if (window !== tool) return
+        windows -= window
+        kept -= window.id
+        tool = null
     }
 
     fun fit(window: WindowState, more: Dp) {
@@ -99,6 +119,7 @@ class WorkspaceState(private val closed: (Long) -> Unit = {}) {
             if (window.minimized) bringToFront(window)
             return
         }
+        if (window === tool) return detachTool(window)
         windows -= window
         kept -= window.id
         closed(window.id)

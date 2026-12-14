@@ -45,6 +45,7 @@ import com.vasmarfas.networkhelm.ui.table.DataTable
 import com.vasmarfas.networkhelm.ui.table.TableColumn
 import com.vasmarfas.networkhelm.ui.table.TableState
 import com.vasmarfas.networkhelm.ui.table.rowsAsCsv
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -127,10 +128,10 @@ internal fun LinuxVpnPanelView(tab: RouterTab) {
     val peers = if (one?.id?.startsWith("amneziawg/") == true) AWG_PEERS else VPN_PEERS
     val downloadName = stringResource(Res.string.dashboard_download)
     val uploadName = stringResource(Res.string.dashboard_upload)
-    val receiving = remember(tab, downloadName) { Series(downloadName, palette.accent, Ring(VPN_SAMPLES)) }
-    val sending = remember(tab, uploadName) { Series(uploadName, palette.success, Ring(VPN_SAMPLES)) }
-    val oneIn = remember(tab, one?.id, downloadName) { Series("${shownUser(one)} $downloadName", palette.warning, Ring(VPN_SAMPLES)) }
-    val oneOut = remember(tab, one?.id, uploadName) { Series("${shownUser(one)} $uploadName", palette.danger, Ring(VPN_SAMPLES)) }
+    val receiving = remember(tab, downloadName) { Series(downloadName, Palette::accent, Ring(VPN_SAMPLES)) }
+    val sending = remember(tab, uploadName) { Series(uploadName, Palette::success, Ring(VPN_SAMPLES)) }
+    val oneIn = remember(tab, one?.id, downloadName) { Series("${shownUser(one)} $downloadName", Palette::warning, Ring(VPN_SAMPLES)) }
+    val oneOut = remember(tab, one?.id, uploadName) { Series("${shownUser(one)} $uploadName", Palette::danger, Ring(VPN_SAMPLES)) }
     LaunchedEffect(services) {
         // a service that is stopped or read for the first time has no rate yet: the point sums those that have one
         val rated = services.filter { !it["rx-rate"].isNullOrEmpty() }

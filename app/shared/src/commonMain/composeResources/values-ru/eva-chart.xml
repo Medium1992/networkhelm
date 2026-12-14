@@ -1,0 +1,8 @@
+<resources>
+    <string name="chart_dots">Показывать точки</string>
+    <string name="chart_stepped">Ступенчатая линия</string>
+    <string name="chart_limit">Верхний порог</string>
+    <string name="chart_limit_hint">Чтобы убрать порог, очистите поле.</string>
+    <string name="chart_limit_invalid">Проверьте число и единицу измерения.</string>
+    <string name="chart_limit_alarm">Выше порога</string>
+</resources>

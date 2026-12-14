@@ -22,9 +22,12 @@ import com.vasmarfas.networkhelm.app.quit
 import com.vasmarfas.networkhelm.app.rememberFrameState
 import com.vasmarfas.networkhelm.app.rememberShown
 import com.vasmarfas.networkhelm.app.reportStartupFailure
+import com.vasmarfas.networkhelm.app.trainTables
 import com.vasmarfas.networkhelm.ui.about.appIcon
 import com.vasmarfas.networkhelm.ui.kit.HintHost
+import com.vasmarfas.networkhelm.ui.kit.LocalWindowKeys
 import com.vasmarfas.networkhelm.ui.kit.TextMenus
+import com.vasmarfas.networkhelm.ui.kit.WindowKeys
 import com.vasmarfas.networkhelm.ui.main.PathWindow
 import com.vasmarfas.networkhelm.ui.terminal.BossTerminal
 import com.vasmarfas.networkhelm.ui.terminal.LocalTerminal
@@ -54,9 +57,10 @@ fun main(args: Array<String>) {
 private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) = application {
     val scope = rememberCoroutineScope()
     val shell = remember { Shell(desktopServices(directory), scope, canDetach = true) }
-    if (System.getProperty("networkhelm.appcds") != null) {
+    val archive = System.getProperty("networkhelm.appcds")
+    if (archive != null) {
         LaunchedEffect(Unit) {
-            delay(5000)
+            if (archive == "train") shell.trainTables() else delay(5000)
             exitApplication()
         }
     }
@@ -64,11 +68,13 @@ private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) 
     WindowFailures {
         val tab = shell.routers.getOrNull(shell.selected)
         val frame = rememberFrameState(shell.services.storage)
+        val keys = remember { WindowKeys() }
         Window(
             onCloseRequest = { shell.quit { quit() } },
             state = frame,
             title = tab?.let { "${it.session.device.identity} (${it.address}) — NetworkHelm" } ?: "NetworkHelm",
             icon = appIcon(),
+            onPreviewKeyEvent = keys::dispatch,
         ) {
             LaunchedEffect(shell) {
                 for (launch in launches) {
@@ -79,7 +85,7 @@ private fun startApplication(directory: File, launches: ReceiveChannel<Launch>) 
             }
             ClearTypeLayer()
             ShellTheme(shell, relocalize = false) { WorkspaceBackground() }
-            CompositionLocalProvider(LocalTerminal provides { channel, modifier -> BossTerminal(channel, modifier) }) {
+            CompositionLocalProvider(LocalTerminal provides { channel, modifier -> BossTerminal(channel, modifier) }, LocalWindowKeys provides keys) {
                 MenuLook(shell) { App(shell, shown = rememberShown()) }
             }
         }

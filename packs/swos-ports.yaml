@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=./pack.schema.json
+platform: swos
+menu: [Ports]
+window:
+  title: Ports
+  tabs:
+    - { title: Ports, path: interface }
+paths:
+  interface:
+    columns: [name, status, speed, tx-bits-per-second, rx-bits-per-second, tx-error, rx-error, tx-drop, rx-drop, mac-address]
+    readonly: [tx-bits-per-second, rx-bits-per-second, tx-packets-per-second, rx-packets-per-second]
+    monitor: { command: interface/monitor-traffic, argument: interface }
+    form: port
+forms:
+  port:
+    title: Port
+    tabs:
+      - title: Link
+        readonly: true
+        fields: [name, status, speed, description, comment, type, mtu, mac-address]
+      - title: Traffic
+        readonly: true
+        fields: [tx-bits-per-second, rx-bits-per-second, tx-packets-per-second, rx-packets-per-second]
+        monitor: { command: interface/monitor-traffic, argument: interface }
+        chart: true
+      - title: Statistics
+        readonly: true
+        fields: [tx-byte, rx-byte, tx-packet, rx-packet, tx-drop, rx-drop, tx-error, rx-error]
+labels:
+  mtu: MTU

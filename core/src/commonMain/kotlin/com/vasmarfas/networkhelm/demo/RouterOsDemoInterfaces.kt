@@ -465,7 +465,7 @@ internal fun DemoBuilder.interfacesDemo() {
     ) {
         row(
             "interface=wifi2", "ssid=DemoNet-5G", "mac-address=00:00:5E:00:53:65", "uptime=3h12m40s", "last-activity=120ms", "signal=-48", "auth-type=wpa3-psk", "band=5ghz-ax",
-            "tx-rate=1.2Gbps", "rx-rate=864.7Mbps", "packets=301204,142993", "bytes=412809221,88120344",
+            "tx-rate=1.2Gbps", "rx-rate=864.7Mbps", "channel=5180/ax/Ceee", "packets=301204,142993", "bytes=412809221,88120344",
         )
         row(
             "interface=wifi2", "ssid=DemoNet-5G", "mac-address=00:00:5E:00:53:66", "uptime=41m18s", "last-activity=4s", "signal=-57", "auth-type=wpa3-psk", "band=5ghz-ax",

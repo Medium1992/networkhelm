@@ -8,6 +8,9 @@ on:
       version_name:
         type: string
         required: true
+      version_code:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -27,6 +30,7 @@ jobs:
       - name: Build the bundle and the page
         env:
           APP_VERSION_NAME: ${{ inputs.version_name }}
+          APP_VERSION_CODE: ${{ inputs.version_code }}
           # the minifier of the JavaScript bundle of 1.4.0 ran out of the default heap of node on the runner
           NODE_OPTIONS: --max-old-space-size=8192
         run: sh tools/release/gradle.sh :app:webApp:pagesBundle

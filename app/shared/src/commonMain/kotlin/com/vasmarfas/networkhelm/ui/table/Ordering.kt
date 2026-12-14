@@ -8,7 +8,7 @@ internal class CellKey(private val rank: Int, private val magnitude: Double, pri
     override fun compareTo(other: CellKey): Int = when {
         rank != other.rank -> rank.compareTo(other.rank)
         rank == NUMBER -> magnitude.compareTo(other.magnitude)
-        rank == TEXT -> naturalOrder.compare(text, other.text)
+        rank == TEXT && text != other.text -> naturalOrder.compare(text, other.text)
         else -> 0
     }
 }
@@ -31,6 +31,9 @@ internal fun cellKey(text: String): CellKey {
 }
 
 private fun magnitude(text: String): Double? {
+    val first = text.first()
+    if (first !in '0'..'9' && first != '+' && first != '-' && text.getOrNull(3) != '/') return null
+    if (text.length <= 15 && text.all { it in '0'..'9' }) return text.toLong().toDouble()
     // no quantity, interval or date has two dots, and an address of version 4 has three
     if (text.count { it == '.' } > 1) return null
     quantity.matchEntire(text)?.let { match ->
@@ -41,12 +44,13 @@ private fun magnitude(text: String): Double? {
     }
     spelled.matchEntire(text)?.let { match ->
         val (weeks, days, hours, minutes, seconds, millis) = match.destructured
-        fun part(value: String, unit: Int) = (value.toIntOrNull() ?: 0).toDouble() * unit
+        fun part(value: String, unit: Int) = if (value.isEmpty()) 0.0 else value.toDouble() * unit
         return part(weeks, 604800) + part(days, 86400) + part(hours, 3600) + part(minutes, 60) + part(seconds, 1) + part(millis, 1) / 1000
     }
     clock.matchEntire(text)?.let { match ->
         val (days, hours, minutes, seconds, fraction) = match.destructured
-        return (days.toIntOrNull() ?: 0) * 86400.0 + hours.toInt() * 3600 + minutes.toInt() * 60 + seconds.toInt() + (fraction.takeIf { it.isNotEmpty() }?.let { "0.$it".toDouble() } ?: 0.0)
+        val wholeDays = if (days.isEmpty()) 0.0 else days.toDouble() * 86400
+        return wholeDays + hours.toDouble() * 3600 + minutes.toInt() * 60 + seconds.toInt() + (fraction.takeIf { it.isNotEmpty() }?.let { "0.$it".toDouble() } ?: 0.0)
     }
     isoDate.matchEntire(text)?.let { match ->
         val (year, month, day, hour, minute, second) = match.destructured

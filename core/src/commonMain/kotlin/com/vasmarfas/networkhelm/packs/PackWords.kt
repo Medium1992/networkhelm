@@ -20,7 +20,9 @@ fun Pack.worded(words: Map<String, String>): Pack {
             path.copy(labels = path.labels.mapValues { word(it.value) }, columnLabels = path.columnLabels.mapValues { word(it.value) }, actions = path.actions.map { it.copy(title = word(it.title)) })
         },
         forms.mapValues { (_, form) ->
-            PackForm(form.title?.let(::title), form.tabs.map { PackFormTab(word(it.title), it.fields, it.readonly, it.since, it.until, it.path, it.monitor, it.chart, it.graph, it.inline) }, form.only, form.confirm, form.renamed)
+            PackForm(form.title?.let(::title), form.tabs.map { tab ->
+                PackFormTab(word(tab.title), tab.fields, tab.readonly, tab.since, tab.until, tab.path, tab.monitor, tab.chart, tab.graph, tab.inline, tab.graphs, tab.notes.mapValues { it.value.map(::word) })
+            }, form.only, form.confirm, form.renamed, form.editWhen)
         },
         labels.mapValues { word(it.value) } + named,
         since,

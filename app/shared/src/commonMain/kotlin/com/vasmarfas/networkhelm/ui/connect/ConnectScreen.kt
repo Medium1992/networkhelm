@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +58,8 @@ import com.composables.icons.lucide.Group
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Key
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.MessageSquare
+import com.composables.icons.lucide.Network
 import com.composables.icons.lucide.Package
 import com.composables.icons.lucide.PanelBottom
 import com.composables.icons.lucide.PanelRight
@@ -73,6 +77,7 @@ import com.vasmarfas.networkhelm.app.SavedRouter
 import com.vasmarfas.networkhelm.app.SavedRouters
 import com.vasmarfas.networkhelm.app.Services
 import com.vasmarfas.networkhelm.app.canSeal
+import com.vasmarfas.networkhelm.app.swOsPage
 import com.vasmarfas.networkhelm.discovery.Found
 import com.vasmarfas.networkhelm.discovery.MndpSighting
 import com.vasmarfas.networkhelm.discovery.hosts
@@ -98,6 +103,7 @@ import com.vasmarfas.networkhelm.ui.kit.Labeled
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.LocalSubmit
 import com.vasmarfas.networkhelm.ui.kit.SecretField
+import com.vasmarfas.networkhelm.ui.kit.Segments
 import com.vasmarfas.networkhelm.ui.kit.Select
 import com.vasmarfas.networkhelm.ui.kit.SplitState
 import com.vasmarfas.networkhelm.ui.kit.TabStrip
@@ -173,6 +179,7 @@ import networkhelm.app.shared.generated.resources.kind_opnsense
 import networkhelm.app.shared.generated.resources.kind_other
 import networkhelm.app.shared.generated.resources.kind_pfsense
 import networkhelm.app.shared.generated.resources.kind_routeros
+import networkhelm.app.shared.generated.resources.kind_swos
 import networkhelm.app.shared.generated.resources.kind_vyos
 import networkhelm.app.shared.generated.resources.renew_change
 import networkhelm.app.shared.generated.resources.renew_new
@@ -192,10 +199,8 @@ import networkhelm.app.shared.generated.resources.connect_browser_shut
 import networkhelm.app.shared.generated.resources.connect_community
 import networkhelm.app.shared.generated.resources.connect_open_file
 import networkhelm.app.shared.generated.resources.connect_open_file_hint
-import networkhelm.app.shared.generated.resources.connect_opnsense_key
 import networkhelm.app.shared.generated.resources.connect_own_mac
 import networkhelm.app.shared.generated.resources.connect_own_mac_hint
-import networkhelm.app.shared.generated.resources.connect_pfsense_key
 import networkhelm.app.shared.generated.resources.connect_password
 import networkhelm.app.shared.generated.resources.connect_plain_community
 import networkhelm.app.shared.generated.resources.connect_plain_warning
@@ -213,6 +218,8 @@ import networkhelm.app.shared.generated.resources.connect_snmp3_plain
 import networkhelm.app.shared.generated.resources.connect_snmp3_privacy
 import networkhelm.app.shared.generated.resources.connect_snmp3_user
 import networkhelm.app.shared.generated.resources.connect_snmp_community
+import networkhelm.app.shared.generated.resources.connect_swos
+import networkhelm.app.shared.generated.resources.connect_swos_web
 import networkhelm.app.shared.generated.resources.connect_upnp_port
 import networkhelm.app.shared.generated.resources.connect_ssh_agent
 import networkhelm.app.shared.generated.resources.connect_ssh_agent_hint
@@ -230,6 +237,19 @@ import networkhelm.app.shared.generated.resources.connect_via_hint
 import networkhelm.app.shared.generated.resources.connect_via_romon
 import networkhelm.app.shared.generated.resources.connect_via_ssh
 import networkhelm.app.shared.generated.resources.connect_vyos_key
+import networkhelm.app.shared.generated.resources.firewall_login_header
+import networkhelm.app.shared.generated.resources.firewall_login_key
+import networkhelm.app.shared.generated.resources.firewall_login_local
+import networkhelm.app.shared.generated.resources.firewall_login_method
+import networkhelm.app.shared.generated.resources.firewall_login_need_key
+import networkhelm.app.shared.generated.resources.firewall_login_need_pair
+import networkhelm.app.shared.generated.resources.firewall_login_need_user
+import networkhelm.app.shared.generated.resources.firewall_login_opnsense
+import networkhelm.app.shared.generated.resources.firewall_login_pfsense_key
+import networkhelm.app.shared.generated.resources.firewall_login_pfsense_local
+import networkhelm.app.shared.generated.resources.firewall_login_remember_key
+import networkhelm.app.shared.generated.resources.firewall_login_remember_secret
+import networkhelm.app.shared.generated.resources.firewall_login_secret
 import networkhelm.app.shared.generated.resources.encoding_cp1251
 import networkhelm.app.shared.generated.resources.encoding_utf8
 import networkhelm.app.shared.generated.resources.error_address
@@ -311,6 +331,8 @@ import networkhelm.app.shared.generated.resources.trust_new_tls
 import networkhelm.app.shared.generated.resources.trust_previous
 import networkhelm.app.shared.generated.resources.trust_reject
 import networkhelm.app.shared.generated.resources.versions_title
+import networkhelm.app.shared.generated.resources.assistant_title
+import networkhelm.app.shared.generated.resources.fleet_title
 
 private val FORM_WIDTH = 480.dp
 
@@ -330,14 +352,20 @@ fun ConnectScreen(
     onSettings: () -> Unit = {},
     onTools: () -> Unit = {},
     onVersions: (() -> Unit)? = null,
+    onFleet: (() -> Unit)? = null,
     probe: Boolean = false,
     picked: Picked? = null,
     onPicked: () -> Unit = {},
+    onLogin: ((String, Long) -> Unit)? = null,
+    onAssistant: (() -> Unit)? = null,
     onConnected: (DeviceSession, String, RouterOsLogin?) -> Unit,
 ) {
     val state = remember { ConnectState(services, saved, scope, questions) }
     val language = LocalLocale.current.language
-    SideEffect { state.language = language }
+    SideEffect {
+        state.language = language
+        state.onLogin = onLogin
+    }
     LaunchedEffect(state) { state.follow() }
     LaunchedEffect(state, probe) { if (probe) state.probe() }
     DisposableEffect(state) { onDispose { state.renewing?.skip() } }
@@ -424,7 +452,7 @@ fun ConnectScreen(
             beside -> Row(Modifier.fillMaxSize().padding(margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val scrolled = rememberScrollState()
                 Column(Modifier.width(FORM_WIDTH).fillMaxHeight().then(card)) {
-                    Header(onAbout, onSettings, onTools, Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), icons = true)
+                    Header(onAbout, onSettings, onTools, onFleet, onAssistant, Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), icons = true)
                     Box(Modifier.fillMaxWidth().height(1.dp).background(palette.line))
                     Box(Modifier.weight(1f)) {
                         form(Modifier.verticalScroll(scrolled).padding(12.dp), true)
@@ -437,7 +465,7 @@ fun ConnectScreen(
             compact -> {
                 val scrolled = rememberScrollState()
                 Column(Modifier.fillMaxSize().verticalScroll(scrolled).padding(margin), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Header(onAbout, onSettings, onTools)
+                    Header(onAbout, onSettings, onTools, onFleet, onAssistant)
                     form(card.padding(12.dp), true)
                     lists(Modifier.fillMaxWidth().height(420.dp))
                 }
@@ -446,7 +474,7 @@ fun ConnectScreen(
             // the form and the lists scroll apart, and the part of the form keeps the height of its first look,
             // so a form that grows as a router fills it never moves a row from under the pointer
             else -> Column(Modifier.widthIn(max = 760.dp).fillMaxSize().padding(margin), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Header(onAbout, onSettings, onTools)
+                Header(onAbout, onSettings, onTools, onFleet, onAssistant)
                 VerticalSplit(split, Modifier.weight(1f), least = 120.dp, first = {
                     val scrolled = rememberScrollState()
                     Box(Modifier.fillMaxSize()) {
@@ -564,8 +592,9 @@ private fun Form(
     // filled, the fields reach the right edge of the panel; otherwise they keep one width in a wider column
     val field = if (fill) Modifier.fillMaxWidth() else Modifier.width(300.dp)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val mac = state.protocol == Access.MacTelnet
         Labeled(stringResource(Res.string.connect_address)) {
-            TextField(state.address, field.testTag("address"), placeholder = if (state.romon) "aa:bb:cc:dd:ee:ff" else stringResource(Res.string.connect_address_hint))
+            TextField(state.address, field.testTag("address"), placeholder = if (mac || state.romon) "aa:bb:cc:dd:ee:ff" else stringResource(Res.string.connect_address_hint))
         }
         Labeled(stringResource(Res.string.connect_platform)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -607,16 +636,52 @@ private fun Form(
             Labeled("") { Text(stringResource(Res.string.connect_own_mac_hint), color = palette.muted, style = Theme.type.small) }
         }
         if (state.kind.protocols.any { it.defaultPort in state.shut }) Labeled("") { Text(stringResource(if (state.standalone) Res.string.connect_browser_shut else Res.string.connect_probe_shut), color = palette.muted, style = Theme.type.small) }
-        val community = state.protocol == Access.Snmp
-        if (!community && state.protocol != Access.Vyos) Labeled(stringResource(Res.string.connect_user)) { TextField(state.user, field.testTag("user")) }
-        Labeled(stringResource(if (community) Res.string.connect_community else Res.string.connect_password)) {
+        val community = state.protocol.community
+        val opnsense = state.protocol == Access.Opnsense
+        val pfsense = state.protocol == Access.Pfsense
+        val apiKey = state.pfsenseKey
+        if (pfsense) Labeled(stringResource(Res.string.firewall_login_method)) {
+            Segments(
+                apiKey, listOf(true, false),
+                { stringResource(if (it) Res.string.firewall_login_header else Res.string.firewall_login_local) },
+                state::usePfsenseKey, Modifier.testTag("pfsense-auth"),
+            )
+        }
+        if (opnsense) Labeled(stringResource(Res.string.firewall_login_key)) {
+            key(state.loginVersion) { SecretField(state.user, field.testTag("user")) }
+        } else if (!community && !apiKey && state.protocol != Access.Vyos) {
+            Labeled(stringResource(Res.string.connect_user)) { TextField(state.user, field.testTag("user")) }
+        }
+        val passwordLabel = when {
+            opnsense -> Res.string.firewall_login_secret
+            apiKey -> Res.string.firewall_login_key
+            community -> Res.string.connect_community
+            else -> Res.string.connect_password
+        }
+        Labeled(stringResource(passwordLabel)) {
             val box = field.testTag("password")
-            if (community) TextField(state.password, box) else SecretField(state.password, box, onGo = onConnect)
+            if (community) TextField(state.password, box) else key(state.loginVersion) {
+                SecretField(state.password, box, onGo = onConnect)
+            }
+        }
+        if (opnsense || pfsense) Labeled("") {
+            val hint = when {
+                opnsense -> Res.string.firewall_login_opnsense
+                apiKey -> Res.string.firewall_login_pfsense_key
+                else -> Res.string.firewall_login_pfsense_local
+            }
+            Text(stringResource(hint), color = palette.muted, style = Theme.type.small)
         }
         Labeled("") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Checkbox(state.remember, { state.remember = it })
-                Text(stringResource(if (community) Res.string.connect_remember_community else Res.string.connect_remember), Modifier.clickable { state.remember = !state.remember }.hand(), color = palette.muted)
+                val label = when {
+                    opnsense -> Res.string.firewall_login_remember_secret
+                    apiKey -> Res.string.firewall_login_remember_key
+                    community -> Res.string.connect_remember_community
+                    else -> Res.string.connect_remember
+                }
+                Text(stringResource(label), Modifier.clickable { state.remember = !state.remember }.hand(), color = palette.muted)
             }
         }
         if ((state.protocol == Access.Tcp8291 && !state.romon) || state.protocol == Access.MacTelnet) {
@@ -654,11 +719,13 @@ private fun Form(
             Labeled(stringResource(Res.string.connect_ssh_passphrase)) { SecretField(state.passphrase, field.testTag("ssh-passphrase")) }
         }
         // a router saved by its MAC address or RoMON id is reached neither over SSH nor over RoMON
-        val through = saved.filter { it.address != state.fullAddress() && it.protocol != Access.MacTelnet && !it.romon }
-        val agents = if (state.romonAvailable) through.filter { it.protocol.kind == DeviceKind.RouterOs } else emptyList()
-        if (tcpListening && state.protocol != Access.Snmp && state.protocol != Access.Snmp3 && (through.isNotEmpty() || state.via.isNotEmpty())) {
+        val target = state.fullAddress()
+        val through = remember(saved, target) { saved.filter { it.address != target && it.protocol != Access.MacTelnet && !it.romon } }
+        val agents = if (state.romonAvailable) remember(through) { through.filter { it.protocol.kind == DeviceKind.RouterOs } } else emptyList()
+        val jumps = if (mac) emptyList() else through
+        if (tcpListening && !community && state.protocol != Access.Snmp3 && (jumps.isNotEmpty() || agents.isNotEmpty() || state.via.isNotEmpty())) {
             Labeled(stringResource(Res.string.connect_via)) {
-                val choices = (listOf("" to false) + through.map { it.address to false } + agents.map { it.address to true }).distinct()
+                val choices = remember(jumps, agents) { (listOf("" to false) + jumps.map { it.address to false } + agents.map { it.address to true }).distinct() }
                 Select(
                     state.via to state.romon,
                     choices,
@@ -673,22 +740,28 @@ private fun Form(
                     field.testTag("via"),
                 )
             }
-            Labeled("") { Text(stringResource(if (state.romon) Res.string.connect_romon_hint else Res.string.connect_via_hint), color = palette.muted, style = Theme.type.small) }
+            Labeled("") { Text(stringResource(if (mac || state.romon) Res.string.connect_romon_hint else Res.string.connect_via_hint), color = palette.muted, style = Theme.type.small) }
             if (state.romon) RomonFound(state, onFind)
         }
         if (state.kind == DeviceKind.Keenetic && state.protocol != Access.KeeneticSsh) {
             Labeled(stringResource(Res.string.connect_keenetic_ssh)) { TextField(state.sshAddress, field.testTag("keenetic-ssh"), placeholder = "192.0.2.1:22", mono = true) }
             Labeled("") { Text(stringResource(Res.string.connect_keenetic_ssh_hint), color = palette.muted, style = Theme.type.small) }
         }
-        // OPNsense has no password for its API: the user is the API key, the password is its secret
-        if (state.protocol == Access.Opnsense) Labeled("") { Text(stringResource(Res.string.connect_opnsense_key), color = palette.muted, style = Theme.type.small) }
-        if (state.protocol == Access.Pfsense) Labeled("") { Text(stringResource(Res.string.connect_pfsense_key), color = palette.muted, style = Theme.type.small) }
         if (state.protocol == Access.KeeneticSsl || state.protocol == Access.Keenetic) {
             Labeled("") { Text(stringResource(Res.string.connect_keenetic_token), color = palette.muted, style = Theme.type.small) }
         }
         if (state.protocol == Access.KeeneticSsh) Labeled("") { Text(stringResource(Res.string.connect_keenetic_tunnel), color = palette.muted, style = Theme.type.small) }
         if (state.protocol == Access.Vyos) Labeled("") { Text(stringResource(Res.string.connect_vyos_key), color = palette.muted, style = Theme.type.small) }
         if (state.protocol == Access.Snmp) Labeled("") { Text(stringResource(Res.string.connect_snmp_community), color = palette.muted, style = Theme.type.small) }
+        if (state.protocol == Access.SwOs) Labeled("") {
+            val browser = LocalUriHandler.current
+            val page = swOsPage(state.address.text.toString())
+            Column(field, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(Res.string.connect_swos), color = palette.muted, style = Theme.type.small)
+                Button(stringResource(Res.string.connect_swos_web), { page?.let(browser::openUri) },
+                    Modifier.testTag("swos-web"), enabled = page != null)
+            }
+        }
         if (state.protocol == Access.Snmp3) {
             Labeled(stringResource(Res.string.connect_snmp3_auth)) {
                 Select(state.snmpAuth, AuthProtocol.entries, { authLabel(it) }, { state.snmpAuth = it }, field.testTag("snmp-auth"))
@@ -705,7 +778,7 @@ private fun Form(
             if (state.snmpPrivacy == null) Labeled("") { Text(stringResource(Res.string.connect_snmp3_plain), color = palette.warning) }
         }
         if (state.protocol == Access.Upnp) Labeled("") { Text(stringResource(Res.string.connect_upnp_port), color = palette.muted, style = Theme.type.small) }
-        val plain = state.protocol == Access.Snmp || state.protocol == Access.Upnp || state.protocol == Access.Keenetic
+        val plain = community || state.protocol == Access.Upnp || state.protocol == Access.Keenetic
         if (state.protocol.routerOs?.tls == false || state.protocol.openWrt?.encrypted == false || plain) {
             Labeled("") { Text(stringResource(if (community) Res.string.connect_plain_community else Res.string.connect_plain_warning), color = palette.warning) }
         }
@@ -714,8 +787,11 @@ private fun Form(
                 Select(state.encoding, ApiEncoding.entries, { encodingLabel(it) }, { state.encoding = it }, field.testTag("encoding"))
             }
         }
-        Labeled(stringResource(Res.string.connect_group)) { TextField(state.group, field, placeholder = stringResource(Res.string.connect_group_hint)) }
-        Labeled(stringResource(Res.string.connect_comment)) { TextField(state.comment, field) }
+        val details: @Composable () -> Unit = {
+            Labeled(stringResource(Res.string.connect_group)) { TextField(state.group, field, placeholder = stringResource(Res.string.connect_group_hint)) }
+            Labeled(stringResource(Res.string.connect_comment)) { TextField(state.comment, field.testTag("connect-comment")) }
+        }
+        if (!compact) details()
         val buttons: @Composable () -> Unit = {
             val connecting = state.connecting
             if (connecting == null) {
@@ -743,6 +819,7 @@ private fun Form(
         }
         val openHint = stringResource(Res.string.connect_open_file_hint)
         Text(if (compact) "${stringResource(Res.string.connect_open_file)}. $openHint" else openHint, Modifier.padding(start = indent), color = palette.muted, style = Theme.type.small)
+        if (compact) details()
     }
 }
 
@@ -776,25 +853,48 @@ private fun RomonFound(state: ConnectState, onFind: () -> Unit) {
 }
 
 @Composable
-private fun Header(onAbout: () -> Unit, onSettings: () -> Unit, onTools: () -> Unit, modifier: Modifier = Modifier, icons: Boolean = false) {
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Image(appIcon(), null, Modifier.size(36.dp))
-        Column(Modifier.weight(1f)) {
-            Text("NetworkHelm", style = Theme.type.strong, maxLines = 1)
-            Text(appVersion, color = Theme.palette.muted, style = Theme.type.small, maxLines = 1)
-        }
+private fun Header(onAbout: () -> Unit, onSettings: () -> Unit, onTools: () -> Unit, onFleet: (() -> Unit)?, onAssistant: (() -> Unit)?, modifier: Modifier = Modifier, icons: Boolean = false) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val compact = icons || LocalCompact.current || maxWidth < 660.dp
+        val twoRows = maxWidth < 410.dp
         val tools = stringResource(Res.string.tools_title)
         val about = stringResource(Res.string.main_about)
         val settings = stringResource(Res.string.settings_title)
-        SyncMark()
-        if (icons || LocalCompact.current) {
-            IconButton(Lucide.Wrench, tools, onTools, Modifier.testTag("tools"))
-            IconButton(Lucide.Info, about, onAbout, Modifier.testTag("about"))
-            IconButton(Lucide.Settings, settings, onSettings, Modifier.testTag("settings"))
-        } else {
-            Button(tools, onTools, Modifier.testTag("tools"))
-            Button(about, onAbout, Modifier.testTag("about"))
-            Button(settings, onSettings, Modifier.testTag("settings"))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                if (twoRows) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Image(appIcon(), null, Modifier.size(36.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("NetworkHelm", style = Theme.type.strong, maxLines = 1)
+                    Text(appVersion, color = Theme.palette.muted, style = Theme.type.small, maxLines = 1)
+                }
+                SyncMark()
+                if (onAssistant != null) IconButton(Lucide.MessageSquare, stringResource(Res.string.assistant_title), onAssistant, Modifier.testTag("assistant-open"))
+            }
+            Row(
+                if (twoRows) Modifier.fillMaxWidth() else Modifier,
+                horizontalArrangement = if (twoRows) Arrangement.SpaceAround else Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (compact) {
+                    if (onFleet != null) IconButton(Lucide.Network, stringResource(Res.string.fleet_title), onFleet, Modifier.testTag("fleet-open"))
+                    IconButton(Lucide.Wrench, tools, onTools, Modifier.testTag("tools"))
+                    IconButton(Lucide.Info, about, onAbout, Modifier.testTag("about"))
+                    IconButton(Lucide.Settings, settings, onSettings, Modifier.testTag("settings"))
+                } else {
+                    if (onFleet != null) Button(stringResource(Res.string.fleet_title), onFleet, Modifier.testTag("fleet-open"))
+                    Button(tools, onTools, Modifier.testTag("tools"))
+                    Button(about, onAbout, Modifier.testTag("about"))
+                    Button(settings, onSettings, Modifier.testTag("settings"))
+                }
+            }
         }
     }
 }
@@ -918,8 +1018,10 @@ private fun Lists(
 private fun SavedTable(saved: SavedRouters, tables: TableLayouts, state: ConnectState, onOpen: (SavedRouter) -> Unit, onRemove: (SavedRouter) -> Unit) {
     val routers by saved.routers.collectAsState()
     var selected by remember { mutableStateOf<SavedRouter?>(null) }
-    val kinds = DeviceKind.entries.associateWith { kindLabel(it) }
-    val protocols = Access.entries.associateWith { protocolLabel(it) }
+    val used = remember(routers) { routers.mapTo(mutableSetOf()) { it.protocol } }
+    val kinds = used.mapTo(mutableSetOf()) { it.kind }.associateWith { kindLabel(it) }
+    val protocols = used.associateWith { protocolLabel(it) }
+    val apiKey = stringResource(Res.string.firewall_login_key)
     val compact = LocalCompact.current
     val removable = selected?.takeIf { it in routers }
     val layout = tables[SAVED_TABLE]
@@ -932,7 +1034,13 @@ private fun SavedTable(saved: SavedRouters, tables: TableLayouts, state: Connect
                 TableColumn("address", stringResource(Res.string.connect_address), 200.dp) { it.address },
                 TableColumn("group", stringResource(Res.string.connect_group), 140.dp) { it.group },
                 TableColumn("comment", stringResource(Res.string.connect_comment), 200.dp) { it.comment },
-                TableColumn("user", stringResource(Res.string.connect_user), 120.dp) { it.user },
+                TableColumn("user", stringResource(Res.string.connect_user), 120.dp) {
+                    when {
+                        it.protocol == Access.Pfsense && it.user.isEmpty() -> apiKey
+                        it.protocol == Access.Opnsense && it.user.isNotEmpty() -> if (it.user.length > 8) "$apiKey ...${it.user.takeLast(4)}" else apiKey
+                        else -> it.user
+                    }
+                },
                 TableColumn("platform", stringResource(Res.string.connect_platform), 150.dp) { kinds.getValue(it.protocol.kind) },
                 TableColumn("protocol", stringResource(Res.string.connect_protocol), 200.dp) { protocols.getValue(it.protocol) },
             ),
@@ -1205,16 +1313,17 @@ internal fun protocolLabel(protocol: Access) = stringResource(
         Access.Keenetic -> Res.string.protocol_keenetic_http
         Access.KeeneticSsh -> Res.string.protocol_keenetic_ssh
         Access.Vyos -> Res.string.protocol_vyos
-        Access.Snmp -> Res.string.protocol_snmp
+        Access.Snmp, Access.SwOs -> Res.string.protocol_snmp
         Access.Snmp3 -> Res.string.protocol_snmp3
         Access.Upnp -> Res.string.protocol_upnp
     },
 )
 
 @Composable
-private fun kindLabel(kind: DeviceKind) = stringResource(
+internal fun kindLabel(kind: DeviceKind) = stringResource(
     when (kind) {
         DeviceKind.RouterOs -> Res.string.kind_routeros
+        DeviceKind.SwOs -> Res.string.kind_swos
         DeviceKind.OpenWrt -> Res.string.kind_openwrt
         DeviceKind.Opnsense -> Res.string.kind_opnsense
         DeviceKind.Pfsense -> Res.string.kind_pfsense
@@ -1229,6 +1338,11 @@ private fun kindLabel(kind: DeviceKind) = stringResource(
 internal fun problemText(problem: Problem): String = when (problem) {
     Problem.Address -> stringResource(Res.string.error_address)
     Problem.Port -> stringResource(Res.string.error_port)
+    is Problem.Firewall -> when (problem) {
+        Problem.Firewall.KeyPair -> stringResource(Res.string.firewall_login_need_pair)
+        Problem.Firewall.ApiKey -> stringResource(Res.string.firewall_login_need_key)
+        Problem.Firewall.LocalUser -> stringResource(Res.string.firewall_login_need_user)
+    }
     Problem.Rejected -> stringResource(Res.string.error_rejected)
     is Problem.Login -> stringResource(Res.string.error_login, deviceMessage(problem.message))
     is Problem.Refused -> stringResource(Res.string.error_refused, problem.host, problem.port)

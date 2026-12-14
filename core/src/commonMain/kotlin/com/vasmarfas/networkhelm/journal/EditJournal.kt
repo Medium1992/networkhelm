@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.journal
 
 import com.vasmarfas.networkhelm.keenetic.keeneticCall
+import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.Platform
@@ -19,6 +20,8 @@ import kotlin.time.Instant
 
 enum class EditKind { Add, Set, Remove, Move }
 
+val identityFields = setOf("name", "default-name", "mac-address", "address", "interface", "network", "chain", "dst-address", "ssid")
+
 // secrets are not masked here: the journal is local and the UI hides them, by their names and by secret, the fields the form of the
 // path holds secrets by their type
 data class EditRecord(
@@ -31,6 +34,7 @@ data class EditRecord(
     val after: Map<String, String?>,
     val moveBefore: String? = null,
     val secret: Set<String> = emptySet(),
+    val identity: Map<String, String> = emptyMap(),
 )
 
 fun command(platform: Platform, path: MenuPath, kind: EditKind, ids: List<String>, values: Map<String, String?>, moveBefore: String? = null): String = when (platform) {
@@ -39,7 +43,7 @@ fun command(platform: Platform, path: MenuPath, kind: EditKind, ids: List<String
     Platform.Pfsense -> pfsenseCall(path, kind, ids, values)
     Platform.Vyos -> vyosCli(path, kind, ids, values)
     Platform.Keenetic -> keeneticCall(path, kind, ids, values, moveBefore)
-    Platform.RouterOs, Platform.Ssh, Platform.Snmp, Platform.Upnp -> cli(path, kind, ids, values, moveBefore)
+    Platform.RouterOs, Platform.Ssh, Platform.Snmp, Platform.SwOs, Platform.Upnp -> cli(path, kind, ids, values, moveBefore)
 }
 
 fun applyCommand(
@@ -57,7 +61,7 @@ fun applyCommand(
         Platform.OpenWrt -> uciCli(path, kind, ids, values, moveBefore)
         Platform.Vyos -> vyosCli(path, kind, ids, values)
         // the API of these is reached at the address of the router, which only the session knows
-        Platform.Opnsense, Platform.Pfsense, Platform.Keenetic, Platform.Ssh, Platform.Snmp, Platform.Upnp -> null
+        Platform.Opnsense, Platform.Pfsense, Platform.Keenetic, Platform.Ssh, Platform.Snmp, Platform.SwOs, Platform.Upnp -> null
     }?.takeIf { it.isNotBlank() && !it.startsWith("# ") }
 }
 
@@ -91,9 +95,25 @@ class JournalingSession(
     }
 
     override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) {
-        val old = delegate.get(path, id, changes.keys.toList())?.values.orEmpty().filterKeys { it in changes }
+        val row = delegate.get(path, id, if (id == null) changes.keys.toList() else null)?.values.orEmpty()
+        write(path, id, changes, row)
+    }
+
+    suspend fun setChecked(path: MenuPath, id: String?, changes: Map<String, String>, accept: (Item) -> Boolean): Boolean {
+        val item = delegate.get(path, id) ?: return false
+        if (!accept(item)) return false
+        write(path, id, changes, item.values)
+        return true
+    }
+
+    private suspend fun write(path: MenuPath, id: String?, changes: Map<String, String?>, row: Map<String, String>) {
+        val old = row.filterKeys { it in changes }
+        val secret = secrets.value[path].orEmpty()
+        val identity = if (id == null) emptyMap() else row.filter { (name, value) ->
+            name in identityFields && name !in changes && name !in secret && value.isNotBlank()
+        }
         delegate.set(path, id, changes)
-        journal.append(EditRecord(clock.now(), router, path, EditKind.Set, listOfNotNull(id), old, changes, secret = secrets.value[path].orEmpty()))
+        journal.append(EditRecord(clock.now(), router, path, EditKind.Set, listOfNotNull(id), old, changes, secret = secret, identity = identity))
     }
 
     override suspend fun remove(path: MenuPath, ids: List<String>) {

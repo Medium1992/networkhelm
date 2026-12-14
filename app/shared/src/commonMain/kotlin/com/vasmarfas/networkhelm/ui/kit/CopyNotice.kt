@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.composeunstyled.Text
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import com.vasmarfas.networkhelm.ui.theme.onSnack
 import com.vasmarfas.networkhelm.ui.theme.snack
 import kotlinx.coroutines.CancellationException
@@ -90,17 +91,20 @@ fun CopyNoticeHost(content: @Composable () -> Unit) {
             notice.text?.let { message ->
                 val palette = Theme.palette
                 val material = Theme.material
+                val eva = evangelionActive()
                 val shape = RoundedCornerShape(if (material) 4.dp else Theme.metrics.radius)
                 val face = if (material) {
                     Modifier.shadow(3.dp, shape).background(palette.snack).padding(horizontal = 16.dp, vertical = 12.dp)
+                } else if (eva) {
+                    Modifier.background(palette.workspace).border(2.dp, palette.success).padding(horizontal = 14.dp, vertical = 8.dp)
                 } else {
                     Modifier.clip(shape).background(palette.surface).border(1.dp, palette.line, shape).padding(horizontal = 10.dp, vertical = 5.dp)
                 }
                 Text(
                     message,
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp).then(face).testTag("copy-notice").semantics { liveRegion = LiveRegionMode.Polite },
-                    color = if (material) palette.onSnack else palette.text,
-                    style = if (material) Theme.type.body else Theme.type.small,
+                    color = if (material) palette.onSnack else if (eva) palette.success else palette.text,
+                    style = if (material) Theme.type.body else if (eva) Theme.type.section else Theme.type.small,
                 )
             }
         }

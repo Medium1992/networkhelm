@@ -1,5 +1,6 @@
 package com.vasmarfas.networkhelm.ui.main
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -39,7 +42,10 @@ import com.vasmarfas.networkhelm.ui.chart.bits
 import com.vasmarfas.networkhelm.ui.chart.byteSize
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.ScrollArea
+import com.vasmarfas.networkhelm.ui.theme.Palette
 import com.vasmarfas.networkhelm.ui.theme.Theme
+import com.vasmarfas.networkhelm.ui.theme.evaPanel
+import com.vasmarfas.networkhelm.ui.theme.evangelionActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -108,8 +114,8 @@ internal fun DashboardView(tab: RouterTab) {
     val sources = Sources(tab)
     val downloadName = stringResource(Res.string.dashboard_download)
     val uploadName = stringResource(Res.string.dashboard_upload)
-    val download = remember(tab, downloadName) { Series(downloadName, palette.accent, Ring(SAMPLES)) }
-    val upload = remember(tab, uploadName) { Series(uploadName, palette.success, Ring(SAMPLES)) }
+    val download = remember(tab, downloadName) { Series(downloadName, Palette::accent, Ring(SAMPLES)) }
+    val upload = remember(tab, uploadName) { Series(uploadName, Palette::success, Ring(SAMPLES)) }
     val devices by remember(session) { session.rowsAt(DEVICES) }.collectAsStateWithLifecycle(emptyList())
     val alerts by remember(session) { session.rowsAt(ALERTS) }.collectAsStateWithLifecycle(emptyList())
     val resources by remember(session, sources.resources) { session.rowsAt(sources.resources) }.collectAsStateWithLifecycle(emptyList())
@@ -142,7 +148,10 @@ internal fun DashboardView(tab: RouterTab) {
             Rates(upload)
         }
         Panels(
-            { Section("Active Alerts") { AlertTable(activeAlerts(alerts)) } },
+            {
+                val active = activeAlerts(alerts)
+                Section("Active Alerts", alert = active.isNotEmpty()) { AlertTable(active) }
+            },
             { Section("Available Updates") { UpdateTable(availableUpdates(devices)) } },
         )
         if (sources.applications != null) Section("Traffic") { TrafficTable(applications) }
@@ -171,18 +180,44 @@ internal fun Panels(left: @Composable () -> Unit, right: @Composable () -> Unit)
 }
 
 @Composable
-internal fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, alert: Boolean = false, content: @Composable () -> Unit) {
     val palette = Theme.palette
-    Column(Modifier.fillMaxWidth().testTag("dashboard-section"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, color = palette.muted, style = Theme.type.small)
-        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.line))
+    val eva = evangelionActive()
+    val tone = if (alert) palette.danger else palette.accent
+    val panel = if (eva) Modifier.evaPanel(palette, if (alert) tone else palette.line, alert).padding(10.dp) else Modifier
+    Column(Modifier.fillMaxWidth().then(panel).testTag("dashboard-section"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, color = if (eva) tone else palette.muted, style = if (eva) Theme.type.section else Theme.type.small)
+        if (!eva) Box(Modifier.fillMaxWidth().height(1.dp).background(palette.line))
         content()
     }
 }
 
 @Composable
 internal fun Meter(fraction: Float, modifier: Modifier = Modifier, color: Color = Theme.palette.accent) {
-    Box(modifier.height(6.dp).background(Theme.palette.line)) {
+    if (evangelionActive()) {
+        val p = Theme.palette
+        Canvas(modifier.height(15.dp)) {
+            val px = 1.dp.toPx()
+            val width = size.width - 2 * px
+            val height = size.height - 6 * px
+            if (width <= 0 || height <= 0) {
+                drawRect(p.badge)
+                drawRect(color, size = Size(size.width * fraction.coerceIn(0f, 1f), size.height))
+                return@Canvas
+            }
+            val edge = p.grid ?: p.line
+            drawRect(edge, size = Size(size.width, height + 2 * px))
+            drawRect(p.workspace, Offset(px, px), Size(width, height))
+            drawRect(color, Offset(px, px), Size(width * fraction.coerceIn(0f, 1f), height))
+            val ticks = if (width < 80 * px) 5 else 10
+            for (i in 0..ticks) {
+                val x = px + width * i / ticks
+                drawLine(p.line, Offset(x, height + 3 * px), Offset(x, size.height), px)
+            }
+        }
+        return
+    }
+    Box(modifier.height(6.dp).background(Theme.palette.badge)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(color))
     }
 }
@@ -223,12 +258,12 @@ private fun Counter(label: String, count: Int, tag: String) {
 internal fun Rates(line: Series) {
     val last = line.ring.last()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(8.dp).background(line.color))
+        Box(Modifier.size(8.dp).background(line.color(Theme.palette)))
         Text(line.name, Modifier.width(80.dp), style = Theme.type.strong, maxLines = 1)
         Text(
             if (last == null) "—" else stringResource(Res.string.dashboard_rates, bits(last), bits(line.ring.average()), bits(line.ring.max())),
             Modifier.testTag("dashboard-rates"),
-            style = Theme.type.small,
+            style = if (evangelionActive()) Theme.type.mono else Theme.type.small,
         )
     }
 }

@@ -1,9 +1,13 @@
 package com.vasmarfas.networkhelm.ui.main
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assert
@@ -27,6 +31,8 @@ import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.search.SearchLimit
 import com.vasmarfas.networkhelm.transport.MemoryTrustStore
+import com.vasmarfas.networkhelm.ui.kit.LocalWindowKeys
+import com.vasmarfas.networkhelm.ui.kit.WindowKeys
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import kotlinx.coroutines.test.TestScope
 import java.io.File
@@ -35,6 +41,7 @@ import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class RouterSearchTest {
@@ -103,5 +110,89 @@ class RouterSearchTest {
         assertEquals(1, shell.selected)
         val opened = shell.routers[1].items.values.single()
         assertEquals(MenuPath.parse("ip/dhcp-server/lease") to "*A", opened.path to opened.id)
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun altFAndCtrlShiftFWorkThroughTheWindowEvenWithNoFocus() = runDesktopComposeUiTest(1200, 800) {
+        Locale.setDefault(Locale.ENGLISH)
+        val keys = WindowKeys()
+        lateinit var shell: Shell
+        setContent {
+            val scope = rememberCoroutineScope()
+            shell = remember { Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), scope) }
+            CompositionLocalProvider(LocalWindowKeys provides keys) { App(shell) }
+        }
+        runOnIdle { shell.add(FakeRouter(id = "rd-test-office"), "192.0.2.1") }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("menu-search")).fetchSemanticsNodes().isNotEmpty() }
+
+        assertTrue(runOnIdle { keys.dispatch(KeyEvent(Key.F, KeyEventType.KeyDown, isAltPressed = true)) })
+        waitForIdle()
+        onNode(isFocused()).assert(hasTestTag("menu-search") or hasAnyAncestor(hasTestTag("menu-search")))
+
+        runOnIdle { shell.add(FakeRouter(id = "rd-test-home"), "192.0.2.2") }
+        waitForIdle()
+        assertTrue(runOnIdle { keys.dispatch(KeyEvent(Key.F, KeyEventType.KeyDown, isCtrlPressed = true, isShiftPressed = true)) })
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("router-search-query")).fetchSemanticsNodes().isNotEmpty() }
+
+        assertFalse(runOnIdle { keys.dispatch(KeyEvent(Key.F, KeyEventType.KeyDown, isAltPressed = true)) })
+        runOnIdle {
+            shell.searchShown = false
+            shell.selected = shell.routers.size
+        }
+        waitForIdle()
+        assertFalse(runOnIdle { keys.dispatch(KeyEvent(Key.F, KeyEventType.KeyDown, isAltPressed = true)) })
+    }
+
+    @Test
+    fun leavingSafeModeBlocksSearch() = runDesktopComposeUiTest(1200, 800) {
+        lateinit var shell: Shell
+        setContent {
+            val scope = rememberCoroutineScope()
+            shell = remember { Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), scope) }
+            shell.routers.firstOrNull()?.let { MainScreen(it, onDisconnect = {}, onSearch = { shell.searchShown = true }, leaves = true) }
+        }
+        runOnIdle { shell.add(FakeRouter(id = "office"), "192.0.2.1") }
+        waitForIdle()
+        onNodeWithTag("confirm").performKeyInput {
+            withKeyDown(Key.CtrlLeft) { withKeyDown(Key.ShiftLeft) { pressKey(Key.F) } }
+            withKeyDown(Key.AltLeft) { pressKey(Key.F) }
+        }
+        waitForIdle()
+        assertFalse(shell.searchShown)
+        val search = hasTestTag("menu-search")
+        assertTrue(onAllNodes(isFocused() and (search or hasAnyAncestor(search))).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun aResultCanOpenInTheOnlySeparatedRouter() = runDesktopComposeUiTest(1200, 800) {
+        Locale.setDefault(Locale.ENGLISH)
+        val home = FakeRouter(
+            id = "rd-test-home",
+            rows = mapOf(
+                "ip/dhcp-server/lease" to listOf(Item("*A", mapOf("address" to "192.168.88.10", "mac-address" to "B8:69:F4:12:34:56", "host-name" to "printer"))),
+            ),
+        )
+        lateinit var shell: Shell
+        setContent {
+            val scope = rememberCoroutineScope()
+            shell = remember { Shell(Services(MemoryStorage(), MemoryTrustStore(), neighbors = null), scope) }
+            App(shell)
+        }
+        runOnIdle {
+            shell.add(home, "192.0.2.2")
+            shell.separate(shell.routers.single())
+            shell.searchShown = true
+        }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("router-search-query")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("router-search-query").performTextInput("printer")
+        onNodeWithTag("router-search-query").performKeyInput { pressKey(Key.Enter) }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("router-search-hit")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("router-search-hit").performClick()
+        runOnIdle {
+            assertFalse(shell.searchShown)
+            assertEquals(shell.apart.single(), shell.searchTarget)
+            assertEquals("*A", shell.apart.single().items.values.single().id)
+        }
     }
 }

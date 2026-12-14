@@ -2,7 +2,7 @@
 platform: openwrt
 items:
   - { title: Interfaces, path: network/interface }
-  - { title: WireGuard, path: status/wireguard }
+  - { title: WireGuard, path: network/wireguard_* }
   - { title: Wireless, path: wireless/wifi-iface }
   - { title: LTE, path: status/mobile }
   - { title: Bridge, path: network/device }

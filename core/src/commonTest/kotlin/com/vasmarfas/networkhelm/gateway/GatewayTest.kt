@@ -387,6 +387,34 @@ class GatewayTest {
     }
 
     @Test
+    fun theClientDoesNotQuoteABrokenFrame() = runTest {
+        val (browser, gateway) = wires()
+        gateway.send("""{"type":"hello","protocol":"rd-test-secret"}""")
+        val client = GatewayClient(browser, backgroundScope)
+        val failure = assertFailsWith<DeviceException> { client.hello() }
+        assertFalse("rd-test-secret" in failure.stackTraceToString())
+        assertEquals(ErrorCategory.General, failure.category)
+    }
+
+    @Test
+    fun cancellingASendAfterDeliveryCancelsTheRequest() = runTest {
+        val (browser, gateway) = wires()
+        val client = GatewayClient(object : Wire by browser {
+            override suspend fun send(text: String) {
+                browser.send(text)
+                if (gatewayJson.decodeFromString(ToGateway.serializer(), text) is ToGateway.Ask) awaitCancellation()
+            }
+        }, backgroundScope)
+        val reading = launch { client.readDocument("routers") }
+        val ask = gatewayJson.decodeFromString(ToGateway.serializer(), requireNotNull(gateway.receive())) as ToGateway.Ask
+        reading.cancel()
+        reading.join()
+        val cancel = gatewayJson.decodeFromString(ToGateway.serializer(), requireNotNull(gateway.receive())) as ToGateway.Cancel
+        assertEquals(ask.id, cancel.id)
+        gateway.close()
+    }
+
+    @Test
     fun aGatewayOfAnotherProtocolIsRefused() = runTest {
         val (browser, gateway) = wires()
         gateway.send(gatewayJson.encodeToString(FromGateway.serializer(), FromGateway.Hello(GATEWAY_PROTOCOL + 1)))

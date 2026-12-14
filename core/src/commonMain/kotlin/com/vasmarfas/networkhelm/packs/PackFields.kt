@@ -54,7 +54,7 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
         val common = if (schema.kind == NodeKind.List && path in packed && path !in filled) listArguments else emptyMap()
         val given = types[path].orEmpty().mapValues { (name, type) -> Argument(name, type) }
         val typed = (common + knownArguments(path) + given).mapValues { (name, argument) -> if (argument.readOnly && name in own) argument.copy(readOnly = false) else argument }
-        val lacking = running?.let { absentNames(path, it) }.orEmpty()
+        val lacking = running?.let { absentNames(path, it) }.orEmpty() + schema.lacks
         val known = schema.arguments.filter { it.name !in fixed }.map { typed[it.name] ?: it }
         val more = (fields[path].orEmpty() + typed.keys).filter { name -> name !in fixed && name !in lacking && known.none { it.name == name } }
         val commands = (if (path in filled) schema.commands.filter { it == "print" || it == "remove" } else schema.commands).filter { it !in lacking } +

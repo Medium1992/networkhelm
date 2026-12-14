@@ -14,7 +14,27 @@
                 "cpu-frequency", "cpu-load", "free-hdd-space", "total-hdd-space", "write-sect-since-reboot", "write-sect-total",
                 "architecture-name", "board-name", "platform"
             ],
-            "form": "resources"
+            "form": "resources",
+            "links": [
+                { "title": "CPU", "path": "system/resource/cpu" },
+                { "title": "IRQ", "path": "system/resource/irq" },
+                { "title": "RPS", "path": "system/resource/irq/rps" }
+            ]
+        },
+        "system/resource/cpu": {
+            "readonly": ["cpu", "load", "irq", "disk"],
+            "columns": ["cpu", "load", "irq", "disk"]
+        },
+        "system/resource/irq": {
+            "readonly": ["irq", "users", "active-cpu", "count"],
+            "columns": ["irq", "users", "cpu", "active-cpu", "count"]
+        },
+        "system/resource/irq/rps": {
+            "readonly": ["interface"],
+            "columns": ["interface"],
+            "flags": [
+                { "property": "disabled", "letter": "X" }
+            ]
         }
     },
     "forms": {
@@ -38,6 +58,8 @@
     },
     "labels": {
         "cpu": "CPU",
+        "irq": "IRQ",
+        "active-cpu": "Active CPU",
         "free-hdd-space": "Free HDD Space",
         "total-hdd-space": "Total HDD Space",
         "write-sect-since-reboot": "Sector Writes Since Reboot",

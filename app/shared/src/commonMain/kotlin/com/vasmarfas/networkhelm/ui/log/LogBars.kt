@@ -53,6 +53,7 @@ import com.vasmarfas.networkhelm.ui.kit.CountPill
 import com.vasmarfas.networkhelm.ui.kit.DropdownItem
 import com.vasmarfas.networkhelm.ui.kit.Hint
 import com.vasmarfas.networkhelm.ui.kit.IconButton
+import com.vasmarfas.networkhelm.ui.kit.LiveSwitch
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.MenuPanel
 import com.vasmarfas.networkhelm.ui.kit.TextField
@@ -408,11 +409,7 @@ internal fun LogStatus(state: LogState, shown: Int, all: Int, counts: Map<Severi
             Spacer(Modifier.weight(1f))
             if (day != null) Text(day, Modifier.testTag("log-day"), style = Theme.type.small, color = palette.muted, singleLine = true)
             if (!state.live && fresh > 0) Text(stringResource(Res.string.log_new, fresh), style = Theme.type.small, color = palette.warning)
-            Row(Modifier.clickable { state.live = !state.live }.hand().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val live = state.live
-                UnstyledIcon(if (live) Lucide.Play else Lucide.Pause, null, Modifier.size(if (compact) 14.dp else 10.dp), tint = if (live) palette.success else palette.warning)
-                if (!compact) Text(stringResource(if (live) Res.string.list_live else Res.string.list_paused), style = Theme.type.small, color = if (live) palette.muted else palette.warning, singleLine = true)
-            }
+            LiveSwitch(state.live) { state.live = it }
         }
     }
 }

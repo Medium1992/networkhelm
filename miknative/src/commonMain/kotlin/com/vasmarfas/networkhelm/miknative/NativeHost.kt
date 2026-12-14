@@ -42,13 +42,14 @@ suspend fun connectNativeHost(
 ): DeviceSession {
     stage(Stage.LoggingIn)
     val native = connectNative(host, user, password, scope, port, via, radius)
-    val side = native.side(port)
-    val web = WebAccess(host) { webPort -> openTcp(host, webPort) }.takeIf { host != Jump.LOOPBACK && via == null }
+    val direct = host != Jump.LOOPBACK && via == null
+    val side = native.side(port, direct)
+    val web = WebAccess(host) { webPort -> openTcp(host, webPort) }.takeIf { direct }
     // one console for an account of RADIUS, so that it takes two sessions of the server with the login of the windows
     val consoles = if (radius) 1 else CONSOLES
     val name = knownName(host, port, user)
     // a router behind another one comes at a port of the tunnel that changes with every login
-    val kept = known?.takeIf { host != Jump.LOOPBACK && via == null }
+    val kept = known?.takeIf { direct }
     if (kept != null) {
         val session = try {
             connectRouterOsKnown(native, kept, name, side, port, scope, schemaCache, encoding, web, consoles)

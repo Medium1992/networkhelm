@@ -43,6 +43,18 @@ class UiQueryTest {
     private fun one(text: String, facts: RouterFacts? = null) = uiQueries(entries(text), facts).single()
 
     @Test
+    fun mandatorySelectionsAreNeverDroppedFromTheRequest() {
+        val source = entries("[{name:'CMR Devices',section:'Controller',c:[" +
+            "{title:'Reboot Tool',type:'doit',path:[167,1],cmd:2,c:[{name:'Labels',type:'tags',id:'M2012',min:1}]}," +
+            "{title:'Upgrade',type:'query',path:[167,1],startcmd:3,request:[{name:'Device ID',type:'multinumber',id:'Ufe0001',nonpublic:1}]}," +
+            "{title:'Monitor Clients',type:'query',path:[167,42],request:[{name:'Labels',type:'tags',id:'M2012',opt:1}]}]}]")
+        assertEquals(listOf("Monitor Clients"), uiQueries(source, null).map { it.window.title })
+        val disk = one("[{name:'Disks',c:[{title:'Check',type:'query',path:[79,1],request:[{name:'Slot',type:'multinumber',id:'Ufe0001'}]}]}]")
+        val query = assertNotNull(disk.paths.values.single().native?.query)
+        assertEquals(listOf("slot"), query.required)
+    }
+
+    @Test
     fun anEntryThatHoldsOnlyAQueryBecomesAWindowOfItsOwnWithTheTableOfTheQuery() {
         val pack = one(echo)
         assertEquals(listOf("Tools", "Echo"), pack.menu)
@@ -108,6 +120,24 @@ class UiQueryTest {
         assertEquals(mapOf("mode" to listOf("slow")), gate.where)
         assertTrue(gate.hide)
         assertEquals(listOf(mapOf("mode" to "slow")), assertNotNull(pack.paths.values.single().native?.query).request.first { it.name == "port" }.depends)
+    }
+
+    @Test
+    fun aQueryShowsTheFieldForEitherModeAndForTheDefaultWhenModeIsAbsent() {
+        val pack = one(echo.replace("value:[1]", "value:[1,0]"))
+        val gate = pack.forms.getValue(pack.paths.values.single().form.orEmpty()).only.single()
+        assertEquals(listOf("slow", "fast", ""), gate.where["mode"])
+        assertTrue(gate.holds { "slow" })
+        assertTrue(gate.holds { "fast" })
+        assertTrue(gate.holds { null })
+        assertFalse(gate.holds { "other" })
+    }
+
+    @Test
+    fun negationAndBitTestsStayInOnePiece() {
+        assertEquals(listOf("!slow|fast"), gateValues("!slow|fast"))
+        assertEquals(listOf("&3=1|"), gateValues("&3=1|"))
+        assertEquals(listOf("*"), gateValues("!"))
     }
 
     private val lists = "[{name:'Interfaces',c:[{title:'Interface',type:'map',path:[20,0],nameval:'Name',c:[{name:'Name',type:'string',id:'s10006',width:80}]}]}," +

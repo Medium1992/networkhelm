@@ -1,9 +1,11 @@
 package com.vasmarfas.networkhelm.demo
 
+import com.vasmarfas.networkhelm.model.Argument
 import com.vasmarfas.networkhelm.model.Capabilities
 import com.vasmarfas.networkhelm.model.DeviceInfo
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.SafeModeKind
+import com.vasmarfas.networkhelm.model.ValueType
 import com.vasmarfas.networkhelm.model.duration
 
 private const val UPTIME = 3 * 86_400L + 4 * 3_600L + 12 * 60L + 33L
@@ -16,7 +18,7 @@ internal fun routerOsDemo(): DemoSession = demoSession(
         setOf("local", "telnet", "ssh", "ftp", "reboot", "read", "write", "policy", "test", "winbox", "password", "web", "sniff", "sensitive", "api", "romon", "rest-api"),
         id = "DEMO-ROUTEROS",
     ),
-    Capabilities(subscriptions = true, streamingCommands = true, cancel = true, safeMode = SafeModeKind.ApiSession, terminal = false, files = false, export = true),
+    Capabilities(subscriptions = true, streamingCommands = true, cancel = true, safeMode = SafeModeKind.ApiSession, terminal = true, files = false, export = true),
     ids = { "*" + it.toString(16).uppercase() },
 ) {
     settings(
@@ -188,9 +190,15 @@ internal fun routerOsDemo(): DemoSession = demoSession(
         row("name=cloudflare", "host=1.1.1.1", "type=icmp", "interval=10s", "status=up", "since=2026-10-28 02:14:09", "done-tests=21644", "failed-tests=12", "disabled=false")
         row("name=nas", "host=192.168.88.20", "type=icmp", "interval=30s", "status=up", "since=2026-10-27 22:01:43", "done-tests=7212", "failed-tests=0", "disabled=false")
     }
-    command("tool/ping", text("address"), text("count"), text("interval"), text("size"), text("ttl"), text("src-address"), run = ::ping)
+    command(
+        "tool/ping", text("address"), text("vrf"), text("interface"),
+        Argument("arp-ping", ValueType.YesNo), Argument("nd-ping", ValueType.YesNo),
+        Argument("count", ValueType.Integer(min = 1)), Argument("interval", ValueType.Time),
+        text("src-address"), Argument("size", ValueType.Integer()), Argument("ttl", ValueType.Integer()),
+        Argument("dscp", ValueType.Integer()), Argument("do-not-fragment", ValueType.Switch), run = ::ping,
+    )
     command("tool/traceroute", text("address"), text("count"), text("timeout"), text("size"), text("max-hops"), run = ::traceroute)
-    command("interface/monitor-traffic", text("interface"), run = ::monitorTraffic)
+    trafficMonitor()
     // the router prints its log from the oldest line, and the window follows the end of it
     list("log", writable = false) {
         row("time=oct/27 22:01:43", "topics=system,info", "message=router rebooted")

@@ -11,6 +11,7 @@ import com.vasmarfas.networkhelm.packs.MIRROR_STAMP
 import com.vasmarfas.networkhelm.packs.MIRROR_TIME
 import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.NATIVE_PATHS
+import com.vasmarfas.networkhelm.packs.PRESENCE
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.packs.PackAction
 import com.vasmarfas.networkhelm.packs.PackCondition
@@ -20,6 +21,7 @@ import com.vasmarfas.networkhelm.packs.PackForm
 import com.vasmarfas.networkhelm.packs.PackFormTab
 import com.vasmarfas.networkhelm.packs.PackGraph
 import com.vasmarfas.networkhelm.packs.PackLink
+import com.vasmarfas.networkhelm.packs.PackLookup
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackOpen
@@ -100,8 +102,24 @@ private object NoConsole : UiSchema {
 // every window of the descriptions as WinBox shows it, read and written over the WinBox port, none mapped onto a menu of the console, the windows of
 // queries and actions among them: a button of a window opens one by the name of its entry, as Torch of an interface
 suspend fun uiWindowPacks(entries: List<UiNode>, facts: RouterFacts?): List<Pack> {
-    val queries = uiQueries(entries, facts)
-    return uiPacks(inherited(entries).map { entry -> UiNode(entry.kind, entry.attrs, entry.children.map { it.answered(facts) }) }, NoConsole, emptyMap(), natively = true, facts = facts, own = true, tools = queries) + queries
+    val windows = inherited(entries).map { entry -> UiNode(entry.kind, entry.attrs, entry.children.map { it.answered(facts) }) }
+    val buttons = buildSet<String> {
+        for (entry in windows) {
+            if (entry.flag("nonpublic") || !entry.shown(facts)) continue
+            for (window in entry.children) {
+                if (!window.usable() || window.flag("hide") || !window.shown(facts)) continue
+                for (button in window.children) {
+                    if (button.kind != "contextmenu" || !button.flag("globalbutton") || button.flag("hide") || button.flag("nonpublic")) continue
+                    button.text("open")?.let(::add)
+                }
+            }
+        }
+    }
+    val linked = entries.filter { it.name in buttons }.groupBy { it.name }.values.mapNotNullTo(HashSet()) { same ->
+        same.singleOrNull()?.takeIf { it.flag("nonpublic") && it.children.any(UiNode::usable) }?.name
+    }
+    val queries = uiQueries(entries, facts, linked)
+    return uiPacks(windows, NoConsole, emptyMap(), natively = true, facts = facts, own = true, tools = queries, linked = linked) + queries
 }
 
 // own: every window is the router's, so windows that share a table of the object model, as Interfaces and Interface Queues, are told apart by entry and title;
@@ -115,17 +133,21 @@ suspend fun uiPacks(
     bundled: Collection<Pack> = emptyList(),
     own: Boolean = false,
     tools: List<Pack> = emptyList(),
+    linked: Set<String> = emptySet(),
 ): List<Pack> = coroutineScope {
     val resolver = UiResolver(schema, known, bundled)
     val limit = Semaphore(6)
-    val handled = if (natively) handlers(entries.flatMap { entry -> entry.children.filter { it.kind == "map" } }) else emptyMap()
+    val handled = if (!natively) emptyMap() else {
+        val windows = entries.flatMap { it.children }
+        handlers(windows.filter { it.kind == "map" } + windows.filter { own && it.kind == "item" })
+    }
     var done = 0
     val counted = Mutex()
     val made = entries.map { entry ->
         async {
             limit.withPermit {
                 try {
-                    uiPack(entry, resolver, schema, handled, facts, own)
+                    uiPack(entry, resolver, schema, handled, facts, own, entry.name in linked)
                 } catch (e: DeviceException) {
                     throw e
                 } catch (e: CancellationException) {
@@ -138,8 +160,20 @@ suspend fun uiPacks(
     }.awaitAll().filterNotNull()
     val windows = tools.filter { !it.hidden }.associate { it.menu.last() to it.window.tabs.first().path } + made.associate { it.name to it.pack.window.tabs.first().path }
     val packs = made.map { it.pack } + bundled + tools
-    val hidden = made.flatMap { one -> one.hidden.map { (title, path) -> listOf(squeezed(one.name), squeezed(title)) to path } }.toMap()
-    made.map { it.linked(windows, it.menus.mapValues { (_, items) -> menuLinks(items, entries, packs, hidden) }, tools, packs, hidden) }
+    val byEntry = tools.filter { it.hidden }.groupBy { it.menu.dropLast(1) }
+    val hidden = buildMap<List<String>, String> {
+        for (one in made) {
+            val name = squeezed(one.name)
+            for ((title, path) in one.hidden) put(listOf(name, squeezed(title)), path)
+            if (one.name == one.pack.menu.last()) continue
+            for (tool in byEntry[one.pack.menu].orEmpty()) {
+                val tab = tool.window.tabs.firstOrNull() ?: continue
+                put(listOf(name, squeezed(tab.title)), tab.path)
+            }
+        }
+    }
+    val targets = UiTargets(entries, packs, hidden)
+    made.map { it.linked(windows, targets, byEntry[it.pack.menu].orEmpty()) }
 }
 
 // a button that opens the window of an entry by the name of that entry, which is known when the packs of all entries are made
@@ -153,31 +187,42 @@ private class Pending(
     val at: Int = 0,
     val tab: String? = null,
     val fallback: String? = null,
+    val source: UiNode? = null,
 )
 
 // hidden: the windows of the entry that only buttons open, as Interface Lists of Interfaces, by their titles
 private class Made(val name: String, val pack: Pack, val opens: Map<String, List<Pending>>, val menus: Map<String, List<UiMenu>> = emptyMap(), val hidden: Map<String, String> = emptyMap()) {
     // tools: the queries, actions and commands of the router. Those of this entry on the handler of a window, as Upload Backup of Cloud Backup, stand
     // in that window, where WinBox puts them in its panel. Those the menu of a row or a button opens stay there
-    fun linked(windows: Map<String, String>, menu: Map<String, List<PackLink>>, tools: List<Pack>, packs: List<Pack>, hidden: Map<List<String>, String>): Pack {
-        val own = tools.filter { it.hidden && it.menu.dropLast(1) == pack.menu }
+    fun linked(windows: Map<String, String>, targets: UiTargets, own: List<Pack>): Pack {
+        val menu = menus.mapValues { (_, items) -> targets.links(items) }
         if (opens.isEmpty() && menu.values.all { it.isEmpty() } && own.isEmpty()) return pack
         val paths = pack.paths.mapValues { (path, shown) ->
             val items = menu[path].orEmpty()
+            val native = shown.native
             // a button that is an item of the menu of the row, filled from the row, as Password... of Users, stays out of the panel
             val links = opens[path].orEmpty().filter { link -> items.none { (it.global || it.fill.isNotEmpty()) && it.title == link.label } }
                 .mapNotNull { link ->
-                    (link.tab?.let { tabOf(packs, link.entry, it) ?: hidden[listOf(squeezed(link.entry), squeezed(it))] } ?: link.fallback ?: windows[link.entry])
+                    val resolved = link.tab?.let { targets.tab(link.entry, it) }
+                    (resolved ?: link.fallback ?: windows[link.entry]?.takeIf { link.tab == null })
                         ?.takeIf { target -> target != path && shown.links.none { it.path == target } }
-                        ?.let { PackLink(link.label, it, beside = link.beside, below = link.below, depends = link.depends, row = link.row, at = link.at) }
+                        ?.let { target ->
+                            val tool = own.firstNotNullOfOrNull { it.paths[target]?.native }
+                            val row = native != null && !native.single && tool?.handler == native.handler && tool.query?.required?.contains("id") == true
+                            val vector = tool?.query?.selectedRows == true
+                            val merge = link.source?.flag("mergeobjs") == true
+                            if (merge && !vector || vector && (!row || link.source == null || link.source.text("on") != null && link.depends.isEmpty())) return@mapNotNull null
+                            val fill = if (row) listOf(PackFill("id", ".id")) else emptyList()
+                            PackLink(link.label, target, beside = link.beside, below = link.below, depends = link.depends, row = link.row, at = link.at, fill = fill, mergeRows = merge)
+                        }
                 }.distinctBy { it.path }
             val opened = (shown.menu + shown.links + items + links).mapTo(HashSet()) { it.path }
-            val native = shown.native
             // a command of a row, with the field id, is an item of the menu of the row that fills that field. The others work on the whole table, and
             // a window of settings shows them all in its panel
             val actions = if (native == null) emptyList() else own.mapNotNull { tool ->
                 val target = tool.window.tabs.first().path
                 val spec = tool.paths[target]?.native?.takeIf { target !in opened && it.handler == native.handler } ?: return@mapNotNull null
+                if (spec.query?.selectedRows == true) return@mapNotNull null
                 val row = !native.single && spec.query?.request?.any { it.name == "id" } == true
                 PackLink(tool.window.title, target, global = !row, fill = if (row) listOf(PackFill("id", ".id")) else emptyList())
             }
@@ -191,14 +236,6 @@ private class Made(val name: String, val pack: Pack, val opens: Map<String, List
 
 private val toolKinds = setOf("doit", "query", "action")
 
-// the tab a button names in the entry it opens: a query or a command of that entry, as Restore of Files, or a window of it under that title
-private fun tabOf(packs: List<Pack>, entry: String, tab: String): String? {
-    val wanted = squeezed(tab)
-    val owner = squeezed(entry)
-    return packs.firstOrNull { pack -> pack.menu.size >= 2 && squeezed(pack.menu.last()) == wanted && squeezed(pack.menu[pack.menu.size - 2]) == owner }?.window?.tabs?.firstOrNull()?.path
-        ?: packs.firstOrNull { pack -> pack.menu.lastOrNull()?.let(::squeezed) == owner }?.window?.tabs?.firstOrNull { squeezed(it.title) == wanted }?.path
-}
-
 private val everyElement = setOf("disabled", "dynamic", "invalid", "inactive", "comment")
 
 private const val NATIVE_COLUMNS = 8
@@ -210,17 +247,18 @@ private fun UiNode.objectKey(): String? = (attrs["path"] as? JgList)?.items?.joi
 private fun command(title: String, commands: List<String>) =
     matchTitle(title, commands, loose = true) ?: title.removeSuffix(" Tool").takeIf { it != title }?.let { matchTitle(it, commands, loose = true) }
 
-private suspend fun uiPack(entry: UiNode, resolver: UiResolver, schema: UiSchema, handled: Map<List<Long>, UiNode>, facts: RouterFacts?, own: Boolean = false): Made? {
+private suspend fun uiPack(entry: UiNode, resolver: UiResolver, schema: UiSchema, handled: UiReferences, facts: RouterFacts?, own: Boolean, linked: Boolean): Made? {
     // an entry that another window owns is no entry of the menu, but the window that window's button opens
-    val owned = entry.attrs["owner"] != null
+    val owned = entry.attrs["owner"] != null || linked && entry.flag("nonpublic")
     if (entry.flag("nonpublic") && !owned) return null
     val title = entry.text("dname") ?: entry.label ?: return null
     val group = entry.text("group") ?: entry.text("section")
     if (entry.children.none { it.usable() }) return null
-    val base = if (owned) null else resolver.entry(group, entry.name ?: title, title)
+    val base = if (own || owned) null else resolver.entry(group, entry.name ?: title, title)
     // an entry without a menu of its own is read from the object model, and only where the router does not hide it behind a condition
     if (base == null && (handled.isEmpty() || !entry.shown(facts))) return null
-    val children = (if (base == null) entry.children.mapNotNull { it.settled(facts) } else entry.children).map { it.answered(facts) }
+    val settled = if (base == null) entry.children.mapNotNull { it.settled(facts) } else entry.children
+    val children = if (own) settled else settled.map { it.answered(facts) }
     val windows = children.filter { it.usable() }
     if (windows.isEmpty()) return null
     val first = children.firstOrNull { it.kind == "map" || it.kind == "item" }
@@ -232,8 +270,8 @@ private suspend fun uiPack(entry: UiNode, resolver: UiResolver, schema: UiSchema
     val opens = LinkedHashMap<String, List<Pending>>()
     val buttons = LinkedHashMap<String, MutableList<PackLink>>()
     val menus = LinkedHashMap<String, List<UiMenu>>()
-    var owner = base?.toString().orEmpty()
-    val keys = HashMap<UiNode, String>()
+    var firstKind: String? = null
+    val keys = LinkedHashMap<UiNode, String>()
     val hidden = LinkedHashMap<String, String>()
     val places = Places()
     for (window in windows) {
@@ -259,18 +297,32 @@ private suspend fun uiPack(entry: UiNode, resolver: UiResolver, schema: UiSchema
         if (items.isNotEmpty()) menus[key] = items
         // buttons of an object-model or settings window resolve their target tab or entry once all packs are made
         val panel = if (made.path.native == null && window.kind != "item") emptyList() else form.buttons.map {
-            Pending(it.label, it.entry, made.place(it.beside), made.place(it.below), made.depends(it.needs), it.row, it.at, it.tab, resolver.known(it.group, it.entry)?.toString())
+            Pending(it.label, it.entry, made.place(it.beside), made.place(it.below), made.depends(it.needs), it.row, it.at, it.tab, resolver.known(it.group, it.entry)?.toString(), it.source)
         }
         val later = form.links.map { Pending(it.label, it.entry, null, null, made.depends(it.needs), tab = it.tab) } + panel
         if (later.isNotEmpty()) opens[key] = later
+        if (own && window.kind == "item") {
+            for (table in window.children) {
+                if (table.kind != "table" || table.flag("nonpublic") || table.flag("hide") || table.text("on") != null || !table.shown(facts)) continue
+                val model = (table.attrs["model"] as? JgObject)?.let(::uiNode)?.settled(facts)?.answered(facts) ?: continue
+                if (model.kind != "map" || !model.flag("ro") || model.flag("hide") || model.flag("nonpublic")) continue
+                val label = model.label?.takeIf { it.isNotBlank() } ?: continue
+                val (path, nested) = nativeWindow(model, uiForm(model), handled, places.place(entry.name ?: title, model)) ?: continue
+                paths[path] = nested.path
+                nested.form?.let { forms[path] = it }
+                menus[path] = contextMenus(model)
+                buttons.getOrPut(key) { mutableListOf() } += PackLink(label, path)
+            }
+        }
         if (window.flag("hide")) hidden[window.label.orEmpty()] = key
         if (window.flag("hide") || window.flag(TYPED_ONLY)) continue
         val name = window.label.orEmpty().ifEmpty { title }
-        if (window === first || selector || first?.kind == "map" && window.kind == "map") {
+        if (tabs.isEmpty() || selector || firstKind == "map" && window.kind == "map") {
+            if (tabs.isEmpty()) firstKind = window.kind
             tabs += PackTab(name, key)
-            owner = key
         } else {
-            buttons.getOrPut(owner) { mutableListOf() } += PackLink(name, key)
+            hidden[name] = key
+            buttons.getOrPut(tabs.last().path) { mutableListOf() } += PackLink(name, key)
         }
     }
     if (tabs.isEmpty()) return null
@@ -297,17 +349,27 @@ private class Places {
 // place names the field of the window that a node of the description became, and depends says what the rules of a node ask of the fields
 private class UiWindow(val path: PackPath, val form: PackForm?, val place: (UiNode?) -> String? = { null }, val depends: (List<UiRule>) -> List<Map<String, String>> = { emptyList() })
 
-internal fun formTabs(form: UiForm, names: (UiField, UiTab) -> List<String>): List<PackFormTab> = form.tabs.mapNotNull { tab ->
+internal fun formTabs(
+    form: UiForm,
+    graphs: (UiTab) -> List<PackGraph> = { emptyList() },
+    names: (UiField, UiTab) -> List<String>,
+): List<PackFormTab> = form.tabs.mapNotNull { tab ->
     val fields = mutableListOf<String>()
-    for (item in tab.items) {
+    val anchors = if (tab.notes.isEmpty()) null else linkedMapOf<Int, String>()
+    for ((index, item) in tab.items.withIndex()) {
         for (name in if (item == null) listOf(GROUP_LINE) else names(item, tab)) {
             if (name == GROUP_LINE && (fields.isEmpty() || fields.last() == GROUP_LINE)) continue
             if (name != GROUP_LINE && name in fields) continue
+            if (anchors != null && name != GROUP_LINE && index !in anchors) anchors[index] = name
             fields += name
         }
     }
     while (fields.lastOrNull() == GROUP_LINE) fields.removeAt(fields.lastIndex)
-    if (fields.isEmpty()) null else PackFormTab(tab.title, fields, inline = tab.inline)
+    val charts = if (tab.graphs.isEmpty()) emptyList() else graphs(tab)
+    val notes = if (anchors == null) emptyMap() else tab.notes.entries.groupBy { note ->
+        anchors.entries.firstOrNull { it.key >= note.key }?.value.orEmpty()
+    }.mapValues { (_, entries) -> entries.flatMap { it.value } }
+    if (fields.isEmpty() && charts.isEmpty() && notes.isEmpty()) null else PackFormTab(tab.title, fields, inline = tab.inline, graphs = charts, notes = notes)
 }
 
 private data class Fit(val every: List<String>, val names: List<String>, val titles: List<String>, val matched: Properties)
@@ -322,7 +384,7 @@ private suspend fun fit(form: UiForm, path: MenuPath, schema: UiSchema): Fit {
     return Fit(every, names, titles, inGroups(form, titles, names, matchTitles(titles, names, abbreviated = true).mapKeys { titles[it.key] }))
 }
 
-private suspend fun uiWindow(entry: UiNode, window: UiNode, form: UiForm, path: MenuPath, schema: UiSchema, handled: Map<List<Long>, UiNode>): UiWindow? {
+private suspend fun uiWindow(entry: UiNode, window: UiNode, form: UiForm, path: MenuPath, schema: UiSchema, handled: UiReferences): UiWindow? {
     val (every, names, titles, matched) = fit(form, path, schema)
     val members = schema.members(path)
     if (titles.size >= 3 && matched.used.none { it != "name" }) return null
@@ -457,7 +519,7 @@ private val SECOND_POSTFIXES = setOf("s", " s", "sec", " sec")
 
 // a table of the console in the shape of its window: each field the console prints and the description places, with its key, under the name of the console;
 // a column or a flag the window cannot read leaves the table to the console, a field of the form it cannot read leaves the window of a row to it
-private fun mirrorOf(window: UiNode, form: UiForm, properties: Properties, every: List<String>, handled: Map<List<Long>, UiNode>): PackNative? {
+private fun mirrorOf(window: UiNode, form: UiForm, properties: Properties, every: List<String>, handled: UiReferences): PackNative? {
     if (handled.isEmpty()) return null
     val handler = window.handler() ?: return null
     val fields = LinkedHashMap<String, PackNativeField>()
@@ -559,6 +621,7 @@ private class Natives(
     val controllers: Map<UiNode, PackNativeField> = emptyMap(),
     // the fields greyed out while the values of other fields do not hold, by title
     val waits: Map<String, Map<String, String>> = emptyMap(),
+    val editWhen: Map<String, List<Map<String, String>>> = emptyMap(),
 ) {
     fun of(kinds: Set<String>) = spec.fields.filter { it.kind in kinds }.map { it.name }
 }
@@ -566,29 +629,40 @@ private class Natives(
 // a window of settings is read whole with the singleton command, unless the router names a command of its own or hides the window behind a condition
 private fun UiNode.holder() = kind == "item" && attrs["getcmd"] == null && attrs["pred"] == null
 
+private val monitors = setOf(listOf(20L, 51L), listOf(167L, 1L))
+
 private fun UiField.isBox() = kind == "multilinestring" && label.isEmpty()
 
 private fun UiField.isRadio() = kind == "enm" && node.flag("radio")
 
 // own: the window is read over the WinBox port alone, a table that shows so many rows at most too, as Connections of Firewall; the console reads such a table for a window it mirrors
-private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: Set<String>, handled: Map<List<Long>, UiNode>, flags: List<UiFlag> = emptyList(), holders: Boolean = false, doits: List<UiDoit> = emptyList(), active: Boolean = false, own: Boolean = false): Natives? {
+private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: Set<String>, handled: UiReferences, flags: List<UiFlag> = emptyList(), holders: Boolean = false, doits: List<UiDoit> = emptyList(), active: Boolean = false, own: Boolean = false, links: List<UiLink> = emptyList()): Natives? {
     if (handled.isEmpty()) return null
-    val handler = window.handler()?.takeIf { window.kind == "map" && (own || window.attrs["maxobjs"] == null) || holders && window.holder() } ?: return null
+    val handler = window.handler() ?: return null
+    val rows = window.kind == "map"
+    val monitor = own && window.kind == "item" && window.flag("ro") && !window.flag("hide") && window.number("getcmd") == 4L && handler in monitors
+    if (rows && !own && window.attrs["maxobjs"] != null) return null
+    if (!rows && (!holders || !window.holder() && !monitor)) return null
     val used = taken.toMutableSet()
     val read = LinkedHashMap<String, PackNativeField>()
     val parts = LinkedHashMap<String, List<String>>()
     val editable = !window.flag("ro")
+    // a tuple inside a group is edited as one value, as Rate of Dst. Limit
+    val groupedTuples = if (own) fields.asSequence().map { it.second }.filter { it.kind == "group" }
+        .flatMap { it.node.children }.filter { it.kind == "tuple" }.toSet() else emptySet()
     // a field no form shows has a name that starts with a dot, as the console's own .id does
     fun take(field: UiField, hidden: Boolean = false): String? {
         if (field.label in read) return null
         val title = if (field.isBox() && window.kind == "item") CHANGELOG_FIELD else field.label
         val name = nameOf(title)?.let { if (hidden) ".$it" else it }?.takeIf { it !in used } ?: return null
-        val native = nativeField(field, name, handled, editable = editable && !field.readonly) ?: return null
+        val identity = window.kind == "map" && window.flag("nonaddable") && field.node.text("id")?.drop(1)?.toIntOrNull(16) == ELEMENT_ID
+        val native = nativeField(field, name, handled, inside = field.node in groupedTuples, editable = editable && !field.readonly && !identity) ?: return null
         used += name
         read[field.label] = native
         return name
     }
     for ((_, field) in fields) {
+        if (field.node in groupedTuples && take(field) != null) continue
         val split = field.parts()
         if (split == null) {
             take(field)
@@ -603,7 +677,7 @@ private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: 
         val element = when (node.kind) {
             "enable" -> PackNativeField("disabled", 0xFE000A, "bool", letter = "b", writable = editable)
             "comment" -> PackNativeField("comment", 0xFE0009, "string", letter = "s", writable = editable)
-            "dynamic" -> PackNativeField("dynamic", 0xFE0007, "bool", letter = "b")
+            "dynamic", "invalid" -> ELEMENT_FIELDS.first { it.name == node.kind }
             "about" -> ABOUT_FIELD
             else -> null
         } ?: continue
@@ -613,21 +687,36 @@ private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: 
     }
     var controllers = emptyMap<UiNode, PackNativeField>()
     val waits = HashMap<String, Map<String, String>>()
+    val editWhen = HashMap<String, List<Map<String, String>>>()
     if (taken.isEmpty()) {
         val byNode = fields.flatMap { (_, field) -> read[field.label]?.let { native -> field.node.layers().map { it to native } }.orEmpty() }.toMap().toMutableMap()
+        for (flag in flags) flag.node?.let { node -> read[flag.name]?.let { byNode[node] = it } }
+        for (node in window.children) if (node.kind == "dynamic" || node.kind == "invalid") read[node.kind]?.let { byNode[node] = it }
         // a condition may ask about a field that no form shows
-        for ((_, field) in fields) {
-            for (rule in field.needs) {
+        fun include(rules: List<UiRule>) {
+            for (rule in rules) {
+                if (rule.branches.isNotEmpty()) {
+                    for (branch in rule.branches) include(branch)
+                    continue
+                }
                 val node = rule.controller
                 val label = node.label?.takeIf { node !in byNode } ?: continue
                 take(UiField(label, node.kind.orEmpty(), true, null, node), hidden = true)
                 read[label]?.let { byNode[node] = it }
             }
         }
+        for ((_, field) in fields) include(field.needs)
+        for (doit in doits) include(doit.needs)
+        for (link in links) include(link.needs)
         // the parts of a tuple, as Major and Minor of CMIS Revision, stand under the rules of the tuple
         val needs = fields.flatMap { (_, field) -> listOf(field) + field.parts().orEmpty() }.filter { it.needs.isNotEmpty() }.associate { it.label to it.needs }
         for ((label, native) in read.entries.toList()) {
-            val rules = needs[label].orEmpty()
+            val all = needs[label].orEmpty()
+            if (native.writable && all.any { it.locks }) {
+                val conditions = dependsOn(all.filter { it.locks }, byNode)
+                if (conditions.isNotEmpty()) editWhen[native.name] = conditions
+            }
+            val rules = all.filterNot { it.locks }
             // one set of values greys the field, several are said only by hiding it
             val grayed = dependsOn(rules.filter { it.grays }, byNode)
             read[label] = native.dependingOn(dependsOn(if (grayed.size > 1) rules else rules.filter { !it.grays }, byNode))
@@ -647,7 +736,20 @@ private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: 
     }
     // the ACTIVE label of a window shows the flag 0xFE000A of its record, which is down for the active one
     if (active && read.isNotEmpty()) read["inactive"] = PackNativeField(".inactive", INACTIVE_KEY, "bool", letter = "b")
-    val rows = window.kind == "map"
+    val filter = LinkedHashMap<String, List<String>>()
+    val condition = window.text("filteron")?.takeIf { own && rows }
+    if (condition != null) {
+        val rules = window.children.firstOrNull { it.kind == "cond" && it.name == condition }?.children?.takeIf { it.isNotEmpty() } ?: return null
+        for (rule in rules) {
+            val label = rule.text("on") ?: return null
+            val node = window.children.firstOrNull { it.name == label && it.text("id") != null }
+            if (node != null && label !in read) take(UiField(label, node.kind.orEmpty(), true, null, node), hidden = true)
+            val controller = read[label] ?: return null
+            val choices = answers(rule.attrs["pred"], controller, node?.attrs?.get("def")) ?: return null
+            if (controller.name in filter || choices.isEmpty()) return null
+            filter[controller.name] = choices
+        }
+    }
     return read.takeIf { it.isNotEmpty() }?.let { fields ->
         val spec = PackNative(
             handler,
@@ -658,12 +760,16 @@ private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: 
             remove = rows && (editable && !window.flag("nonaddable") || window.flag("removable")),
             move = rows && editable && window.flag("ordered"),
             doits = doits.map { it.number }.distinct(),
+            arrayCommands = doits.filter { it.arrayIds }.map { it.number }.distinct(),
             log = rows && window.flag("logstyle"),
             // the counters and the rates, as Bytes of a rule and the Traffic tab of an interface, come only in a read that asks for them, as WinBox does
             mask = READ_BASE or READ_COUNTERS or (window.number("refreshfilter") ?: 0L),
             most = window.number("maxobjs")?.toInt(),
+            autostart = own && window.flag("autostart"),
+            monitor = monitor,
+            filter = filter,
         )
-        Natives(spec, fields.mapValues { (_, field) -> field.name }, parts, controllers, waits)
+        Natives(spec, fields.mapValues { (_, field) -> field.name }, parts, controllers, waits, editWhen)
     }
 }
 
@@ -673,12 +779,11 @@ private fun UiNode.layers(): List<UiNode> = listOf(this) + if (kind == "opt" || 
 // the titles of the fields a group holds
 // a field of a group may share its title with another field, as Limit of Connection Limit with the group Limit, so it is known by its node
 private fun members(group: UiField, labels: Map<UiNode, String>): List<String> =
-    group.node.children.filter { it.kind in nativeKindsOfGroups && it.name != null && !it.flag("nonpublic") }.mapNotNull { labels[it] }
-
-private val nativeKindsOfGroups = setOf("string", "number", "integer", "bool", "enm", "interval", "not", "opt", "union", "ipaddr", "ip6addr", "macaddr", "set", "numberrange", "fixedpoint", "decimal", "multinumber", "multistring", "bitrate", "bigbitrate")
+    group.node.children.mapNotNull { labels[it] }
 
 private const val SAME = '\u0001'
 
+private const val ELEMENT_ID = 0xFE0001
 private const val INACTIVE_KEY = 0xFE000A
 
 private const val MAX_ALTERNATIVES = 16
@@ -693,7 +798,7 @@ private fun UiForm.distinct(): UiForm {
         return byPlace.getOrPut((field.node.text("id") ?: field.node) to field.needs.map { it.controller to it.pred }) { if (byPlace.isEmpty()) field.label else "${field.label}$SAME${byPlace.size + 1}" }
     }
     fun renamed(field: UiField, label: String) = UiField(label, field.kind, field.readonly, field.width, field.node, field.needs, field.autoset)
-    val stood = tabs.map { tab -> UiTab(tab.title, tab.items.map { item -> item?.let { renamed(it, labelOf(it)) } }, tab.inline, tab.graphs) }
+    val stood = tabs.map { tab -> UiTab(tab.title, tab.items.map { item -> item?.let { renamed(it, labelOf(it)) } }, tab.inline, tab.graphs, tab.notes) }
     fun alias(field: UiField): UiField {
         val byPlace = places[field.label] ?: return renamed(field, labelOf(field))
         val id = field.node.text("id")
@@ -708,6 +813,12 @@ private fun UiForm.distinct(): UiForm {
 internal fun dependsOn(needs: List<UiRule>, native: Map<UiNode, PackNativeField>): List<Map<String, String>> {
     var alternatives = listOf(emptyMap<String, String>())
     for (rule in needs) {
+        if (rule.branches.isNotEmpty()) {
+            val choices = rule.branches.flatMap { dependsOn(it, native).ifEmpty { return emptyList() } }
+            if (alternatives.size * choices.size > MAX_ALTERNATIVES) return emptyList()
+            alternatives = alternatives.flatMap { known -> choices.map { known + it } }
+            continue
+        }
         val controller = native[rule.controller] ?: continue
         // the flag of an optional field asks whether it is set at all, which a value asked of the same field already says; its negation
         // asks what the values the rule names say too
@@ -738,8 +849,8 @@ private fun answers(pred: JgValue?, controller: PackNativeField, default: JgValu
     }
     return when ((fields["type"] as? JgString)?.text) {
         "not" -> {
-            val inner = answers(fields["pred"], controller, null)?.takeIf { values -> values.none { it.startsWith("!") || it.startsWith("&") } } ?: return null
-            listOf("!" + (inner + listOfNotNull("".takeIf { absent != null && absent in inner })).joinToString("|"))
+            val inner = answers(fields["pred"], controller, default)?.takeIf { values -> values.none { it.startsWith("!") || it.startsWith("&") } } ?: return null
+            listOf("!" + inner.joinToString("|"))
         }
         "or" -> (fields["pred"] as? JgList)?.items?.map { answers(it, controller, default) ?: return null }?.flatten()
         "string" -> (fields["value"] as? JgString)?.text?.let { listOf(it) }
@@ -763,7 +874,7 @@ private fun answers(pred: JgValue?, controller: PackNativeField, default: JgValu
 }
 
 private fun textOf(number: Long, controller: PackNativeField): String? = when {
-    controller.kind == "bool" || controller.kind == "flag" || controller.kind == "group" -> (number != 0L).toString()
+    controller.kind == "bool" || controller.kind == "flag" || controller.kind == "group" || controller.kind == PRESENCE -> (number != 0L).toString()
     controller.kind == "enm" -> controller.names[number]
     // a number with names reads as the name, tcp for the protocol 6
     controller.kind == "number" || controller.kind == "integer" -> controller.names[number] ?: number.toString()
@@ -776,25 +887,48 @@ private fun presence(pred: JgValue?): List<String>? {
     return listOf(if ((fields["value"] as? JgNumber)?.value?.toLong() == 0L) "" else "!")
 }
 
-private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: Map<List<Long>, UiNode>, place: String? = null): Pair<String, UiWindow>? {
+private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: UiReferences, place: String? = null): Pair<String, UiWindow>? {
     val form = originalForm.distinct()
     // a table without a title of its own is a list the dropdowns of other windows draw their names from, and no window of the menu. A hidden window
     // is one the buttons of other windows open, unless it saves with a command of its own, as Change Password of Users, which the client does not send
     if (window.flag("hide") && window.attrs["setcmd"] != null || window.label.isNullOrEmpty() || !window.flag("ro") && window.text("title") == null) return null
-    val native = natives(window, (form.tabs.flatMap { tab -> tab.items.filterNotNull().map { tab to it } } + form.columns.map { null to it } + form.extras.map { null to it }), emptySet(), handled, form.flags, holders = true, doits = form.doits, active = form.active, own = true) ?: return null
+    val native = natives(window, (form.tabs.flatMap { tab -> tab.items.filterNotNull().map { tab to it } } + form.columns.map { null to it } + form.extras.map { null to it }), emptySet(), handled, form.flags, holders = true, doits = form.doits, active = form.active, own = true, links = form.links + form.buttons) ?: return null
     // the window of one type of a generic table, as Ethernet of Interfaces, shows the rows of that type, which the hidden field of the type tells
     val typeNode = window.text(TYPED_BY)?.let { on -> window.children.firstOrNull { it.name == on && it.text("id") != null } }
     val type = typeNode?.let { node -> nativeField(UiField(node.name.orEmpty(), node.kind.orEmpty(), true, null, node), TYPE_FIELD, handled) }
-    val spec = if (type == null) native.spec else native.spec.copy(fields = native.spec.fields + type)
+    val lookups = buildMap<String, PackLookup> {
+        for (column in form.columns) {
+            if (column.kind != "lookup" || column.label in native.named || native.spec.single) continue
+            val node = column.node
+            val handler = node.handler()?.takeIf { it != native.spec.handler && it in handled } ?: continue
+            val source = native.named[node.text("src")] ?: continue
+            if (native.spec.fields.none { it.name == source && it.kind == "macaddr" && !it.secret }) continue
+            val name = nameOf(column.label) ?: continue
+            if (name in native.named.values || values.any { it.name == name }) continue
+            val key = node.text("dst")?.let(::nameOf) ?: continue
+            val value = node.text("val")?.let(::nameOf) ?: continue
+            put(column.label, PackLookup(name, handler, source, key, value))
+        }
+    }
+    val spec = if (type == null && lookups.isEmpty()) native.spec else native.spec.copy(fields = native.spec.fields + listOfNotNull(type), lookups = lookups.values.toList())
     val typeValue = window.number("typevalue")?.takeIf { type != null }
     val flagged = form.flags.mapNotNull { flag -> native.named[flag.name]?.let { PackFlag(it, flag.letter) } }
     val shown = native.named.filterKeys { title -> form.flags.none { it.name == title } }.filterValues { !it.startsWith(".") }
-    val columns = form.columns.flatMap { native.parts[it.label] ?: listOfNotNull(native.named[it.label]) }.distinct().ifEmpty { shown.values.take(NATIVE_COLUMNS) }
+    val columns = form.columns.flatMap { native.parts[it.label] ?: listOfNotNull(native.named[it.label] ?: lookups[it.label]?.name) }.distinct().ifEmpty { shown.values.take(NATIVE_COLUMNS) }
     val labels = (form.tabs.flatMap { tab -> tab.items.filterNotNull() } + form.extras).associate { it.node to it.label }
+    val gauges = buildMap {
+        for ((node, label) in labels) {
+            if (node.text("type") != "X_valuebar") continue
+            val maximum = node.text("maxid") ?: continue
+            val name = native.named[label] ?: continue
+            val limit = labels.entries.firstOrNull { it.key.text("id") == maximum }?.value ?: continue
+            put(name, native.named[limit] ?: continue)
+        }
+    }
     val rates = ratesOf(form, native)
-    val tabs = formTabs(form) { item, _ ->
+    val tabs = formTabs(form, { graphsOf(it, native, rates) }) { item, _ ->
         native.parts[item.label] ?: rates[item.label]?.let { listOf(it.first) } ?: (listOf(item.label) + if (item.kind == "group") members(item, labels) else emptyList()).mapNotNull(native.named::get)
-    }.map { tab -> graphsOf(form.tabs.firstOrNull { it.title == tab.title }, native, rates).takeIf { it.isNotEmpty() }?.let { PackFormTab(tab.title, tab.fields, inline = tab.inline, graphs = it) } ?: tab }
+    }
     val key = NATIVE_PATHS + "/" + native.spec.handler.joinToString("/") + (place?.let { "/$it" } ?: typeValue?.let { "/t$it" } ?: "")
     val titles = form.tabs.flatMap { tab -> tab.items.filterNotNull() }.associate { it.node to it.label }
     val place = { node: UiNode? -> node?.let { titles[it] }?.let { title -> native.parts[title]?.lastOrNull() ?: native.named[title] } }
@@ -803,6 +937,7 @@ private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: Map<List
         val alternatives = same.map { dependsOn(it.needs, native.controllers) }
         PackAction(
             same.first().title, at.first.first.toString(), selection = window.kind == "map" && !at.first.second, confirm = same.any { it.confirm }, argument = "id",
+            arrayIds = same.first().arrayIds,
             depends = if (alternatives.any { it.isEmpty() }) emptyList() else alternatives.flatten(), tabs = same.map { it.tab }.filter { it.isNotEmpty() }.distinct(), beside = at.second, below = at.third, row = same.first().row, at = same.first().at,
         )
     }
@@ -812,21 +947,22 @@ private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: Map<List
                 ordered = window.flag("ordered"),
                 columns = columns,
                 actions = actions,
-                readonly = native.spec.fields.filter { !native.spec.edit || !it.writable }.map { it.name },
+                readonly = native.spec.fields.filter { !native.spec.edit || !it.writable }.map { it.name } + spec.lookups.map { it.name },
                 form = key.takeIf { tabs.isNotEmpty() },
-                labels = native.named.entries.associate { (title, name) -> name to title.substringBefore(SAME) } + rates.entries.associate { (title, rate) -> rate.first to title.substringBefore(SAME) },
+                labels = native.named.entries.associate { (title, name) -> name to title.substringBefore(SAME) } + rates.entries.associate { (title, rate) -> rate.first to title.substringBefore(SAME) } + lookups.entries.associate { (title, lookup) -> lookup.name to title },
                 flags = flagged,
                 bits = native.of(bitRates),
                 bytes = native.of(byteSizes),
                 kibi = native.of(kibiSizes),
                 groups = native.of(groupedNumbers),
+                gauges = gauges,
                 refresh = window.number("autorefresh"),
                 where = typeValue?.let { mapOf(TYPE_FIELD to listOf(it.toString())) }.orEmpty(),
                 native = spec,
                 radios = form.tabs.flatMap { tab -> tab.items.filterNotNull() }.filter { it.isRadio() }.flatMap { native.parts[it.label] ?: listOfNotNull(native.named[it.label]) }.distinct(),
                 rates = rates.values.associate { it },
             ),
-            tabs.takeIf { it.isNotEmpty() }?.let { PackForm(title = titleOf(window, native), tabs = it, only = gates(native)) },
+            tabs.takeIf { it.isNotEmpty() }?.let { PackForm(title = titleOf(window, native), tabs = it, only = gates(native), editWhen = native.editWhen) },
             place,
         ) { needs -> dependsOn(needs, native.controllers) }
 }
@@ -861,8 +997,7 @@ private fun ratesOf(form: UiForm, native: Natives): Map<String, Pair<String, Pac
 }
 
 // the curves of a graph name the fields they draw by title: a field, a rate, or a part of a pair, Tx of Tx/Rx Rate
-private fun graphsOf(tab: UiTab?, native: Natives, rates: Map<String, Pair<String, PackRate>>): List<PackGraph> {
-    if (tab == null) return emptyList()
+private fun graphsOf(tab: UiTab, native: Natives, rates: Map<String, Pair<String, PackRate>>): List<PackGraph> {
     val pairs = tab.items.filterNotNull().filter { it.kind == "tuple" }.flatMap { item ->
         item.node.children.filter { it.text("id") != null }.zip(native.parts[item.label].orEmpty()).mapNotNull { (part, name) -> part.label?.let { it to name } }
     }.toMap()
@@ -879,14 +1014,14 @@ private fun graphsOf(tab: UiTab?, native: Natives, rates: Map<String, Pair<Strin
 
 // a field greyed out by the values of others waits for them in the form, the way the conditions of a pack read: a list of values, any value for "!",
 // and the other words of conditionHolds as they are
+internal fun gateValues(wanted: String) = when {
+    wanted == "!" -> listOf("*")
+    wanted.startsWith("!") || wanted.startsWith("&") -> listOf(wanted)
+    else -> wanted.split('|')
+}
+
 private fun gates(native: Natives): List<PackCondition> = native.waits.entries.groupBy({ it.value }, { it.key }).map { (where, titles) ->
-    PackCondition(titles.flatMap { native.parts[it] ?: listOfNotNull(native.named[it]) }, where.mapValues { (_, wanted) ->
-        when {
-            wanted == "!" -> listOf("*")
-            wanted.startsWith("!") || wanted.startsWith("&") -> listOf(wanted)
-            else -> wanted.split('|')
-        }
-    })
+    PackCondition(titles.flatMap { native.parts[it] ?: listOfNotNull(native.named[it]) }, where.mapValues { gateValues(it.value) })
 }
 
 private class Properties(val general: Map<String, String>, val byTab: Map<UiTab, Map<String, String>>) {
@@ -916,6 +1051,11 @@ private fun inGroups(form: UiForm, titles: List<String>, names: List<String>, ma
 
 private class UiResolver(private val schema: UiSchema, private val known: Map<String, String>, bundled: Collection<Pack> = emptyList()) {
     private val bundledTabs = bundled.mapNotNullTo(HashSet()) { it.window.tabs.firstOrNull()?.path }
+    private val linked = buildMap {
+        for (pack in bundled) for ((path, window) in pack.paths) {
+            for (link in window.links) if (link.path.startsWith("$path/")) put(path to squeezed(link.title), MenuPath.parse(link.path))
+        }
+    }
     private val cache = HashMap<MenuPath, UiMembers?>()
     private val lock = Mutex()
 
@@ -970,6 +1110,7 @@ private class UiResolver(private val schema: UiSchema, private val known: Map<St
         val beside = parent?.let { members(it)?.menus }.orEmpty().filter { it != base.segments.last() }
         return listOfNotNull(
             base.takeIf { first && own },
+            linked[base.toString() to squeezed(title)],
             matchTitle(title, inside.menus)?.let(base::child),
             parent?.let { up -> matchTitle(title, beside)?.let(up::child) },
         ).filter { members(it) != null }.distinct()

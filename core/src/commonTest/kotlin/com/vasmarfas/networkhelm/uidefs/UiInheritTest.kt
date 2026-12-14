@@ -80,6 +80,7 @@ class UiInheritTest {
         assertEquals(listOf(mapOf(".combo" to "!4294967295|")), fields.getValue("combo-mode").depends)
         assertEquals(listOf(mapOf(".caps" to "&8=8")), fields.getValue("glow").depends)
         assertEquals(emptyList(), fields.getValue("size").depends)
+        assertEquals(listOf(mapOf(".caps" to "&4=4")), form.editWhen["size"])
         val actions = chr.paths.getValue("native/8/0/shapes/shape").actions
         assertEquals(listOf("Blink" to emptyList<String>()), actions.map { it.title to it.tabs })
         assertEquals(listOf(null to null), actions.map { it.beside to it.below })

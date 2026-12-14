@@ -24,15 +24,26 @@ object Subnets {
     // the biggest need first, each block on a multiple of its own size so that a range which is not a network works too; the least block is a /30
     fun allocate(first: Long, last: Long, needs: List<Int>): List<Allocation>? {
         var at = first
+        var before = first
         val plan = mutableListOf<Allocation>()
         for (need in needs.sortedDescending()) {
+            if (need <= 0) return null
             var bits = 2
             while ((1L shl bits) - 2 < need) bits++
             val size = 1L shl bits
-            at = (at + size - 1) / size * size
-            if (at + size - 1 > last) return null
-            plan += Allocation(need, Ipv4Subnet(at, 32 - bits))
-            at += size
+            // every smaller block divides the largest, so both ends stay aligned
+            if (plan.isEmpty()) {
+                at = (first + size - 1) / size * size
+                before = at
+            }
+            val start = if (at + size - 1 <= last) {
+                at.also { at += size }
+            } else {
+                before -= size
+                if (before < first) return null
+                before
+            }
+            plan += Allocation(need, Ipv4Subnet(start, 32 - bits))
         }
         return plan
     }

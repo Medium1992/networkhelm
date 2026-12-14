@@ -9,17 +9,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.dp
+import com.vasmarfas.networkhelm.app.LockingStorage
 import com.vasmarfas.networkhelm.app.Storage
-import com.vasmarfas.networkhelm.session.keep
 import com.vasmarfas.networkhelm.session.peek
 import com.vasmarfas.networkhelm.ui.log.LogLayout
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 enum class CommentMode { Above, InColumn, Hidden }
 
@@ -38,6 +41,23 @@ data class TableLayout(
     val folded: List<String> = emptyList(),
     // the saved routers of the connection screen as the tree of their folders, not the table
     val tree: Boolean = false,
+    val views: Map<String, SavedView> = emptyMap(),
+    val categoryField: String? = null,
+)
+
+@Serializable
+data class SavedView(
+    val columns: List<String>,
+    val widths: Map<String, Float>,
+    val sort: List<SavedSort>,
+    val detail: Boolean,
+    val categories: Boolean,
+    val comments: CommentMode?,
+    val query: String,
+    val conditions: List<Condition>,
+    val quick: String?,
+    val choice: String?,
+    val categoryField: String? = null,
 )
 
 @Serializable
@@ -45,6 +65,8 @@ class SavedSort(val column: String, val ascending: Boolean)
 
 class TableLayouts(private val storage: Storage) {
     private val layouts = mutableStateMapOf<String, TableLayout>()
+    internal var loaded by mutableStateOf(false)
+        private set
 
     // the tables this copy of the app changed since it last wrote the file: another copy keeps the layouts of its own tables there too
     private val touched = HashSet<String>()
@@ -64,26 +86,61 @@ class TableLayouts(private val storage: Storage) {
     }
 
     suspend fun keep() {
-        layouts.putAll(stored(storage.read(FILE)))
-        snapshotFlow { layouts.toMap() }.drop(1).collectLatest { current ->
+        val previous = mutableMapOf<String, TableLayout>()
+        for ((path, value) in stored(storage.peek(FILE)).orEmpty()) {
+            previous[path] = try {
+                json.decodeFromJsonElement(TableLayout.serializer(), value)
+            } catch (e: IllegalArgumentException) {
+                continue
+            }
+        }
+        layouts.putAll(previous.filterKeys { it !in touched })
+        loaded = true
+        snapshotFlow { layouts.toMap() }.collectLatest { current ->
+            if (touched.isEmpty()) return@collectLatest
             delay(500)
-            val mine = touched.toSet()
-            if (storage.keep(FILE, json.encodeToString(serializer, stored(storage.peek(FILE)) + current.filterKeys { it in mine }))) touched -= mine
+            val mine = current.filterKeys { it in touched }
+            if (save(mine, previous)) {
+                previous.putAll(mine)
+                for ((path, layout) in mine) if (layouts[path] == layout) touched -= path
+            }
         }
     }
 
-    // a file from an older build: tables open with their default columns and the file is rewritten
-    private fun stored(text: String?): Map<String, TableLayout> = text?.let {
-        try {
-            json.decodeFromString(serializer, it)
+    private suspend fun save(mine: Map<String, TableLayout>, previous: Map<String, TableLayout>): Boolean {
+        val write: suspend () -> Boolean = write@{
+            val file = stored(storage.read(FILE))?.toMutableMap() ?: return@write false
+            for ((path, layout) in mine) {
+                val before = previous[path]?.let { json.encodeToJsonElement(TableLayout.serializer(), it).jsonObject }.orEmpty()
+                val next = json.encodeToJsonElement(TableLayout.serializer(), layout).jsonObject
+                val current = (file[path] as? JsonObject).orEmpty()
+                // keep fields written by another copy, including ones this version doesn't know
+                file[path] = JsonObject((current - (before.keys - next.keys)) + next.filter { (key, value) -> before[key] != value })
+            }
+            storage.write(FILE, JsonObject(file).toString())
+            true
+        }
+        return try {
+            if (storage is LockingStorage) storage.exclusive(FILE, write) else lock.withLock { write() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun stored(text: String?): JsonObject? {
+        if (text == null) return JsonObject(emptyMap())
+        return try {
+            json.parseToJsonElement(text) as? JsonObject
         } catch (e: IllegalArgumentException) {
             null
         }
-    }.orEmpty()
+    }
 
     private companion object {
         const val FILE = "tables.json"
-        val serializer = MapSerializer(String.serializer(), TableLayout.serializer())
+        val lock = Mutex()
         val json = Json { ignoreUnknownKeys = true }
     }
 }

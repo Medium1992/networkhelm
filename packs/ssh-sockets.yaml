@@ -10,9 +10,24 @@ paths:
   ip/socket/listen:
     columns: [protocol, address, port, process, pid, user, interface]
     quick: protocol
+    form: listener
   ip/socket:
     columns: [protocol, state, local-address, local-port, remote-address, remote-port, process, receive-queue, send-queue]
     quick: state
+    form: socket
+forms:
+  listener:
+    title: "Listening Port <{port}>"
+    tabs:
+      - title: General
+        readonly: true
+        fields: [protocol, address, port, interface, "-", process, pid, user]
+  socket:
+    title: "Socket <{local-address}:{local-port}>"
+    tabs:
+      - title: General
+        readonly: true
+        fields: [protocol, state, process, "-", local-address, local-port, remote-address, remote-port, "-", receive-queue, send-queue]
 labels:
   local-address: Local Address
   local-port: Local Port

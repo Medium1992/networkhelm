@@ -48,12 +48,16 @@ def app_version():
 
 # the same packing as in build.gradle.kts: 1.4.12-rc2 is 1041202, the final 1.4.12 is 1041299
 def derived_code(version):
+    if version == "2.0.0-rc1":
+        return "2000011"
     numbers = (version.split("-")[0].split(".") + ["0", "0", "0"])[:3]
     major, minor, patch = (int(n) if n.isdigit() else 0 for n in numbers)
     stage = 99
     if "-" in version:
         tail = re.search(r"(\d+)$", version)
         stage = int(tail.group(1)) if tail else 0
+    if not (1 <= major <= 255 and minor <= 99 and patch <= 99 and ("-" not in version or stage <= 98)):
+        errors.append(f"cannot derive a build number for {version}. Set version_code explicitly")
     return str(((major * 100 + minor) * 100 + patch) * 100 + stage)
 
 
@@ -79,8 +83,8 @@ def main():
     code = form("version_code") or source.get("code") or derived_code(version)
     if reuse and form("version_code") and form("version_code") != source["code"]:
         errors.append(f"the builds of run {source['builds_run']} carry build number {source['code']}, not {form('version_code')}")
-    if not code.isdigit():
-        errors.append(f"build number '{code}' is not a number")
+    if not re.fullmatch(r"[1-9][0-9]{6,8}", code) or int(code) > 255_999_999:
+        errors.append(f"build number '{code}' must be an integer from 1000000 to 255999999")
     if not reuse and form("version") and form("version") != app_version():
         print(f"::warning::build.gradle.kts says {app_version()}, the run builds {version}")
     prerelease = "-" in version
@@ -124,12 +128,17 @@ def main():
         for name, text in (("notes_en", notes_en), ("notes_ru", notes_ru)):
             if length(text) > 500:
                 errors.append(f"{name} is {length(text)} characters, Google Play takes up to 500")
+    if rustore and length(rustore_notes) > 5000:
+        errors.append(f"RuStore notes are {length(rustore_notes)} characters, RuStore takes up to 5000")
     if app_store or mac_app_store:
         for name, text in (("Apple notes in English", apple_en), ("Apple notes in Russian", apple_ru)):
             if length(text) > 4000:
                 errors.append(f"{name} are {length(text)} characters, the App Store takes up to 4000")
 
     files = github != "skip"
+    if files and has("windows_pfx") != has("windows_password"):
+        errors.append("Windows signing needs both WINDOWS_PFX_BASE64 and WINDOWS_PFX_PASSWORD")
+    signed_windows = source.get("signed_windows") is True or (files and has("windows_pfx"))
     build = {
         "android": files or google_play or rustore,
         "windows": files,
@@ -154,8 +163,8 @@ def main():
         errors.append("nothing is chosen: neither the GitHub release, nor a store, nor GitHub Pages")
 
     if not dry_run:
-        if (google_play or rustore) and not reuse and not has("keystore"):
-            errors.append("KEYSTORE_BASE64 is not set, an unsigned build does not go to Google Play and RuStore")
+        if build["android"] and not reuse and not has("keystore"):
+            errors.append("KEYSTORE_BASE64 is not set. Unsigned Android builds are only available in a dry run")
         if google_play and not has("play"):
             errors.append("PLAY_SERVICE_ACCOUNT_JSON is not set, Google Play cannot take the build")
         if rustore and not has("rustore"):
@@ -167,7 +176,7 @@ def main():
         if mac_app_store and not reuse and not has("mac_app_store"):
             errors.append("the Mac App Store secrets are not all set, the package cannot be built")
     elif reuse:
-        print("::notice::a dry run of builds made earlier only checks that their files are still there")
+        print("::notice::a dry run of earlier builds checks the artifacts without publishing them")
 
     if errors:
         for error in errors:
@@ -195,6 +204,7 @@ def main():
         "commit": commit,
         "prerelease": prerelease,
         "builds_run": source.get("builds_run", ""),
+        "verify_windows": reuse and files and signed_windows,
         **{f"build_{name}": value for name, value in build.items()},
         **targets,
         "play_track": form("play_track") or "production",
@@ -219,6 +229,7 @@ def main():
         "code": code,
         "commit": commit,
         "builds_run": source.get("builds_run") or os.environ["GITHUB_RUN_ID"],
+        "signed_windows": signed_windows,
         **notes,
     }, ensure_ascii=False, indent=1), encoding="utf-8")
 

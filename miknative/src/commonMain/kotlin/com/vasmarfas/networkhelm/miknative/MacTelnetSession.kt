@@ -11,21 +11,24 @@ import com.vasmarfas.networkhelm.transport.ByteStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 import kotlin.time.TimeSource
 
 private val RETRANSMIT_INTERVALS_MS = longArrayOf(15, 20, 30, 50, 90, 170, 330, 660, 1000)
 private const val START_RETRANSMIT_MS = 250L
+private const val NATIVE_RETRANSMIT_MS = 100L
+private const val NATIVE_RETRIES = 30
 private const val WRITE_CHUNK = 1024
 private const val NATIVE_WRITE_CHUNK = 1450
+private const val NATIVE_WINDOW = 16
+private const val RECEIVE_BYTES = NATIVE_WINDOW * NATIVE_WRITE_CHUNK
+private const val COUNTER_MASK = 0xFFFFFFFFL
 private const val NATIVE_START_MS = 4_000L
 private const val KEEPALIVE_MS = 5_000L
 
@@ -68,10 +71,9 @@ class MacTelnetSession internal constructor(
     private var state = State.INIT
     private var outCounter = 0L
     private var expectedInCounter = 0L
-    private var maxOutAck = -1L
+    private val ahead = HashMap<Long, ByteArray>()
     private var srpClient: EcSrp5Client? = null
     private val clientType = if (native) MAC_NATIVE_CLIENT_TYPE else MAC_TELNET_CLIENT_TYPE
-    private val writeChunk = if (native) NATIVE_WRITE_CHUNK else WRITE_CHUNK
 
     private class PendingFrame(
         val bytes: ByteArray,
@@ -79,7 +81,8 @@ class MacTelnetSession internal constructor(
         val ackDeferred: CompletableDeferred<Unit>? = null,
         var attempts: Int = 0,
     )
-    private var pending: PendingFrame? = null
+    private val changed = Channel<Unit>(Channel.CONFLATED)
+    private val sent = ArrayDeque<PendingFrame>()
 
     private val incomingChunks = Channel<ByteArray>(Channel.UNLIMITED)
     private var currentChunk: ByteArray? = null
@@ -97,47 +100,35 @@ class MacTelnetSession internal constructor(
         retransmissionLoop()
     }
 
-    private suspend fun retransmissionLoop() {
-        while (scope.isActive && state != State.CLOSED) {
-            val toResend = stateLock.locked {
-                if (state == State.CLOSED) return@locked null
-                val frame = pending ?: return@locked null
-                if (frame.attempts >= 15) {
-                    fail(DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet peer not responding"))
-                    return@locked null
-                }
-                val delayTime = when {
-                    state == State.SESSION_START_SENT -> START_RETRANSMIT_MS
-                    frame.attempts < RETRANSMIT_INTERVALS_MS.size -> RETRANSMIT_INTERVALS_MS[frame.attempts]
-                    else -> 1000L
-                }
-                frame to delayTime
-            }
-            if (toResend == null) {
-                keepAlive()
-                delay(50)
-                continue
-            }
-            val (frame, waitMs) = toResend
-            delay(waitMs)
-            stateLock.locked {
-                if (pending === frame && state != State.CLOSED) {
-                    frame.attempts++
-                    try {
-                        emit(frame.bytes)
-                    } catch (e: Exception) {
-                        fail(e)
-                    }
-                }
-            }
-        }
+    init {
+        retransmitJob.invokeOnCompletion { close() }
     }
 
-    private fun keepAlive() {
-        stateLock.locked {
-            if (state == State.READY && now() - lastSent >= keepAliveMillis) {
+    private suspend fun retransmissionLoop() {
+        while (true) {
+            val (frame, waitMs) = stateLock.locked {
+                if (state == State.CLOSED) return
+                val frame = sent.firstOrNull()
+                frame to when {
+                    state == State.SESSION_START_SENT -> START_RETRANSMIT_MS
+                    frame != null && native -> NATIVE_RETRANSMIT_MS
+                    frame != null -> RETRANSMIT_INTERVALS_MS.getOrElse(frame.attempts) { 1000L }
+                    state == State.READY -> (keepAliveMillis - (now() - lastSent)).coerceAtLeast(1)
+                    else -> keepAliveMillis
+                }
+            }
+            if (withTimeoutOrNull(waitMs) { changed.receive() } != null) continue
+            stateLock.locked {
+                if (sent.firstOrNull() !== frame || state == State.CLOSED) return@locked
                 try {
-                    acknowledge(expectedInCounter)
+                    if (frame == null) {
+                        if (state == State.READY && now() - lastSent >= keepAliveMillis) acknowledge(expectedInCounter)
+                    } else if (frame.attempts >= (if (native && state == State.READY) NATIVE_RETRIES else 15)) {
+                        fail(DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet peer not responding"))
+                    } else {
+                        frame.attempts++
+                        if (sent.size == 1) emit(frame.bytes) else for (part in sent.toList()) emit(part.bytes)
+                    }
                 } catch (e: Exception) {
                     fail(e)
                 }
@@ -150,7 +141,8 @@ class MacTelnetSession internal constructor(
             if (state != State.INIT) return
             state = State.SESSION_START_SENT
             val frame = packet(MacTelnetPacketType.SESSION_START, outCounter)
-            pending = PendingFrame(frame, ackTarget = 0)
+            sent.addLast(PendingFrame(frame, ackTarget = 0))
+            changed.trySend(Unit)
             emit(frame)
         }
     }
@@ -181,12 +173,10 @@ class MacTelnetSession internal constructor(
     }
 
     private fun onAck(header: MacTelnetHeader) {
-        maxOutAck = maxOf(maxOutAck, header.counter)
-        val currentPending = pending
-        if (currentPending != null && maxOutAck >= currentPending.ackTarget) {
-            currentPending.ackDeferred?.complete(Unit)
-            pending = null
-        }
+        val last = sent.indexOfFirst { it.ackTarget == header.counter }
+        if (last < 0) return
+        repeat(last + 1) { sent.removeFirst().ackDeferred?.complete(Unit) }
+        changed.trySend(Unit)
         if (state != State.SESSION_START_SENT) return
 
         if (native) {
@@ -207,14 +197,30 @@ class MacTelnetSession internal constructor(
     private fun identityUser(): String = user.substringBefore('+')
 
     private fun onData(header: MacTelnetHeader, bytes: ByteArray) {
-        val payload = bytes.copyOfRange(MAC_TELNET_HEADER_LEN, bytes.size)
-        if (header.counter == expectedInCounter) {
-            expectedInCounter += payload.size
-            acknowledge(expectedInCounter)
-            if (native) {
-                if (payload.isNotEmpty()) incomingChunks.trySend(payload)
+        // the native stream can have a window of packets in flight, the ack counts only contiguous bytes
+        if (native) {
+            val distance = (header.counter - expectedInCounter) and COUNTER_MASK
+            if (distance == 0L) {
+                var part = bytes.copyOfRange(MAC_TELNET_HEADER_LEN, bytes.size)
+                while (part.isNotEmpty()) {
+                    expectedInCounter = (expectedInCounter + part.size) and COUNTER_MASK
+                    incomingChunks.trySend(part)
+                    part = ahead.remove(expectedInCounter) ?: break
+                }
+                if (ahead.isNotEmpty()) ahead.keys.removeAll { ((it - expectedInCounter) and COUNTER_MASK) > RECEIVE_BYTES }
+            } else if (distance <= RECEIVE_BYTES && ahead.size < NATIVE_WINDOW &&
+                bytes.size - MAC_TELNET_HEADER_LEN in 1..NATIVE_WRITE_CHUNK && header.counter !in ahead
+            ) {
+                ahead[header.counter] = bytes.copyOfRange(MAC_TELNET_HEADER_LEN, bytes.size)
                 return
             }
+            acknowledge(expectedInCounter)
+            return
+        }
+        if (header.counter == expectedInCounter) {
+            val payload = bytes.copyOfRange(MAC_TELNET_HEADER_LEN, bytes.size)
+            expectedInCounter = (expectedInCounter + payload.size) and COUNTER_MASK
+            acknowledge(expectedInCounter)
             val blocks = try {
                 parseControlBlocks(payload)
             } catch (e: Exception) {
@@ -315,17 +321,22 @@ class MacTelnetSession internal constructor(
     }
 
     override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        while (true) {
+        var read = 0
+        while (read < length) {
             val chunk = currentChunk
             if (chunk != null && currentOffset < chunk.size) {
-                val available = chunk.size - currentOffset
-                val count = minOf(length, available)
-                chunk.copyInto(buffer, offset, currentOffset, currentOffset + count)
+                val count = minOf(length - read, chunk.size - currentOffset)
+                chunk.copyInto(buffer, offset + read, currentOffset, currentOffset + count)
                 currentOffset += count
-                return count
+                read += count
+                if (!native || read == length) return read
             }
             if (ended) return -1
-            val received = incomingChunks.receiveCatching().getOrNull()
+            val received = if (read == 0) {
+                incomingChunks.receiveCatching().getOrNull()
+            } else {
+                incomingChunks.tryReceive().getOrNull() ?: return read
+            }
             if (received == null) {
                 ended = true
                 failure?.let { throw it }
@@ -334,17 +345,35 @@ class MacTelnetSession internal constructor(
             currentChunk = received
             currentOffset = 0
         }
+        return read
     }
 
     override suspend fun write(bytes: ByteArray) {
-        if (state != State.READY) {
-            readyDeferred.await()
-        }
+        readyDeferred.await()
         writeLock.withLock {
-            for (start in bytes.indices step writeChunk) {
-                sendAndAwaitAck(bytes.copyOfRange(start, minOf(start + writeChunk, bytes.size)))
+            if (native) {
+                stateLock.locked { sent.lastOrNull()?.ackDeferred }?.await()
+                enqueueNative(bytes)?.await()
+            } else for (start in bytes.indices step WRITE_CHUNK) {
+                sendAndAwaitAck(bytes.copyOfRange(start, minOf(start + WRITE_CHUNK, bytes.size)))
             }
         }
+    }
+
+    // the caller serializes whole writes, only the wait for the last ack can overlap another write
+    internal suspend fun enqueueNative(bytes: ByteArray): Deferred<Unit>? {
+        var last: Deferred<Unit>? = null
+        for (start in bytes.indices step NATIVE_WRITE_CHUNK) {
+            try {
+                stateLock.locked { if (sent.size == NATIVE_WINDOW) sent.first().ackDeferred else null }?.await()
+                val part = if (bytes.size <= NATIVE_WRITE_CHUNK) bytes else bytes.copyOfRange(start, minOf(start + NATIVE_WRITE_CHUNK, bytes.size))
+                last = enqueue(part)
+            } catch (e: CancellationException) {
+                if (last != null) close()
+                throw e
+            }
+        }
+        return last
     }
 
     override fun resize(columns: Int, rows: Int) {
@@ -366,30 +395,38 @@ class MacTelnetSession internal constructor(
     }
 
     private suspend fun sendAndAwaitAck(payload: ByteArray) {
+        stateLock.locked { sent.lastOrNull()?.ackDeferred }?.await()
+        enqueue(payload).await()
+    }
+
+    private fun enqueue(payload: ByteArray): Deferred<Unit> {
         val ackDeferred = CompletableDeferred<Unit>()
         stateLock.locked {
             failure?.let { throw it }
             if (state == State.CLOSED) throw DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet session is closed")
-            val frame = packet(MacTelnetPacketType.DATA, outCounter) + payload
-            outCounter += payload.size
-            pending = PendingFrame(frame, ackTarget = outCounter, ackDeferred = ackDeferred)
-            emit(frame)
+            try {
+                sendData(payload, ackDeferred)
+            } catch (e: Exception) {
+                fail(e)
+                throw e
+            }
         }
-        ackDeferred.await()
+        return ackDeferred
     }
 
     override fun close() {
         stateLock.locked {
             if (state == State.CLOSED) return
+            val started = state != State.INIT
             state = State.CLOSED
-            val previousPending = pending
-            pending = null
             retransmitJob.cancel()
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet session closed before ready"))
             }
-            previousPending?.ackDeferred?.completeExceptionally(DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet session closed"))
-            val _ = runCatching { emit(packet(MacTelnetPacketType.END, outCounter)) }
+            failWrites(DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet session closed"))
+            if (started) {
+                val _ = runCatching { emit(packet(MacTelnetPacketType.END, outCounter)) }
+            }
             sink.close()
             incomingChunks.close()
             closedDeferred.complete(Unit)
@@ -400,14 +437,12 @@ class MacTelnetSession internal constructor(
         stateLock.locked {
             if (state == State.CLOSED) return
             state = State.CLOSED
-            val previousPending = pending
-            pending = null
             failure = error
             retransmitJob.cancel()
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(error)
             }
-            previousPending?.ackDeferred?.completeExceptionally(error)
+            failWrites(error)
             sink.close()
             incomingChunks.close()
             closedDeferred.complete(Unit)
@@ -418,10 +453,17 @@ class MacTelnetSession internal constructor(
         emit(packet(MacTelnetPacketType.ACK, counter))
     }
 
-    private fun sendData(payload: ByteArray) {
+    private fun failWrites(error: Throwable) {
+        while (sent.isNotEmpty()) sent.removeFirst().ackDeferred?.completeExceptionally(error)
+        ahead.clear()
+    }
+
+    private fun sendData(payload: ByteArray, ack: CompletableDeferred<Unit>? = null) {
         val frame = packet(MacTelnetPacketType.DATA, outCounter) + payload
-        outCounter += payload.size
-        pending = PendingFrame(frame, ackTarget = outCounter)
+        outCounter = (outCounter + payload.size) and COUNTER_MASK
+        if (!native) sent.clear()
+        sent.addLast(PendingFrame(frame, ackTarget = outCounter, ackDeferred = ack))
+        if (sent.size == 1) changed.trySend(Unit)
         emit(frame)
     }
 
@@ -437,37 +479,61 @@ class MacTelnetSession internal constructor(
 // the others log in again with a key and a socket of their own
 class MacTelnetSsh internal constructor(
     first: MacTelnetSession,
-    private val open: suspend (term: String, columns: Int, rows: Int, key: Int) -> MacTelnetSession,
+    private val open: suspend (
+        term: String,
+        columns: Int,
+        rows: Int,
+        key: Int,
+        register: (MacTelnetSession) -> Unit,
+    ) -> MacTelnetSession,
 ) : SshSession {
-    private val lock = reentrantLock()
-    private val sessions = mutableListOf(first)
-    private var spare: MacTelnetSession? = first
+    override val supportsWritePlan get() = false
 
-    @Volatile
+    private class Login(val key: Int, var session: MacTelnetSession? = null)
+
+    private val lock = reentrantLock()
+    private val sessions = mutableListOf(Login(first.sessionKey, first))
+    private var spare: MacTelnetSession? = first
     private var closed = false
 
     override suspend fun exec(command: String): ExecResult = throw unsupported("exec")
 
     override suspend fun process(command: String): ByteStream = throw unsupported("process")
 
-    override suspend fun shell(term: String, columns: Int, rows: Int): ShellChannel {
+    private fun checkOpen() {
         if (closed) throw DeviceException(ErrorCategory.ConnectionLost, "the MAC-Telnet connection is closed")
-        val reused = lock.locked { spare.also { spare = null } }
+    }
+
+    override suspend fun shell(term: String, columns: Int, rows: Int): ShellChannel {
+        val reused = lock.locked {
+            checkOpen()
+            spare.also { spare = null }
+        }
         if (reused != null) {
             reused.resize(columns, rows)
             return reused
         }
-        val key = lock.locked {
-            sessions.removeAll { it.closedDeferred.isCompleted }
+        val login = lock.locked {
+            checkOpen()
+            sessions.removeAll { it.session?.closedDeferred?.isCompleted == true }
             var candidate: Int
             do {
                 candidate = randomKey()
-            } while (sessions.any { it.sessionKey == candidate })
-            candidate
+            } while (sessions.any { it.key == candidate })
+            Login(candidate).also { sessions += it }
         }
-        val session = open(term, columns, rows, key)
-        lock.locked { sessions += session }
-        if (closed) session.close()
+        val session = try {
+            open(term, columns, rows, login.key) { pending ->
+                lock.locked {
+                    checkOpen()
+                    login.session = pending
+                }
+            }
+        } catch (e: Throwable) {
+            lock.locked { sessions.remove(login) }
+            throw e
+        }
+        lock.locked { checkOpen() }
         return session
     }
 
@@ -478,8 +544,13 @@ class MacTelnetSsh internal constructor(
     override val canForward = false
 
     override fun close() {
-        closed = true
-        lock.locked { sessions.toList() }.forEach { it.close() }
+        val current = lock.locked {
+            if (closed) return
+            closed = true
+            spare = null
+            sessions.mapNotNull { it.session }.also { sessions.clear() }
+        }
+        current.forEach { it.close() }
     }
 
     private fun unsupported(what: String) =
@@ -502,7 +573,14 @@ suspend fun connectMacTelnet(
     keepAliveMillis: Long = KEEPALIVE_MS,
     radius: Boolean = false,
 ): MacTelnetSsh {
-    suspend fun login(sink: MacTelnetTransport, term: String, columns: Int, rows: Int, key: Int): MacTelnetSession {
+    suspend fun login(
+        sink: MacTelnetTransport,
+        term: String,
+        columns: Int,
+        rows: Int,
+        key: Int,
+        register: (MacTelnetSession) -> Unit = {},
+    ): MacTelnetSession {
         val session = MacTelnetSession(
             sink = sink,
             sourceMac = sourceMac,
@@ -518,25 +596,19 @@ suspend fun connectMacTelnet(
             scope = scope,
             radius = radius,
         )
-        sink.onMessage { bytes, _, _ ->
-            session.handlePacket(bytes)
-        }
         try {
+            sink.onMessage { bytes, _, _ -> session.handlePacket(bytes) }
+            register(session)
             session.start()
-            withTimeout(timeoutMillis) {
-                session.readyDeferred.await()
-            }
+            withTimeoutOrNull(timeoutMillis) { session.readyDeferred.await() } ?: throw LoginTimeoutException()
             return session
-        } catch (e: TimeoutCancellationException) {
-            session.close()
-            throw LoginTimeoutException()
         } catch (t: Throwable) {
             session.close()
             throw t
         }
     }
     val first = login(transport, terminalType, terminalWidth, terminalHeight, randomKey())
-    return MacTelnetSsh(first) { term, columns, rows, key -> login(transports(), term, columns, rows, key) }
+    return MacTelnetSsh(first) { term, columns, rows, key, register -> login(transports(), term, columns, rows, key, register) }
 }
 
 // the stream of port 8291 carried by the packets of MAC-Telnet: the router takes an empty start of the other client type
@@ -562,14 +634,12 @@ suspend fun connectMacNative(
         destinationAddress = destinationAddress,
         scope = scope,
     )
-    transport.onMessage { bytes, _, _ -> session.handlePacket(bytes) }
     try {
+        transport.onMessage { bytes, _, _ -> session.handlePacket(bytes) }
         session.start()
-        withTimeout(timeoutMillis) { session.readyDeferred.await() }
+        withTimeoutOrNull(timeoutMillis) { session.readyDeferred.await() }
+            ?: throw DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet connection to $destinationMac timed out")
         return NativeConnection.open(session, user, password, scope, radius = radius)
-    } catch (e: TimeoutCancellationException) {
-        session.close()
-        throw DeviceException(ErrorCategory.ConnectionLost, "MAC-Telnet connection to $destinationMac timed out", e)
     } catch (t: Throwable) {
         session.close()
         throw t

@@ -142,9 +142,10 @@ private val FIREWALL_LOG = MenuPath.parse("log/firewall")
 private val OVERVIEW = MenuPath.parse("interfaces/overview")
 private val RESOURCES = MenuPath.parse("system/resources")
 private val FIRMWARE = MenuPath.parse("system/firmware")
-private val SETTINGS = listOf(RESOURCES, FIRMWARE)
+private val SETTINGS_WINDOWS = listOf(RESOURCES, FIRMWARE)
 // the status bar asks every router for system/resource under the names RouterOS gives
 private val BAR = MenuPath.parse("system/resource")
+private val SETTINGS = SETTINGS_WINDOWS + BAR
 
 private val switches = setOf(
     "log", "quick", "nosync", "source_not", "destination_not", "nonat", "counters", "disableroutes", "local", "ignore", "force", "scrambled_password",
@@ -184,7 +185,7 @@ class OpnsenseSession(
 
     override suspend fun describe(path: MenuPath): MenuSchema = calls {
         val depth = path.segments.size
-        val children = (grids.map { it.path } + SETTINGS).filter { it.segments.size > depth && it.segments.take(depth) == path.segments }.map { it.segments[depth] }.distinct()
+        val children = (grids.map { it.path } + SETTINGS_WINDOWS).filter { it.segments.size > depth && it.segments.take(depth) == path.segments }.map { it.segments[depth] }.distinct()
         val grid = grids.firstOrNull { it.path == path }
         when {
             path in SETTINGS -> MenuSchema(path, NodeKind.Settings, emptyList(), listOf("print"), settings(path).keys.map { Argument(it, ValueType.Text(), readOnly = true) })
@@ -208,7 +209,7 @@ class OpnsenseSession(
     }
 
     override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
-        if (path in SETTINGS || path == BAR) {
+        if (path in SETTINGS) {
             emitAll(polled(configInterval) { listOf(Item("", calls { settings(path) })) })
             return@flow
         }

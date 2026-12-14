@@ -1,5 +1,7 @@
 package com.vasmarfas.networkhelm.routeros.api
 
+import com.vasmarfas.networkhelm.model.DeviceException
+import com.vasmarfas.networkhelm.model.ErrorCategory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.take
@@ -20,6 +22,24 @@ class RoundsTest {
             asked += sent
             answer(asked.size - 1)
         }
+
+    @Test
+    fun rootPingStopsAfterCancellationAndKeepsTheStatisticsOfSuccessfulPackets() = runTest {
+        val replies = checkNotNull(drive("/ping", "=address=127.0.0.1") {
+            listOf(when (it) {
+                0 -> mapOf("status" to "timeout")
+                1 -> mapOf("time" to "0ms")
+                else -> mapOf("time" to "2ms")
+            })
+        }).take(3).toList().map { it.attributes }
+        assertEquals(List(3) { listOf("/ping", "=address=127.0.0.1", "=count=1") }, asked)
+        assertNull(replies.first()["avg-rtt"])
+        assertEquals("0us", replies.last()["min-rtt"])
+        assertEquals("1ms", replies.last()["avg-rtt"])
+        assertEquals("2ms", replies.last()["max-rtt"])
+        assertEquals("33", replies.last()["packet-loss"])
+        assertNull(drive("/tool/romon/ping") { emptyList() })
+    }
 
     @Test
     fun aMonitorIsAskedForOneSnapshotARoundAndOnceGivenLeavesItAlone() = runTest {
@@ -80,7 +100,7 @@ class RoundsTest {
             mapOf("host" to "10.0.0.1", "seq" to "0", "size" to "56", "ttl" to "64", "time" to "1ms234us", "sent" to "1"),
         )
         val replies = checkNotNull(drive("/tool/ping", "=address=10.0.0.1", "=count=3", "=interval=2s") { listOf(answers[it]) }).toList().map { it.attributes }
-        assertEquals(List(3) { listOf("/tool/ping", "=address=10.0.0.1", "=count=1") }, asked)
+        assertEquals(List(3) { listOf("/tool/ping", "=address=10.0.0.1", "=interval=2s", "=count=1") }, asked)
         assertEquals(
             mapOf(
                 "host" to "10.0.0.1", "seq" to "0", "size" to "56", "ttl" to "64", "time" to "61us", "sent" to "1", "received" to "1", "packet-loss" to "0",
@@ -102,7 +122,20 @@ class RoundsTest {
             ),
             replies[2],
         )
-        assertNull(drive("/tool/ping", "=address=10.0.0.1", "=count=many") { emptyList() })
+    }
+
+    @Test
+    fun aBadCountOrIntervalStopsPingBeforeSending() = runTest {
+        for (word in listOf("=count=0", "=count=-1", "=count=many", "=interval=0ms", "=interval=99999999999999999999ms")) {
+            val error = assertFailsWith<DeviceException> {
+                checkNotNull(drive("/ping", "=address=127.0.0.1", word) { emptyList() }).take(1).toList()
+            }
+            assertEquals(ErrorCategory.ArgumentValue, error.category)
+        }
+        assertTrue(asked.isEmpty())
+        val stream = checkNotNull(drive("/tool/ping", "=count=1k") { emptyList() })
+        assertEquals(2, stream.take(2).toList().size)
+        assertEquals(List(2) { listOf("/tool/ping", "=count=1") }, asked)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -110,7 +143,7 @@ class RoundsTest {
     fun aPingWithoutACountGoesOnAtItsInterval() = runTest {
         val replies = checkNotNull(drive("/tool/ping", "=address=10.0.0.1", "=interval=500ms") { listOf(mapOf("time" to "50us")) }).take(3).toList()
         assertEquals(listOf("0", "1", "2"), replies.map { it.attributes["seq"] })
-        assertEquals(List(3) { listOf("/tool/ping", "=address=10.0.0.1", "=count=1") }, asked)
+        assertEquals(List(3) { listOf("/tool/ping", "=address=10.0.0.1", "=interval=500ms", "=count=1") }, asked)
         assertTrue(currentTime in 900L..1_000L, "$currentTime")
     }
 
@@ -122,6 +155,11 @@ class RoundsTest {
         assertEquals(2_000_000L, micros("2s"))
         assertEquals(61L, micros("00:00:00.000061"))
         assertEquals(1_500_000L, micros("00:00:01.5"))
+        assertEquals(500_000L, micros("0.5s"))
+        assertEquals(Long.MAX_VALUE, micros("9223372036854s775807us"))
+        assertNull(micros("9223372036854s775808us"))
+        assertNull(micros("99999999999999999999:00:00"))
+        assertNull(micros("9223372036854775807d"))
         assertNull(micros("soon"))
         assertEquals("61us", routerTime(61))
         assertEquals("1ms234us", routerTime(1_234))

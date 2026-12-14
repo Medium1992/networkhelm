@@ -35,14 +35,14 @@ class ConsoleStartTest {
     @Test
     fun aSilentConsoleReportsWhatItSaidLast() = runTest {
         val channel = SaysThenSilent("\r\nWelcome to the demo\r\nChoose a language: ")
-        val failure = assertFailsWith<ApiConnectionClosedException> { ConsoleTerminal.open({ channel }, Dialect.Serialize, ApiEncoding.Utf8) }
+        val failure = assertFailsWith<ApiConnectionClosedException> { ConsoleTerminal.open({ channel }, ApiEncoding.Utf8) }
         assertTrue("Choose a language:" in failure.message.orEmpty(), failure.message)
     }
 
     @Test
     fun aQuestionForANewPasswordIsLeftWithCtrlCOnceAndStillReported() = runTest {
         val channel = SaysThenSilent("\r\nChange your password (Ctrl-C to skip)\r\nnew password> ")
-        val failure = assertFailsWith<ApiConnectionClosedException> { ConsoleTerminal.open({ channel }, Dialect.Serialize, ApiEncoding.Utf8) }
+        val failure = assertFailsWith<ApiConnectionClosedException> { ConsoleTerminal.open({ channel }, ApiEncoding.Utf8) }
         assertEquals(listOf<Byte>(3), channel.written)
         assertTrue("new password>" in failure.message.orEmpty(), failure.message)
     }

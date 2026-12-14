@@ -15,11 +15,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val ROUND_MILLIS = 1_000L
 private const val LONGEST_WAIT_MILLIS = 30_000L
 
+typealias TableProgress = suspend (Int, Int, List<Map<String, String>>) -> Unit
+
 interface RouterOsLink {
     suspend fun call(words: List<String>): ApiResult
 
-    // the rows of a print; a link that reads a big table in portions tells after each how many of how many it has
-    suspend fun table(words: List<String>, progress: suspend (Int, Int) -> Unit): List<Map<String, String>> = call(words).rows
+    // a page carries the rows read so far, the last page comes with the whole table
+    suspend fun table(words: List<String>, progress: TableProgress): List<Map<String, String>> = call(words).rows
 
     fun command(words: List<String>, sent: CompletableDeferred<Unit>? = null): Flow<ApiReply>
 

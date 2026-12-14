@@ -54,6 +54,8 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -164,6 +166,28 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.PayloadTooLarge, client.post("/login") { setBody(ByteReadChannel(form("x".repeat(8 * 1024)))) }.status)
         assertFalse(File(home, "logins.log").exists())
         assertEquals(HttpStatusCode.NoContent, client.post("/login") { setBody(ByteReadChannel(form("rd-test-password"))) }.status)
+    }
+
+    @Test
+    fun theDesktopArchiveServesTheSamePageAndWasm() = testApplication {
+        val archive = File(home, "web.zip")
+        val wasm = File(web, "webApp.wasm").readBytes()
+        ZipOutputStream(archive.outputStream()).use {
+            it.putNextEntry(ZipEntry("index.html"))
+            it.write(File(web, "index.html").readBytes())
+            it.putNextEntry(ZipEntry("assets/0123456789abcdef0123.wasm"))
+            it.write(wasm)
+        }
+        application { gateway(gateway, connectRouterOs = { _, _, _ -> LabRouter() }, web = archive) }
+        assertEquals("<html>NetworkHelm</html>", client.get("/").bodyAsText())
+        val path = "/assets/0123456789abcdef0123.wasm"
+        val result = client.get(path)
+        assertEquals(ContentType.parse("application/wasm"), result.contentType()?.withoutParameters())
+        assertContentEquals(wasm, result.readRawBytes())
+        assertTrue(result.headers[HttpHeaders.CacheControl].orEmpty().contains("31536000"))
+        assertEquals("gzip", client.get(path) { header(HttpHeaders.AcceptEncoding, "gzip") }.headers[HttpHeaders.ContentEncoding])
+        assertEquals(HttpStatusCode.NotFound, client.get("/missing.js").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/login").status)
     }
 
     @Test

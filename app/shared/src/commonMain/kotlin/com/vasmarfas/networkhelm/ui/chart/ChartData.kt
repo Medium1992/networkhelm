@@ -147,6 +147,12 @@ internal fun niceTop(value: Double, unit: String): Double {
     return listOf(1.0, 2.0, 2.5, 5.0, 10.0).first { it * power >= rest } * power * base
 }
 
+internal fun chartLimit(input: String, unit: String): Double? {
+    val text = input.trim().replace(',', '.')
+    val value = text.removeSuffix(unit).trimEnd().toDoubleOrNull() ?: amount(text)?.takeIf { it.second == unit }?.first
+    return value?.takeIf { it.isFinite() && abs(it) <= Long.MAX_VALUE && (it == 0.0 || abs(it) >= 1e-12) }
+}
+
 internal const val SAMPLES = 200_000
 
 // the samples of one line: the time of each on the clock of its panel, the value read and its change a second since the sample before,

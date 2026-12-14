@@ -18,6 +18,9 @@ import com.vasmarfas.networkhelm.session.NativeObjects
 import com.vasmarfas.networkhelm.session.NativeSide
 import com.vasmarfas.networkhelm.session.watchSettings
 import com.vasmarfas.networkhelm.ssh.ShellChannel
+import com.vasmarfas.networkhelm.ssh.SshLink
+import com.vasmarfas.networkhelm.ssh.SshSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
@@ -33,12 +36,14 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val PROMPT_TEXT = "\r\r\r\u001b[9999B\u001b[K[\u001b[m\u001b[36mtester\u001b[m@\u001b[m\u001b[32mCHR\u001b[m] > "
@@ -190,11 +195,7 @@ private class BusyConsole(private val typed: MutableList<String>, private val re
     override suspend fun write(bytes: ByteArray) {
         val line = bytes.decodeToString().trimEnd('\r').removePrefix("$RELAY\r")
         typed += line
-        val (begin, command, end) = MARKERS.matchEntire(line)?.destructured ?: return
-        if (command.startsWith(":global rdrow")) {
-            out.trySend("$line\r\n\r$begin\r\n$end\r\n$PROMPT_TEXT".encodeToByteArray())
-            return
-        }
+        val (begin, _, end) = MARKERS.matchEntire(line)?.destructured ?: return
         out.trySend("$line\r\nConsole does not respond.\r\nRestart console (this will terminate all active sessions)? [y/N] ".encodeToByteArray())
         out.trySend(ByteArray(0))
         out.trySend("\r\nConsole responded, action cancelled\r\n\r$begin\r\n$reply\r\n$end\r\n$PROMPT_TEXT".encodeToByteArray())
@@ -255,7 +256,7 @@ class ConsoleClientTest {
                 else -> "!unexpected $command"
             }
         }
-        assertTrue(understood(client, Dialect.Serialize))
+        assertTrue(understandsSerialize(client))
         assertTrue(versioned)
     }
 
@@ -270,7 +271,7 @@ class ConsoleClientTest {
                 else -> "!unexpected $command"
             }
         }
-        assertFalse(understood(client, Dialect.Serialize))
+        assertFalse(understandsSerialize(client))
         assertEquals(":put [/system resource get version]", asked.last())
     }
 
@@ -305,7 +306,7 @@ class ConsoleClientTest {
             val parts = command.split("; ")
             if (parts.any { " detail" in it }) "!expected end of command (line 1 column {detail})" else parts.joinToString("\n") { "[{\"name\":\"CHR-sber\"}]" }
         }
-        assertTrue(understood(client, Dialect.Serialize))
+        assertTrue(understandsSerialize(client))
         assertEquals(1, sent.count { " detail" in it }, sent.joinToString("\n"))
         val before = sent.size
         assertEquals(listOf(mapOf("name" to "CHR-sber")), client.call(listOf("/system/identity/print")).rows)
@@ -445,7 +446,7 @@ class ConsoleClientTest {
 
     @Test
     fun anAddAnswersWithItsIdAndACountWithItsNumber() = runTest {
-        val client = client { command -> if ("/add " in command) "*4A" else "3" }
+        val client = client { command -> if ("/add " in command) "*4a" else "3" }
         assertEquals(mapOf("ret" to "*4A"), client.call(listOf("/ip/address/add", "=address=192.0.2.1/24")).done)
         assertEquals(mapOf("ret" to "3"), client.call(listOf("/ip/address/print", "=count-only=")).done)
         assertEquals(emptyMap(), client.call(listOf("/ip/address/remove", "=.id=*4A")).done)
@@ -485,7 +486,7 @@ class ConsoleClientTest {
 
     @Test
     fun theClassicDialectGoesThroughAskTooAndLeavesOneLine() = runTest {
-        val client = classic { command -> if (command.startsWith(":global")) "" else "\u0001.id\u0002id\u0002*1\n\u0003" }
+        val client = classic { "\u0001.id\u0002id\u0002*1\n\u0003" }
         repeat(3) { client.call(listOf("/ip/address/print")) }
         assertEquals(listOf(RELAY), consoles.single().history)
     }
@@ -561,19 +562,19 @@ class ConsoleClientTest {
     private fun classic(handler: suspend (String) -> String) = ConsoleClient(1, Dialect.Classic) { FakeConsole(handler = handler).also { consoles += it } }
 
     @Test
-    fun aConsoleOfRouterOs6IsGivenTheFunctionOfTheClientAndItsRowsAreRecords() = runTest {
+    fun aConsoleOfRouterOs6PrintsTypedRecordsInOneLoop() = runTest {
         val sent = mutableListOf<String>()
         val client = classic { command ->
             sent += command
             when {
-                command.startsWith(":global rdrow") -> ""
                 "find" in command -> "\u0001.id\u0002id\u0002*1\n\u0001address\u0002str\u0002192.0.2.1/24\n\u0001disabled\u0002bool\u0002false\n\u0003"
                 else -> "!unexpected $command"
             }
         }
         assertEquals(listOf(mapOf(".id" to "*1", "address" to "192.0.2.1/24", "disabled" to "false")), client.call(listOf("/ip/address/print")).rows)
-        assertEquals(listOf(PRELUDE, "/ip address print count-only"), sent.take(2))
-        assertEquals(3, sent.size)
+        assertEquals("/ip address print count-only", sent.first())
+        assertTrue(sent.last().startsWith(":foreach i in=") && recordLine("/ip address get \$i") in sent.last())
+        assertEquals(2, sent.size)
     }
 
     @Test
@@ -582,7 +583,6 @@ class ConsoleClientTest {
         val client = classic { command ->
             sent += command
             when {
-                command.startsWith(":global rdrow") -> ""
                 "find" in command -> "!bad command name find (line 1 column 27)"
                 else -> "\u0001allow-remote-requests\u0002bool\u0002false\n\u0001servers\u0002array\u0002\n\u0003"
             }
@@ -591,7 +591,7 @@ class ConsoleClientTest {
         assertEquals(listOf(mapOf("allow-remote-requests" to "false", "servers" to "")), client.call(dns).rows)
         assertEquals(1, client.call(dns).rows.size)
         assertEquals(1, sent.count { "find" in it })
-        assertEquals(2, sent.count { it.endsWith("[/ip dns get]") })
+        assertEquals(2, sent.count { it == recordLine("/ip dns get") })
     }
 
     @Test
@@ -599,7 +599,6 @@ class ConsoleClientTest {
         var silent = true
         val client = classic { command ->
             when {
-                command.startsWith(":global rdrow") -> ""
                 silent -> "~".also { silent = false }
                 else -> "\u0001.id\u0002id\u0002*1\n\u0003"
             }
@@ -614,7 +613,7 @@ class ConsoleClientTest {
     fun aConsoleThatSaysNothingWhenItIsOpenedIsGivenUpAndAnotherIsOpened() = runTest {
         var first = true
         val client = ConsoleClient(1, Dialect.Classic) {
-            FakeConsole(banner = !first.also { first = false }) { command -> if (command.startsWith(":global rdrow")) "" else "\u0001.id\u0002id\u0002*1\n\u0003" }.also { consoles += it }
+            FakeConsole(banner = !first.also { first = false }) { "\u0001.id\u0002id\u0002*1\n\u0003" }.also { consoles += it }
         }
         assertEquals(listOf(mapOf(".id" to "*1")), client.call(listOf("/ip/address/print")).rows)
         assertEquals(2, consoles.size)
@@ -623,7 +622,7 @@ class ConsoleClientTest {
 
     @Test
     fun aCountOfAMenuWithoutAListIsAnUnknownParameterAsTheApiSaysIt() = runTest {
-        val client = classic { command -> if (command.startsWith(":global")) "" else "!expected end of command (line 1 column 27)" }
+        val client = classic { "!expected end of command (line 1 column 27)" }
         assertEquals("unknown parameter", assertFailsWith<ApiTrapException> { client.call(listOf("/ip/dns/print", "=count-only=")) }.message)
     }
 
@@ -834,6 +833,41 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun classicPingReportsTimeoutsAndCountsZeroMillisAsAReply() = runTest {
+        val sent = mutableListOf<String>()
+        val client = classic { command ->
+            sent += command
+            val reply = if (sent.size == 1) "    0 127.0.0.1                                  56  64 0ms" else "    0 127.0.0.1                                               timeout"
+            "  SEQ HOST                                     SIZE TTL TIME  STATUS\n$reply"
+        }
+        val replies = client.command(listOf("/ping", "=address=127.0.0.1", "=count=2", "=interval=100ms")).toList().map { it.attributes }
+        assertEquals(List(2) { "/ping address=127.0.0.1 interval=100ms count=1" }, sent)
+        assertEquals(listOf("0", "1"), replies.map { it["seq"] })
+        assertEquals("timeout", replies.last()["status"])
+        assertEquals("1", replies.last()["received"])
+        assertEquals("50", replies.last()["packet-loss"])
+    }
+
+    @Test
+    fun earlyRouterOs7PingPrintsOnlyColumnsWithValues() = runTest {
+        val answers = listOf(
+            "Columns: SEQ, HOST, SIZE, TTL, TIME\nSEQ  HOST       SIZE  TTL  TIME\n  0  127.0.0.1    56   64  29us",
+            "Columns: SEQ, STATUS\nSEQ  STATUS\n  0  no route to host",
+        )
+        val sent = mutableListOf<String>()
+        val client = classic { command ->
+            sent += command
+            answers[sent.lastIndex]
+        }
+        val replies = client.command(listOf("/tool/ping", "=address=127.0.0.1", "=count=2")).toList().map { it.attributes }
+        assertEquals(List(2) { "/tool ping address=127.0.0.1 count=1" }, sent)
+        assertEquals("29us", replies.first()["time"])
+        assertEquals("127.0.0.1", replies.first()["host"])
+        assertEquals("no route to host", replies.last()["status"])
+        assertNull(replies.last()["host"])
+    }
+
+    @Test
     fun aPingKeepsTheMicrosecondsTheSerializedRowLoses() = runTest {
         val sent = mutableListOf<String>()
         val client = client { command ->
@@ -899,7 +933,12 @@ class ConsoleClientTest {
         val sent = mutableListOf<String>()
         val client = client(handler = table(5_000, sent))
         val progress = mutableListOf<Pair<Int, Int>>()
-        val rows = client.table(addresses) { read, total -> progress += read to total }
+        val pages = mutableListOf<String>()
+        val rows = client.table(addresses) { read, total, added ->
+            progress += read to total
+            pages += added.map { it.getValue(".id") }
+        }
+        assertEquals((0 until 4_000).map { "*$it" }, pages)
         assertEquals((0 until 5_000).map { "*$it" }, rows.map { it[".id"] })
         assertEquals(listOf(0 to 5_000, 2_000 to 5_000, 4_000 to 5_000, 5_000 to 5_000), progress)
         assertEquals("/ip/firewall/address-list/print count-only detail show-sensitive stats-detail", sent.first())
@@ -910,11 +949,15 @@ class ConsoleClientTest {
     fun aBigTableTheRouterHasTheMemoryForIsReadAtOnceAfterItsFirstPortion() = runTest {
         val sent = mutableListOf<String>()
         val progress = mutableListOf<Pair<Int, Int>>()
-        val rows = client(handler = table(5_000, sent, free = 1_000_000_000)).table(addresses) { read, total -> progress += read to total }
+        val rows = client(handler = table(5_000, sent, free = 1_000_000_000)).table(addresses) { read, total, added ->
+            progress += read to total
+            assertEquals(read, added.size)
+            if (read > 0) assertTrue(":pick" in sent.last())
+        }
         assertEquals((0 until 5_000).map { "*$it" }, rows.map { it[".id"] })
         assertEquals(1, sent.count { ":pick" in it })
         assertTrue("[/ip/firewall/address-list/print as-value detail show-sensitive]" in sent.last())
-        assertEquals(listOf(0 to 5_000), progress)
+        assertEquals(listOf(0 to 5_000, 2_000 to 5_000), progress)
     }
 
     @Test
@@ -982,8 +1025,31 @@ class ConsoleClientTest {
     @Test
     fun aHugeTableTakesNoMoreThanSeventeenPortions() = runTest {
         val sent = mutableListOf<String>()
-        assertEquals(100_000, client(handler = table(100_000, sent)).call(addresses).rows.size)
+        val progress = mutableListOf<Int>()
+        val rows = client(handler = table(100_000, sent)).table(addresses) { read, total, added ->
+            progress += read
+            assertEquals(100_000, total)
+            if (added.isNotEmpty()) assertEquals("*${read - 1}", added.last()[".id"])
+        }
+        assertEquals(listOf(0, 128), progress.take(2))
+        assertEquals(100_000, progress.last())
+        assertEquals(100_000, rows.size)
+        assertTrue(rows.indices.all { rows[it][".id"] == "*$it" })
         assertTrue(sent.count { ":pick" in it } <= 17)
+    }
+
+    @Test
+    fun aReopenedTableShowsItsFirstPageAgainButAPollSkipsIt() = runTest {
+        val sent = mutableListOf<String>()
+        val client = client(handler = table(35_000, sent, free = 1_000_000_000))
+        repeat(2) {
+            val pages = mutableListOf<Int>()
+            val rows = client.table(addresses) { _, _, added -> pages += added.size }
+            assertEquals(listOf(0, 128), pages)
+            assertEquals(35_000, rows.size)
+        }
+        assertEquals(35_000, client.call(addresses).rows.size)
+        assertEquals(2, sent.count { ":pick" in it })
     }
 
     @Test
@@ -1104,6 +1170,31 @@ class ConsoleClientTest {
         var fails = 1
         val client = client { command -> if (":pick" in command && fails-- > 0) "![{\".id\":\"*1\"}]\r\ninterrupted" else rows(command) }
         assertEquals(3_000, client.call(addresses).rows.size)
+    }
+
+    @Test
+    fun aPreparedChangeCannotFollowTheNextConsoleInThePoolOrSafeMode() = runTest {
+        val connection = object : SshLink() {
+            override var connected = true
+        }
+        val writes = mutableListOf<String>()
+        val client = client(size = 1) { command ->
+            writes += command
+            ""
+        }
+        val change = listOf("/ip/address/set", "=.id=*1", "=comment=checked")
+        try {
+            withContext(connection) { client.call(change) }
+            connection.connected = false
+            assertFailsWith<DeviceException> { withContext(connection) { client.call(change) } }
+            assertTrue(client.safeMode.enter())
+            assertFailsWith<DeviceException> { withContext(connection) { client.call(change) } }
+            assertEquals(1, writes.size)
+            client.call(change)
+            assertEquals(2, writes.size)
+        } finally {
+            client.close()
+        }
     }
 
     @Test
@@ -1279,7 +1370,7 @@ class ConsoleClientTest {
         }
         val log = listOf("/log/print")
         val progress = mutableListOf<Int>()
-        assertEquals(2, client.table(log) { read, _ -> progress += read }.size)
+        assertEquals(2, client.table(log) { read, _, _ -> progress += read }.size)
         assertEquals(listOf(0), progress)
         assertEquals(4, sent.size)
         assertEquals(2, client.call(log).rows.size)
@@ -1348,14 +1439,16 @@ class ConsoleClientTest {
             sent += command
             val pick = PICK.find(command)
             when {
-                command.startsWith(":global rdrow") -> ""
                 "count-only" in command -> "3000"
                 pick == null -> "!not in portions: $command"
                 else -> (pick.groupValues[1].toInt() until minOf(pick.groupValues[2].toInt(), 3_000)).joinToString("\n") { "\u0001.id\u0002id\u0002*$it\n\u0003" }
             }
         }
         val progress = mutableListOf<Int>()
-        assertEquals(3_000, client.table(listOf("/ip/address/print")) { read, _ -> progress += read }.size)
+        assertEquals(3_000, client.table(listOf("/ip/address/print")) { read, _, added ->
+            progress += read
+            if (read == 2_000) assertEquals("*1999", added.last()[".id"])
+        }.size)
         assertEquals(listOf(0, 2_000, 3_000), progress)
         assertTrue(":foreach i in=[:pick [/ip address find] 2000 4000] do={" in sent.last())
     }
@@ -1468,6 +1561,151 @@ class ConsoleClientTest {
         assertTrue(sent.single().contains("/interface/monitor-traffic interface=ether1 once"), "$sent")
     }
 
+    private fun loginConsole(asks: Boolean = true, version: String? = null, handler: suspend (String) -> String) = object : SshSession {
+        override suspend fun exec(command: String) = error("no commands")
+        override suspend fun process(command: String) = error("no process")
+        override suspend fun sftp() = error("no files")
+        override suspend fun forward(host: String, port: Int) = error("no forward")
+        override suspend fun shell(term: String, columns: Int, rows: Int) =
+            FakeConsole(stale = version?.let { "\r\n  MikroTik RouterOS $it (c) MikroTik\r\n$PROMPT_TEXT" }.orEmpty(), asks = asks, handler = handler).also { consoles += it }
+
+        override fun close() = Unit
+    }
+
+    private val side = object : NativeSide {
+        override val sessionPort = 8291
+        override suspend fun open(port: Int) = error("no windows yet")
+    }
+
+    @Test
+    fun theGreetingRetriesALostShellButKeepsPermissionErrorsAndCancellation() = runTest {
+        val ssh = loginConsole { """{"version":"7.25","identity":"lab","architecture":"x86_64","board":"CHR"}""" }
+        var opens = 0
+        fun interrupted(error: Exception) = object : SshSession by ssh {
+            override suspend fun shell(term: String, columns: Int, rows: Int): ShellChannel {
+                if (++opens == 1) throw error
+                return ssh.shell(term, columns, rows)
+            }
+        }
+        val reset = interrupted(DeviceException(ErrorCategory.ConnectionLost, "reset"))
+        val session = assertNotNull(connectRouterOsConsole(reset, "tester", this, native = side, consoles = 1))
+        try {
+            assertEquals(2, opens)
+            assertEquals("lab", session.device.identity)
+        } finally {
+            session.close()
+        }
+        opens = 0
+        val denied = interrupted(DeviceException(ErrorCategory.PermissionDenied, "denied"))
+        assertFailsWith<DeviceException> { connectRouterOsConsole(denied, "tester", this, native = side) }
+        assertEquals(1, opens)
+        opens = 0
+        val cancelled = interrupted(CancellationException("cancelled"))
+        assertFailsWith<CancellationException> { connectRouterOsConsole(cancelled, "tester", this, native = side) }
+        assertEquals(1, opens)
+    }
+
+    @Test
+    fun aRouterOs6GreetingSkipsSerializationAndReusesTheFirstConsole() = runTest {
+        val commands = mutableListOf<String>()
+        val ssh = loginConsole(asks = false, version = "6.49.23") { command ->
+            commands += command
+            when {
+                command.startsWith(":put [/system resource get]") ->
+                    "architecture-name=arm;board-name=cAP ac;version=6.49.23 (stable)\nlab-ap\nsoftware-id=test"
+                "/system package find" in command -> "system\nwireless"
+                "/user group get" in command -> "read;test;!write"
+                "/user get" in command -> "read"
+                else -> error(command)
+            }
+        }
+        val session = assertNotNull(connectRouterOsConsole(ssh, "tester", this, native = side, consoles = 1))
+        try {
+            assertEquals(1, consoles.size)
+            assertEquals("lab-ap", session.device.identity)
+            assertEquals("6.49.23 (stable)", session.device.version)
+            assertEquals("arm", session.device.architecture)
+            assertEquals("cAP ac", session.device.board)
+            assertEquals("test", session.device.id)
+            assertEquals(setOf("system", "wireless"), session.device.packages)
+            assertEquals(setOf("read", "test"), session.device.policies)
+            assertFalse(session.capabilities.menuContents)
+            assertTrue(commands.none { ":serialize" in it })
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun aClassicLoginUsesTheSettingsDirectlyAndKeepsTheFirstCompleteResource() = runTest {
+        for ((version, first) in listOf("7.12.1 (stable)" to "", "7.12.1 (stable)" to "!syntax error", "6.49.19" to null)) {
+            var reads = 0
+            val ssh = loginConsole(asks = version.startsWith("7.")) { command ->
+                when {
+                    command == ":put [/system resource get version]" -> version
+                    "/system/resource/get version" in command -> "!syntax error"
+                    "/system/identity/print" in command -> "!syntax error"
+                    command == recordLine("/system resource get") -> {
+                        reads++
+                        if (reads == 1 && first != null) first
+                        else "\u0001version\u0002str\u0002$version\n\u0001architecture-name\u0002str\u0002arm\n\u0001board-name\u0002str\u0002cAP ac\n\u0003"
+                    }
+                    command == recordLine("/system identity get") -> "\u0001name\u0002str\u0002lab-ap\n\u0003"
+                    command == recordLine("/system license get") -> "\u0001software-id\u0002str\u0002test\n\u0003"
+                    command == recordLine("/system device-mode get") -> "!bad command name device-mode"
+                    "count-only" in command -> "!bad parameter count-only"
+                    "/system package find" in command -> "\u0001name\u0002str\u0002routeros\n\u0003"
+                    "/user" in command -> "!not enough permissions"
+                    else -> error(command)
+                }
+            }
+            val session = assertNotNull(connectRouterOsConsole(ssh, "tester", this, native = side, consoles = 1))
+            try {
+                assertEquals(Platform.RouterOs, session.device.platform)
+                assertEquals(version, session.device.version)
+                assertEquals("lab-ap", session.device.identity)
+                assertEquals("cAP ac", session.device.board)
+                assertEquals("test", session.device.id)
+                assertEquals(setOf("routeros"), session.device.packages)
+                assertTrue(session.device.deviceMode.isEmpty())
+                assertFalse(session.capabilities.menuContents)
+                assertNotNull(session.terminalSession)
+                assertEquals(if (first == null) 1 else 2, reads)
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test
+    fun anUnrecognizedConsoleIsLeftToTheTerminal() = runTest {
+        val ssh = loginConsole { "!syntax error" }
+        assertNull(connectRouterOsConsole(ssh, "tester", this))
+        assertTrue(consoles.all { it.closed })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun nativeLoginKeepsOneConsoleAndOpensTheRestOnlyOnDemand() = runTest {
+        val commands = mutableListOf<String>()
+        val ssh = loginConsole { command ->
+            commands += command
+            when {
+                "/system/resource/get version" in command -> """{"version":"7.25","identity":"lab","architecture":"x86_64","board":"CHR"}"""
+                else -> error(command)
+            }
+        }
+        val session = assertNotNull(connectRouterOsConsole(ssh, "tester", this, native = side))
+        try {
+            runCurrent()
+            assertEquals("lab", session.device.identity)
+            assertEquals(1, consoles.size)
+            assertEquals(1, commands.size)
+        } finally {
+            session.close()
+        }
+    }
+
     @Test
     fun oneLineReadsTheDeviceOfARouterThatSerializes() = runTest {
         val sent = mutableListOf<String>()
@@ -1489,6 +1727,7 @@ class ConsoleClientTest {
 
     @Test
     fun aRouterThatCannotRunTheLineGoesTheLongWay() = runTest {
+        assertNull(deviceAtOnce(client { """{"version":"7.25.0","identity":"lab"}""" }, "admin", ApiEncoding.Utf8))
         assertEquals(null, deviceAtOnce(client { "!syntax error (line 1 column 30)" }, "admin", ApiEncoding.Utf8))
         assertEquals(null, deviceAtOnce(client { """{"version":"7.16.2 (stable)","identity":"rd-test"}""" }, "admin", ApiEncoding.Utf8))
         assertEquals(null, deviceAtOnce(client { "not json" }, "admin", ApiEncoding.Utf8))

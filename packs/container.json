@@ -13,9 +13,10 @@
     },
     "paths": {
         "container": {
-            "columns": ["name", "root-dir", "interface", "mount", "mountlists", "envlists", "devices", "tag", "env-current", "cpu-usage", "memory-current"],
-            "readonly": ["tag", "env-current", "cpu-usage", "memory-current"],
-            "bytes": ["memory-current"],
+            "columns": ["name", "root-dir", "interface", "mounts", "mountlists", "envlists", "devices", "tag", "env-current", "cpu-usage", "memory-current", "swap-current", "app-size", "data-size"],
+            "readonly": ["tag", "env-current", "cpu-usage", "memory-current", "swap-current", "app-size", "data-size"],
+            "bytes": ["memory-current", "swap-current", "app-size", "data-size"],
+            "sort": "name",
             "menu": [
                 {
                     "title": "Shell",

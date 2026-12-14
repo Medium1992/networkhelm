@@ -3,6 +3,9 @@ package com.vasmarfas.networkhelm.ui.table
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
@@ -76,6 +79,31 @@ class DataTableWidthTest {
         }
         waitForIdle()
         assertFalse(onNodeWithText("WWWWWWWW").cut())
+    }
+
+    @Test
+    fun addressesStillFitAfterFilteringOutTheFirstPage() = runDesktopComposeUiTest(800, 200) {
+        var rows by mutableStateOf((1..100).map { "10.0.0.$it" } + "192.168.123.254")
+        setContent {
+            NetworkHelmTheme {
+                DataTable(
+                    rows,
+                    listOf(
+                        TableColumn<String>("address", "IP", null) { it },
+                        TableColumn<String>("network", "Prefix", null) { "$it/32" },
+                        TableColumn<String>("peer", "Peer", null) { "$it:65535" },
+                        TableColumn<String>("rest", "R", 60.dp) { "" },
+                    ),
+                    key = { it },
+                )
+            }
+        }
+        waitForIdle()
+        rows = rows.takeLast(1)
+        waitForIdle()
+        assertFalse(onNodeWithText("192.168.123.254").cut())
+        assertFalse(onNodeWithText("192.168.123.254/32").cut())
+        assertFalse(onNodeWithText("192.168.123.254:65535").cut())
     }
 
     @Test

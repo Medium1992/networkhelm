@@ -407,12 +407,15 @@ import networkhelm.app.shared.generated.resources.error_root_no_sudo
 import networkhelm.app.shared.generated.resources.error_root_password
 import networkhelm.app.shared.generated.resources.error_ros_count
 import networkhelm.app.shared.generated.resources.error_ros_count_none
+import networkhelm.app.shared.generated.resources.error_ros_ping_count
+import networkhelm.app.shared.generated.resources.error_ros_ping_interval
 import networkhelm.app.shared.generated.resources.error_ros_no_id
 import networkhelm.app.shared.generated.resources.error_ros_no_menu
 import networkhelm.app.shared.generated.resources.error_ros_no_text
 import networkhelm.app.shared.generated.resources.error_ros_unknown_menu
 import networkhelm.app.shared.generated.resources.error_ros_window_disagrees
 import networkhelm.app.shared.generated.resources.error_route_kind
+import networkhelm.app.shared.generated.resources.error_route_source
 import networkhelm.app.shared.generated.resources.error_route_via
 import networkhelm.app.shared.generated.resources.error_router_closed
 import networkhelm.app.shared.generated.resources.error_router_closed_change_unknown
@@ -557,6 +560,10 @@ import networkhelm.app.shared.generated.resources.error_web_no_answer
 import networkhelm.app.shared.generated.resources.error_web_only_host
 import networkhelm.app.shared.generated.resources.error_web_only_openwrt
 import networkhelm.app.shared.generated.resources.error_wrong_login
+import networkhelm.app.shared.generated.resources.host2_error_data
+import networkhelm.app.shared.generated.resources.host2_error_listen
+import networkhelm.app.shared.generated.resources.host2_error_openrc
+import networkhelm.app.shared.generated.resources.host2_error_systemd
 import networkhelm.app.shared.generated.resources.link_lost
 
 // the messages :core and the app write themselves, word for word as in values/strings.xml, with %1$s, %2$s for the parts in the order of the text
@@ -576,7 +583,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "this is a demo router: it imports nothing" to Res.string.error_demo_no_import,
     "this is a demo router: it exports nothing" to Res.string.error_demo_no_export,
     "the gateway closed the connection" to Res.string.error_gateway_closed,
-    "the gateway sent a message this client cannot read: %1\$s" to Res.string.error_gateway_unreadable,
+    "the gateway sent a message this client cannot read" to Res.string.error_gateway_unreadable,
     "the gateway speaks protocol %1\$s, this client %2\$s" to Res.string.error_gateway_protocol,
     "no SSH process through the gateway" to Res.string.error_gateway_no_ssh_process,
     "no SSH tunnel through the gateway" to Res.string.error_gateway_no_ssh_tunnel,
@@ -755,13 +762,15 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "no window of the native channel at %1\$s" to Res.string.error_native_no_window,
     "count-only answered %1\$s" to Res.string.error_ros_count,
     "count-only answered without a number" to Res.string.error_ros_count_none,
+    "Enter a positive packet count or leave it blank for continuous ping." to Res.string.error_ros_ping_count,
+    "Enter a positive interval, for example 200ms or 1s." to Res.string.error_ros_ping_interval,
     "%1\$s answered without an id" to Res.string.error_ros_no_id,
     "%1\$s returned no text" to Res.string.error_ros_no_text,
     "the window of %1\$s does not agree with the console" to Res.string.error_ros_window_disagrees,
     "%1\$s is not available over the console of RouterOS 6" to Res.string.error_console_verb,
     "listen is not available over the console" to Res.string.error_console_listen,
     "the line for the console is %1\$s characters long, longer than the %2\$s that this router takes" to Res.string.error_console_line_length,
-    "the router answered with something other than rows: %1\$s" to Res.string.error_console_not_rows,
+    "the router answered with something other than rows" to Res.string.error_console_not_rows,
     "the router gave %1\$s of the %2\$s bytes of the file; its console carries about 64 KB of a file at most" to Res.string.error_console_file_cut,
     "the router gives %1\$s of the %2\$s bytes of the file" to Res.string.error_console_file_partial,
     "the router takes no more than %1\$s bytes of a file through its console" to Res.string.error_console_file_limit,
@@ -792,6 +801,10 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "%1\$s: a value is needed" to Res.string.error_value_needed,
     "%1\$s gave no JSON" to Res.string.error_command_no_json,
     "%1\$s gave no list" to Res.string.error_command_no_list,
+    "Incomplete Linux resource data" to Res.string.host2_error_data,
+    "ss -H -tulnpe failed" to Res.string.host2_error_listen,
+    "rc-status or rc-update failed" to Res.string.host2_error_openrc,
+    "systemctl list-units failed" to Res.string.host2_error_systemd,
     "the host has no interface %1\$s" to Res.string.error_host_no_interface,
     "mtu: %1\$s is no number" to Res.string.error_mtu_number,
     "this session goes over %1\$s, and it would end with it" to Res.string.error_session_over,
@@ -806,6 +819,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "this session came to %1\$s, and it would end with it" to Res.string.error_session_to,
     "dst-address: %1\$s is not a network, as 192.0.2.0/24" to Res.string.error_dst_network,
     "gateway: %1\$s is no address" to Res.string.error_gateway_address,
+    "routes with a source prefix are read-only" to Res.string.error_route_source,
     "a route goes through a gateway or an interface" to Res.string.error_route_via,
     "the host has no route %1\$s" to Res.string.error_host_no_route,
     "a %1\$s route is removed and added again" to Res.string.error_route_kind,

@@ -41,6 +41,8 @@ class ConnectBrowserTest {
         onNodeWithTag("address").performTextInput("192.0.2.7")
         onNodeWithTag("platform").performClick()
         onAllNodes(hasText("OPNsense")).onLast().performClick()
+        onNodeWithTag("user").performTextInput("rd-test-key")
+        onNodeWithTag("password").performTextInput("rd-test-secret")
         onNodeWithText("Connect").performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("no CORS headers, plain HTTP from an HTTPS page", substring = true)).fetchSemanticsNodes().isNotEmpty() }
     }

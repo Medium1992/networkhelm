@@ -21,6 +21,7 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -83,6 +84,8 @@ data class Palette(
     val container: Color? = null,
     val inverse: Color? = null,
     val onInverse: Color? = null,
+    val series: List<Color> = emptyList(),
+    val selectionEdge: Color? = null,
 )
 
 val Palette.lit: Color get() = highlight ?: Color.White
@@ -193,7 +196,7 @@ val LegacyDarkPalette = Palette(
 )
 
 // the roles of a Material 3 scheme built around one accent; the scheme has no success and warning, so those stay fixed
-fun materialPalette(accent: Color, dark: Boolean): Palette {
+internal fun tonalPalette(accent: Color, dark: Boolean): Palette {
     val scheme = SchemeTonalSpot(Hct.fromInt(accent.toArgb()), dark, 0.0)
     return Palette(
         workspace = Color(scheme.surfaceContainer),
@@ -235,9 +238,9 @@ val AccentPresets = listOf(
     Color(0xFF6750A4) to Res.string.accent_violet,
 )
 
-val MaterialPalette = materialPalette(DefaultAccent, dark = false)
+val MaterialPalette by lazy { materialPalette(DefaultAccent, dark = false) }
 
-val MaterialDarkPalette = materialPalette(DefaultAccent, dark = true)
+val MaterialDarkPalette by lazy { materialPalette(DefaultAccent, dark = true) }
 
 @Immutable
 @Serializable
@@ -319,6 +322,7 @@ data class ThemeFile(
     val material: Boolean = false,
     val icons: Map<String, String> = emptyMap(),
     val followsSystem: Boolean = true,
+    val evangelion: Boolean = false,
 ) {
     fun palette(dark: Boolean): Palette = (if (dark) this.dark ?: light else light ?: this.dark) ?: DarkPalette
 
@@ -338,20 +342,22 @@ val Legacy = ThemeFile(
     followsSystem = false,
 )
 
-val Material = ThemeFile(
-    "Material",
-    light = MaterialPalette,
-    dark = MaterialDarkPalette,
-    metrics = Metrics(row = 26.dp, menuItem = 28.dp, control = 32.dp, title = 32.dp, toolbar = 32.dp, icon = 18.dp, gap = 6.dp, padding = 10.dp, radius = 8.dp),
-    fontSize = 13f,
-    material = true,
-)
+val Material by lazy {
+    ThemeFile(
+        "Material",
+        light = MaterialPalette,
+        dark = MaterialDarkPalette,
+        metrics = Metrics(row = 26.dp, menuItem = 28.dp, control = 32.dp, title = 32.dp, toolbar = 32.dp, icon = 18.dp, gap = 6.dp, padding = 10.dp, radius = 8.dp),
+        fontSize = 13f,
+        material = true,
+    )
+}
 
-val BundledThemes = listOf(Modern, Legacy, Material)
+val BundledThemes by lazy { listOf(Modern, Legacy, Material, Evangelion) }
 
 // the bundled Material theme takes its colours from the accent of the settings; a theme saved from it keeps the colours it had
 fun ThemeFile.accented(accent: Color): ThemeFile =
-    if (this != Material || accent == DefaultAccent) this else copy(light = materialPalette(accent, dark = false), dark = materialPalette(accent, dark = true))
+    if (!material || accent == DefaultAccent || this != Material) this else copy(light = materialPalette(accent, dark = false), dark = materialPalette(accent, dark = true))
 
 // the colour the system builds its own palette from, on Android 12 and later
 @Composable
@@ -402,7 +408,12 @@ private val LocalMetrics = staticCompositionLocalOf { Metrics() }
 private val LocalTypography = staticCompositionLocalOf { typography(FontFamily.SansSerif, FontFamily.Monospace) }
 private val LocalClassic = staticCompositionLocalOf { false }
 private val LocalMaterial = staticCompositionLocalOf { false }
-private val LocalIcons = staticCompositionLocalOf { emptyMap<String, ThemeIcon>() }
+private val LocalEvangelion = staticCompositionLocalOf { false }
+private val LocalIcons = staticCompositionLocalOf { lazy { emptyMap<String, ThemeIcon>() } }
+
+@Composable
+@ReadOnlyComposable
+internal fun evangelionActive(): Boolean = LocalEvangelion.current
 
 object Theme {
     val palette: Palette
@@ -421,7 +432,7 @@ object Theme {
         @Composable @ReadOnlyComposable get() = LocalMaterial.current
 
     val icons: Map<String, ThemeIcon>
-        @Composable @ReadOnlyComposable get() = LocalIcons.current
+        @Composable @ReadOnlyComposable get() = LocalIcons.current.value
 }
 
 fun ThemeFile.drawnIcons(): Map<String, ThemeIcon> =
@@ -442,12 +453,30 @@ fun NetworkHelmTheme(theme: ThemeFile = Modern, dark: Boolean = isSystemInDarkTh
     }
     val mono = FontFamily(Font(Res.font.jetbrains_mono_regular, FontWeight.Normal), Font(Res.font.jetbrains_mono_bold, FontWeight.Bold))
     val size = theme.fontSize.coerceIn(9f, 20f)
-    val type = if (theme.material) materialTypography(sans, mono, size) else typography(sans, mono, size)
+    val eva = theme.evangelion && !theme.classic && !theme.material
+    val type = remember(theme.material, eva, sans, mono, size) {
+        when {
+            theme.material -> materialTypography(sans, mono, size)
+            eva -> typography(sans, mono, size).let { base ->
+                val condensed = TextGeometricTransform(scaleX = 0.9f)
+                Typography(
+                    body = base.body,
+                    strong = base.strong.copy(letterSpacing = 0.45.sp, textGeometricTransform = condensed),
+                    small = base.small,
+                    section = base.section.copy(fontFamily = mono, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp, textGeometricTransform = condensed),
+                    mono = base.mono.copy(fontFeatureSettings = "calt 0, liga 0, tnum"),
+                )
+            }
+            else -> typography(sans, mono, size)
+        }
+    }
     val density = LocalDensity.current
-    val icons = remember(theme) { theme.drawnIcons() }
-    val indication = key(palette.text) {
+    val icons = remember(theme.classic, theme.material, theme.icons) { lazy { theme.drawnIcons() } }
+    val indication = key(if (eva) palette.accent else palette.text, theme.material, eva) {
         if (theme.material) {
             rememberColoredIndication(palette.text, focusedAlpha = 0.1f, hoveredAlpha = 0.08f, pressedAlpha = 0.1f)
+        } else if (eva) {
+            rememberColoredIndication(palette.accent, focusedAlpha = 0.08f, hoveredAlpha = 0.04f, pressedAlpha = 0.12f)
         } else {
             rememberColoredIndication(palette.text, focusedAlpha = 0.18f, hoveredAlpha = 0.1f, pressedAlpha = 0.18f)
         }
@@ -458,6 +487,7 @@ fun NetworkHelmTheme(theme: ThemeFile = Modern, dark: Boolean = isSystemInDarkTh
         LocalMetrics provides theme.metrics,
         LocalClassic provides theme.classic,
         LocalMaterial provides theme.material,
+        LocalEvangelion provides eva,
         LocalIcons provides icons,
         LocalTypography provides type,
         LocalContentColor provides palette.text,

@@ -15,6 +15,8 @@ import com.vasmarfas.networkhelm.model.naturalOrder
 import com.vasmarfas.networkhelm.packs.MIRROR_TIME
 import com.vasmarfas.networkhelm.packs.NATIVE_PATHS
 import com.vasmarfas.networkhelm.packs.Pack
+import com.vasmarfas.networkhelm.packs.PackCondition
+import com.vasmarfas.networkhelm.packs.PackLookup
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackNativeRef
@@ -29,6 +31,8 @@ import com.vasmarfas.networkhelm.session.QUERY_END
 import com.vasmarfas.networkhelm.session.QUERY_PASS
 import com.vasmarfas.networkhelm.session.RouterFacts
 import com.vasmarfas.networkhelm.session.keepsWindow
+import com.vasmarfas.networkhelm.transport.RequestOutcomeUnknownException
+import com.vasmarfas.networkhelm.uidefs.TYPE_FIELD
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -52,8 +56,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlin.concurrent.Volatile
+import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 private const val ROWS = 500
@@ -63,10 +70,44 @@ private const val REOPEN_EVERY = 30
 private const val DROPS = 2
 private const val LINES_RETRIES = 3
 private const val PROBES = 6
+private const val TCP_PROBES = 12
+private const val EARLY_MENU_MILLIS = 250L
+private const val RECHECK_SECONDS = 300L
 private const val IN_FLIGHT = 6
 private const val QUERY_LEAST_MILLIS = 100L
 private const val LOG_LEAST = 1_000
 private const val MIRROR_TRIES = 3
+private val CONNECTIONS = listOf(20L, 32L)
+private val ADDRESS_LISTS = listOf(20L, 35L)
+private const val SMALL_TABLE = 2_000
+private val SLOW_TABLE = 500.milliseconds
+
+private class Lookup(val column: PackLookup, val path: String, val table: PackNative) {
+    var next: TimeMark? = null
+    var revision: Int? = null
+    private val values = HashMap<String, String?>()
+
+    fun replace(rows: List<Item>) {
+        values.clear()
+        fun enter(key: String, value: String?) {
+            values[key] = if (key in values) null else value
+        }
+        for (row in rows) {
+            val mac = row[column.key]?.uppercase()?.takeUnless { it.isBlank() || it == "00:00:00:00:00:00" } ?: continue
+            val value = row[column.value]?.takeIf { it.isNotBlank() }
+            enter(mac, value)
+            vlan(row)?.let { enter("$mac#$it", value) }
+        }
+    }
+
+    // a MAC seen in several VLANs does not identify a port without its VID
+    fun find(row: Item): String? {
+        val mac = row[column.source]?.uppercase() ?: return null
+        return values[vlan(row)?.let { "$mac#$it" } ?: mac]
+    }
+
+    private fun vlan(row: Item) = (row["vid"] ?: row["vlan-id"])?.takeIf { it.isNotBlank() }
+}
 
 private class Flight {
     var crowded = false
@@ -74,7 +115,7 @@ private class Flight {
 
 // the windows the router served at a check of a set of descriptions, by handler and command: whether each stands, and which stayed silent
 @Serializable
-internal class WindowVerdicts(val stands: Map<String, Boolean> = emptyMap(), val silent: Set<String> = emptySet())
+internal class WindowVerdicts(val stands: Map<String, Boolean> = emptyMap(), val silent: Set<String> = emptySet(), val checkedAt: Long = 0)
 
 private val verdictsJson = Json { ignoreUnknownKeys = true }
 
@@ -127,7 +168,13 @@ internal class NativeWindows(
     private val suspects = HashSet<List<Long>>()
     private val flights = HashSet<Flight>()
     // the handlers refused for staying silent at a check, which a check beside the reads asks again
-    private val quiet = HashSet<List<Long>>()
+    private val quiet = HashSet<String>()
+
+    @Volatile
+    private var streamConnections = true
+
+    @Volatile
+    private var streamAddresses: Boolean? = null
 
     suspend fun usable() = side != null && (side.sessionPort ?: port()) != null
 
@@ -207,15 +254,34 @@ internal class NativeWindows(
 
     // the descriptions the router serves hold windows of hardware and services it does not have; the object model says which by refusing them or by staying silent.
     // A check of the same descriptions made before stands in for a new one, a silent handler of it refused at once; a new check goes to found
-    suspend fun alive(packs: List<Pack>, known: WindowVerdicts? = null, found: suspend (WindowVerdicts) -> Unit = {}): List<Pack> {
+    suspend fun alive(
+        packs: List<Pack>,
+        known: WindowVerdicts? = null,
+        preview: (suspend (List<Pack>) -> Unit)? = null,
+        found: suspend (WindowVerdicts) -> Unit = {},
+    ): List<Pack> {
         val specs = checkedSpecs(packs)
         val verdicts = if (known != null && specs.all { keyOf(it) in known.stands }) {
             ledger.withLock {
-                for (spec in specs) if (keyOf(spec) in known.silent) silenced(spec)
+                for (spec in specs) if (keyOf(spec) in known.silent) quiet += keyOf(spec)
             }
             known
         } else {
-            alone { checked(specs, beside = false) }.also { if (it.fresh) found(it.verdicts) }.verdicts
+            val ordered = specs.sortedWith(compareBy<PackNative> { it.autostart }.thenBy { it.query == null })
+            alone { share ->
+                if (preview == null) return@alone checked(ordered, beside = false)
+                checked(ordered, beside = false) { ready ->
+                    val complete = packs.filter { pack ->
+                        pack.window.tabs.isNotEmpty() && pack.window.tabs.all { tab ->
+                            pack.paths[tab.path]?.native?.let { keyOf(it) in ready } == true
+                        }
+                    }
+                    if (complete.any { !it.hidden }) {
+                        share()
+                        preview(complete)
+                    }
+                }
+            }.also { if (it.fresh) found(it.verdicts) }.verdicts
         }
         val standing = packs.mapNotNull { pack ->
             val tabs = pack.window.tabs.filter { tab -> pack.paths[tab.path]?.native?.let { spec -> verdicts.stands[keyOf(spec)] != false } ?: true }
@@ -231,7 +297,18 @@ internal class NativeWindows(
 
     // the check of the windows again beside the reads, for the next connect: it does not hold the channel, charges no drop to a handler, and asks the
     // silent handlers too, so one that answers now is refused no more; null where the channel dropped under it
-    suspend fun recheck(packs: List<Pack>): WindowVerdicts? = checked(checkedSpecs(packs), beside = true).takeIf { it.fresh }?.verdicts
+    suspend fun recheck(packs: List<Pack>, known: WindowVerdicts? = null): WindowVerdicts? {
+        val specs = checkedSpecs(packs)
+        if (known != null && Clock.System.now().epochSeconds - known.checkedAt in 0L until RECHECK_SECONDS) {
+            if (ledger.withLock { flights.isNotEmpty() }) return null
+            val early = specs.filter { it.autostart && known.stands[keyOf(it)] == true }
+            if (early.isNotEmpty()) {
+                val _ = checked(early, beside = true)
+            }
+            return null
+        }
+        return checked(specs.sortedByDescending { it.autostart }, beside = true).takeIf { it.fresh }?.verdicts
+    }
 
     private class Probe(val stands: Boolean, val silent: Boolean = false, val lost: DeviceException? = null)
 
@@ -241,38 +318,54 @@ internal class NativeWindows(
         packs.flatMap { pack -> pack.window.tabs.mapNotNull { tab -> pack.paths[tab.path]?.native?.takeIf { stands(MenuPath.parse(tab.path)) } } }.distinctBy(::keyOf)
 
     // a handler may hold a table and queries, and the router refuses one command of it and not another
-    private fun keyOf(spec: PackNative) = spec.handler.joinToString(",") + "/" + (spec.query?.poll?.toString() ?: "")
+    private fun keyOf(spec: PackNative) = spec.handler.joinToString(",") + "/" + when {
+        spec.query != null -> spec.query.poll.toString()
+        spec.monitor -> "monitor"
+        spec.single -> "single"
+        else -> ""
+    }
 
     // the windows of one pass are asked about a few at a time, so that handlers which stay silent cost their waiting once and not each in turn
-    private suspend fun checked(specs: List<PackNative>, beside: Boolean): Checked {
+    private suspend fun checked(specs: List<PackNative>, beside: Boolean, preview: (suspend (Set<String>) -> Unit)? = null): Checked {
         val objects = try {
             objects()
         } catch (e: DeviceException) {
             return Checked(WindowVerdicts(specs.associate { keyOf(it) to e.keepsWindow() }), fresh = false)
         }
-        val gate = Semaphore(PROBES)
-        val probes = coroutineScope { specs.map { spec -> async { spec to gate.withPermit { probe(objects, spec, again = beside) } } }.awaitAll() }
+        val parallel = when {
+            beside -> 1
+            side?.directTcp == true -> TCP_PROBES
+            else -> PROBES
+        }
+        val gate = Semaphore(parallel)
+        val probes = coroutineScope {
+            val pending = specs.map { spec -> async { spec to gate.withPermit { probe(objects, spec, again = beside) } } }
+            if (preview != null) {
+                while (true) {
+                    withTimeoutOrNull(EARLY_MENU_MILLIS) { pending.awaitAll() }?.let { return@coroutineScope it }
+                    val done = pending.filter { it.isCompleted }
+                    if (pending.size - done.size > parallel - IN_FLIGHT / 2) continue
+                    val replies = done.awaitAll()
+                    if (replies.none { it.second.lost != null }) {
+                        preview(replies.filter { it.second.stands }.mapTo(HashSet()) { keyOf(it.first) })
+                    }
+                    break
+                }
+            }
+            pending.awaitAll()
+        }
         for ((spec, probe) in probes) {
             ledger.withLock {
-                if (probe.silent) silenced(spec) else if (probe.stands && spec.handler in quiet) {
-                    quiet -= spec.handler
-                    refused -= spec.handler
-                }
+                if (probe.silent) quiet += keyOf(spec) else if (probe.stands) quiet -= keyOf(spec)
             }
             if (!beside) probe.lost?.let { lost(objects, spec, it) }
         }
-        val verdicts = WindowVerdicts(probes.associate { (spec, probe) -> keyOf(spec) to probe.stands }, probes.filter { it.second.silent }.mapTo(HashSet()) { keyOf(it.first) })
+        val verdicts = WindowVerdicts(probes.associate { (spec, probe) -> keyOf(spec) to probe.stands }, probes.filter { it.second.silent }.mapTo(HashSet()) { keyOf(it.first) }, Clock.System.now().epochSeconds)
         return Checked(verdicts, fresh = probes.none { it.second.lost != null })
     }
 
-    // under the ledger
-    private fun silenced(spec: PackNative) {
-        refused[spec.handler] = DeviceException(ErrorCategory.Unsupported, "the router does not answer [${spec.handler.joinToString(",")}]")
-        quiet += spec.handler
-    }
-
     private suspend fun probe(objects: NativeObjects, spec: PackNative, again: Boolean = false): Probe {
-        if (ledger.withLock { spec.handler in refused && !(again && spec.handler in quiet) }) return Probe(false)
+        if (ledger.withLock { spec.handler in refused || !again && keyOf(spec) in quiet }) return Probe(false)
         return try {
             objects.answers(spec).let { Probe(it, silent = !it) }
         } catch (e: DeviceException) {
@@ -297,7 +390,11 @@ internal class NativeWindows(
         val commands = listOfNotNull("set".takeIf { spec.edit }, "add".takeIf { spec.add }, "remove".takeIf { spec.remove }, "move".takeIf { spec.move }) + spec.doits.map(Int::toString)
         // a form offers the rows of the tables its fields refer to and the names its strings take, as the interfaces and the chains of a rule
         val rows = if (lists && spec.edit) listsOf(spec.fields.filter { it.writable }) else null
-        return MenuSchema(path, if (spec.single) NodeKind.Settings else NodeKind.List, emptyList(), commands, spec.fields.map { argument(it, spec.edit, rows?.get(it.name)) }, listens = false)
+        val arguments = buildList {
+            for (field in spec.fields) add(argument(field, spec.edit, rows?.get(field.name), unit = field.postfix?.trim()?.takeIf { it.isNotEmpty() }))
+            for (column in spec.lookups) add(Argument(column.name, ValueType.Text(), readOnly = true))
+        }
+        return MenuSchema(path, if (spec.single) NodeKind.Settings else NodeKind.List, emptyList(), commands, arguments, listens = false)
     }
 
     // the dropdowns of a request: the names of the rows of the table a field refers to, read once when the window opens, with their comments where the console
@@ -338,7 +435,7 @@ internal class NativeWindows(
         "multiipaddr" to ValueType.Ip4, "multiip6addr" to ValueType.Ip6,
     )
 
-    private fun argument(field: PackNativeField, edit: Boolean, listed: Named? = null, asked: Boolean = false): Argument {
+    private fun argument(field: PackNativeField, edit: Boolean, listed: Named? = null, asked: Boolean = false, unit: String? = null): Argument {
         val shape = if (field.kind == "union") field.members.first() else if (asked && field.kind == "multi") field.parts.single() else field
         // a name of nothing is the state of a field the router has not set, no choice to make
         val choices = (shape.names.entries.sortedBy { it.key }.map { it.value } + listed?.names.orEmpty()).filter { it.isNotEmpty() }.distinct()
@@ -357,9 +454,10 @@ internal class NativeWindows(
             field.kind == "ipaddr" || field.kind == "netmask" -> ValueType.Ip4
             field.kind == "ip6addr" -> ValueType.Ip6
             field.kind == "macaddr" -> ValueType.Mac
-            field.kind == "number" || field.kind == "integer" || field.kind == "bignumber" || field.kind == "bytes" || field.kind == "bigbytes" || field.kind == "kbytes" -> ValueType.Integer()
-            field.kind == "fixedpoint" || field.kind == "decimal" || field.kind == "bigdecimal" -> ValueType.Decimal()
+            field.kind == "number" || field.kind == "integer" || field.kind == "bignumber" || field.kind == "bytes" || field.kind == "bigbytes" || field.kind == "kbytes" -> ValueType.Integer(unit = unit)
+            field.kind == "fixedpoint" || field.kind == "decimal" || field.kind == "bigdecimal" -> ValueType.Decimal(unit = unit)
             // a list of a form is one line for each value, as WinBox shows it, and goes to the router as before, the values joined
+            field.kind == "tags" -> ValueType.Many(if (choices.isEmpty()) ValueType.Text() else ValueType.Enumeration(), separator = "\n", prefixes = field.parts.drop(1).map { it.name })
             field.kind == "multi" -> ValueType.Many(argument(field.parts.single(), edit).type, separator = ", ")
             field.kind in manyOf -> ValueType.Many(if (choices.isEmpty()) manyOf.getValue(field.kind) else ValueType.Enumeration())
             else -> ValueType.Text()
@@ -377,12 +475,16 @@ internal class NativeWindows(
 
     suspend fun move(spec: PackNative, ids: List<String>, before: String?) = written { objects -> ids.forEach { objects.move(spec, it, before) } }
 
-    suspend fun act(spec: PackNative, command: String, id: String?) =
-        written { it.act(spec, command.toIntOrNull() ?: throw DeviceException(ErrorCategory.ArgumentValue, "$command is no command of the window"), id) }
+    suspend fun act(spec: PackNative, command: String, id: String?) {
+        val number = command.toIntOrNull()?.takeIf { it in spec.doits } ?: throw DeviceException(ErrorCategory.ArgumentValue, "$command is no command of the window")
+        if (number in spec.arrayCommands && id.isNullOrBlank()) throw DeviceException(ErrorCategory.ArgumentValue, "id is required")
+        written { it.act(spec, number, id) }
+    }
 
     // the window of a query or an action runs while it is collected: the start, a read every refresh of the window, and the cancel when the window stops or the router says it is done
     fun query(spec: PackNative, values: Map<String, String>): Flow<Item> = flow {
         val query = spec.query ?: throw DeviceException(ErrorCategory.MissingItem, "no query at [${spec.handler.joinToString(",")}]")
+        query.missingTarget(values)?.let { throw DeviceException(ErrorCategory.ArgumentValue, "$it is required") }
         var run: NativeRun? = null
         var channel: NativeObjects? = null
         try {
@@ -393,8 +495,9 @@ internal class NativeWindows(
                     try {
                         begin()
                     } catch (e: DeviceException) {
-                        // a channel the router closed while nothing was asked fails a start that has made no run yet, so the start is made once more on a new channel
+                        // a lost reply does not tell whether the router already ran the command
                         if (e.category != ErrorCategory.ConnectionLost) throw e
+                        if (query.action || query.confirmStart || query.poll == QUERY_NO_COMMAND) throw RequestOutcomeUnknownException(e)
                         begin()
                     }
                 }
@@ -472,7 +575,36 @@ internal class NativeWindows(
         return null
     }
 
-    suspend fun item(spec: PackNative, id: String?): Item? = read(spec, null).orEmpty().firstOrNull { it.id == id }
+    suspend fun item(spec: PackNative, id: String?): Item? {
+        if (id == null) return if (spec.single) read(spec, null)?.singleOrNull() else null
+        return read(spec, null)?.firstOrNull { it.id == id }
+    }
+
+    private fun lookup(column: PackLookup): Lookup? {
+        val (path, table) = specs.entries.firstOrNull { (_, spec) ->
+            spec.handler == column.handler && !spec.single && !spec.log && spec.query == null && spec.only.isEmpty() && spec.filter.isEmpty() &&
+                spec.fields.any { it.name == column.key && it.kind == "macaddr" && !it.secret } &&
+                spec.fields.any { it.name == column.value && (it.kind == "string" || it.kind == "enm") && !it.secret }
+        } ?: return null
+        val fields = table.fields.filter { !it.secret && (it.name == column.key || it.name == column.value || it.name == "vid" || it.name == "vlan-id") }
+        return Lookup(column, path, table.copy(fields = fields, whole = true, lookups = emptyList()))
+    }
+
+    private suspend fun refresh(lookup: Lookup, revision: Int?, source: List<Item>): Boolean {
+        if (revision == lookup.revision && lookup.next?.hasNotPassedNow() == true) return false
+        if (source.none { !it[lookup.column.source].isNullOrBlank() }) return false
+        val started = time.markNow()
+        val rows = try {
+            read(lookup.table, ROWS)
+        } catch (e: DeviceException) {
+            if (e.category == ErrorCategory.ConnectionLost || e.category == ErrorCategory.Interrupted) throw e
+            null
+        }
+        lookup.replace(rows.orEmpty())
+        lookup.revision = revision
+        lookup.next = time.markNow() + maxOf(if (rows == null) 60.seconds else 15.seconds, started.elapsedNow() * 9)
+        return true
+    }
 
     // a read takes at most a tenth of the time, as a list of the console does
     fun list(
@@ -482,13 +614,70 @@ internal class NativeWindows(
         touched: StateFlow<Map<String, Int>>? = null,
         key: String = "",
     ): Flow<ListEvent> = flow {
+        val lookups = spec.lookups.mapNotNull(::lookup)
+        val derived = filter != null && spec.lookups.isNotEmpty() && filter.properties().any { name -> spec.lookups.any { it.name == name } }
+        fun selected(rows: List<Item>) = if (filter == null || derived) rows else rows.filter { filter.matches(it) }
+        val connections = spec.handler == CONNECTIONS && !spec.single && spec.query == null
+        val addresses = spec.handler == ADDRESS_LISTS && !spec.single && spec.query == null
+        val typeFilter = filter?.takeIf { it.properties().singleOrNull() == TYPE_FIELD }
         var shown: List<Item>? = null
+        var source: List<Item>? = null
         while (true) {
             val seen = touched?.value?.get(key)
             val started = time.markNow()
-            val items = read(spec, spec.most).orEmpty().filter { filter?.matches(it) != false }
-            if (items != shown) emit(ListEvent.Snapshot(items))
-            shown = items
+            val subscribe = connections && streamConnections || addresses && streamAddresses == true
+            val items = if (connections || addresses || shown == null && (!spec.single || spec.autostart)) {
+                var read = 0
+                suspend fun page(batch: List<Item>) {
+                    if (shown != null || derived) return
+                    val rows = selected(normalized(spec, batch))
+                    if (rows.isNotEmpty()) {
+                        read += rows.size
+                        emit(ListEvent.Progress(read, 0, rows))
+                    }
+                }
+                var streamed = false
+                val all = counted(spec) { objects ->
+                    val subscribed = if (subscribe) objects.dump(spec, null, ::page) else null
+                    streamed = subscribed != null
+                    subscribed ?: if (shown == null) objects.readTable(spec, typeFilter, ::page) else objects.read(spec)
+                }.orEmpty()
+                val slow = started.elapsedNow() > SLOW_TABLE
+                if (connections) {
+                    streamConnections = if (subscribe) streamed && all.size >= SMALL_TABLE else all.size >= SMALL_TABLE || slow
+                    if (streamAddresses == null && streamed && slow && all.size >= SMALL_TABLE) streamAddresses = true
+                }
+                if (addresses) streamAddresses = all.size in ROWS..SMALL_TABLE && (if (subscribe) streamed else slow)
+                selected(normalized(spec, all))
+            } else selected(read(spec, null).orEmpty())
+            if (lookups.isEmpty() || items.isEmpty()) {
+                val visible = if (derived) items.filter { filter.matches(it) } else items
+                if (visible != shown) emit(ListEvent.Snapshot(visible))
+                shown = visible
+                source = null
+            } else {
+                if (shown == null && !derived) {
+                    emit(ListEvent.Snapshot(items))
+                    shown = items
+                }
+                var changed = items != source
+                for (lookup in lookups) if (refresh(lookup, touched?.value?.get(lookup.path), items)) changed = true
+                if (changed) {
+                    val visible = items.mapNotNull { item ->
+                        var values: MutableMap<String, String>? = null
+                        for (lookup in lookups) {
+                            val value = lookup.find(item) ?: continue
+                            if (values == null) values = item.values.toMutableMap()
+                            values[lookup.column.name] = value
+                        }
+                        val row = if (values == null) item else item.copy(values = values)
+                        row.takeUnless { derived && !filter.matches(it) }
+                    }
+                    if (visible != shown) emit(ListEvent.Snapshot(visible))
+                    shown = visible
+                    source = items
+                }
+            }
             val wait = maxOf(period, started.elapsedNow() * 9)
             if (touched == null) delay(wait) else withTimeoutOrNull(wait) { touched.first { it[key] != seen } }
         }
@@ -570,7 +759,10 @@ internal class NativeWindows(
                             rows.remove(event.id)
                             send(event)
                         }
-                        is ListEvent.Progress -> send(event)
+                        is ListEvent.Progress -> {
+                            if (event.read == 0) rows.clear()
+                            send(event)
+                        }
                     }
                 }
             }
@@ -591,16 +783,25 @@ internal class NativeWindows(
         opened = null
     }
 
-    private suspend fun read(spec: PackNative, limit: Int?): List<Item>? = counted(spec) { objects -> objects.read(spec, limit) }?.let { items ->
+    private suspend fun read(spec: PackNative, limit: Int?): List<Item>? = counted(spec) { objects -> objects.read(spec, limit) }?.let { normalized(spec, it) }
+
+    private fun normalized(spec: PackNative, items: List<Item>): List<Item> {
         // a number the router may leave unset it sends as 0 and a group it sends as off, which WinBox shows as unset with its plus button, as ARP Timeout of an ethernet
         val zeros = spec.fields.filter { it.optional && it.flag == null && it.kind in zeroKinds }.map { it.name }.toSet()
-        if (zeros.isEmpty()) items else items.map { item -> item.copy(values = item.values.filterNot { (name, value) -> name in zeros && value in zeroTexts }) }
+        val rows = if (spec.filter.isEmpty()) items else items.filter { row ->
+            spec.filter.all { (name, values) -> PackCondition.matches(values, row[name].orEmpty()) }
+        }
+        return if (zeros.isEmpty()) rows else rows.map { item ->
+            if (zeros.none { item[it] in zeroTexts }) item
+            else item.copy(values = item.values.filterNot { (name, value) -> name in zeros && value in zeroTexts })
+        }
     }
 
     // reads share the channel; a run lives on the channel that started it and does not go on a new one
     private suspend fun <T> counted(spec: PackNative, owner: NativeObjects? = null, action: suspend (NativeObjects) -> T): T {
         val suspect = ledger.withLock {
             refused[spec.handler]?.let { throw it }
+            if (quiet.isNotEmpty() && keyOf(spec) in quiet) throw DeviceException(ErrorCategory.Unsupported, "the router does not answer [${spec.handler.joinToString(",")}]")
             spec.handler in suspects
         }
         return if (suspect) alone { flown(spec, owner, action) } else seats.withPermit { flown(spec, owner, action) }
@@ -632,15 +833,20 @@ internal class NativeWindows(
         }
     }
 
-    // a write, the probes of a pass and a read suspected of dropping the channel have the channel to themselves
-    private suspend fun <T> alone(action: suspend () -> T): T = solo.withLock {
+    // a near-complete menu can admit reads while it waits for silent handlers. Writes still wait for the full check.
+    private suspend fun <T> alone(action: suspend (() -> Unit) -> T): T = solo.withLock {
         var held = 0
         try {
             repeat(IN_FLIGHT) {
                 seats.acquire()
                 held++
             }
-            action()
+            action {
+                repeat(IN_FLIGHT / 2) {
+                    held--
+                    seats.release()
+                }
+            }
         } finally {
             repeat(held) { seats.release() }
         }

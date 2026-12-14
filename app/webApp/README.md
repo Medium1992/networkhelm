@@ -60,6 +60,8 @@ On the first visit the connection window lists six routers, one per platform, an
 
 They live in the page's memory and open with any password. Every connection starts from the data in `core/.../demo/`, so the next connection does not see what the previous one changed. Lists take add, edit, remove and move. Safe Mode on the RouterOS demo rolls changes back. Ping, traceroute and interface traffic answer with rows.
 
+New Terminal on `routeros.demo` runs in the page. Enter `?` to see which tables it can print. The demo has no connection to a router and accepts no write commands.
+
 The addresses come from the documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), the MAC addresses from 00:00:5E:00:53:xx, the range RFC 7042 sets aside for examples. The rows of each platform carry the columns of its packs, so the windows look as they do on a real device. Menus the demo has no data for are hidden.
 
 The RouterOS demo has rows or settings for every menu entry of RouterOS 7.24 on a hAP ax^3 with all optional packages (container, dude, iot, cmr, openflow, netinstall), and for every tab of their windows. The exception is the legacy Wireless and CAPsMAN menus. Buttons that run a command on the router (Reset Counters, Release, Make Static) are shown and do nothing.

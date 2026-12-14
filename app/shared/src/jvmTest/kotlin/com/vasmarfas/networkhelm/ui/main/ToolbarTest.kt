@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.vasmarfas.networkhelm.App
 import com.vasmarfas.networkhelm.FakeRouter
@@ -49,6 +51,7 @@ import com.vasmarfas.networkhelm.transport.MemoryTrustStore
 import com.vasmarfas.networkhelm.ui.kit.HintHost
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
+import com.vasmarfas.networkhelm.ui.theme.Evangelion
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import com.vasmarfas.networkhelm.ui.theme.Theme
 import com.vasmarfas.networkhelm.update.Release
@@ -56,6 +59,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
+import org.jetbrains.compose.resources.stringResource
+import networkhelm.app.shared.generated.resources.Res
+import networkhelm.app.shared.generated.resources.safe_keep
+import networkhelm.app.shared.generated.resources.safe_leave_question
+import networkhelm.app.shared.generated.resources.safe_rollback
 import java.io.File
 import java.util.Locale
 import javax.imageio.ImageIO
@@ -101,6 +109,33 @@ class ToolbarTest {
         override suspend fun settle(keep: Boolean) {
             calls += if (keep) "release" else "unroll"
             left.value = false
+        }
+    }
+
+    @Test
+    fun allSafeModeActionsFitOnANarrowScreen() = runDesktopComposeUiTest(320, 460) {
+        val locale = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("ru"))
+        try {
+            setContent {
+                NetworkHelmTheme(Evangelion, dark = true) {
+                    Confirm(
+                        stringResource(Res.string.safe_leave_question),
+                        stringResource(Res.string.safe_keep),
+                        onCancel = {},
+                        alternative = stringResource(Res.string.safe_rollback) to {},
+                    ) {}
+                }
+            }
+            for (label in listOf("Отмена", "Откатить изменения", "Сохранить изменения")) {
+                val layouts = mutableListOf<TextLayoutResult>()
+                val node = onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode()
+                val _ = node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+                assertFalse(layouts.single().isLineEllipsized(0), label)
+            }
+            picture("safe-leave-phone")
+        } finally {
+            Locale.setDefault(locale)
         }
     }
 
