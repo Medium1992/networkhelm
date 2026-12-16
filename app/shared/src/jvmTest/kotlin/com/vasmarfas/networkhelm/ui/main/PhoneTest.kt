@@ -8,11 +8,11 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -170,7 +170,8 @@ class PhoneTest {
         tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("drop", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithContentDescription("Move up").assertIsNotEnabled()
-        onAllNodes(hasText("drop", substring = true))[0].performTouchInput { longClick() }
+        onNodeWithTag("select-rows").performClick()
+        onAllNodes(hasText("drop", substring = true))[0].performTouchInput { click() }
         waitForIdle()
         picture("phone-move")
         onNodeWithContentDescription("Move up").performClick()
@@ -201,7 +202,8 @@ class PhoneTest {
         tab.open(MenuEntry("Firewall", path.toString()))
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("drop", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithContentDescription("Copy").assertIsNotEnabled()
-        onAllNodes(hasText("drop", substring = true))[0].performTouchInput { longClick() }
+        onNodeWithTag("select-rows").performClick()
+        onAllNodes(hasText("drop", substring = true))[0].performTouchInput { click() }
         onNodeWithContentDescription("Copy").performClick()
         waitUntil(timeoutMillis = 5_000) { clip.entry != null }
         assertEquals("/ip firewall filter add chain=input action=drop", runBlocking { clip.readText() })

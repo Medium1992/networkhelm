@@ -92,8 +92,10 @@ import com.vasmarfas.networkhelm.ui.files.FileExchange
 import com.vasmarfas.networkhelm.ui.files.LocalFile
 import com.vasmarfas.networkhelm.ui.files.LocalFileExchange
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
+import com.vasmarfas.networkhelm.ui.kit.touchTarget
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
+import com.vasmarfas.networkhelm.ui.theme.TouchMetrics
 import com.vasmarfas.networkhelm.winbox.WinBoxSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -171,6 +173,52 @@ class ConnectScreenTest {
         }
         assertTrue(centers.max() - centers.min() <= 1f, centers.toString())
         picture("login-header")
+    }
+
+    @Test
+    fun thePageOnARouterOpensItsOwnUbusLogin() {
+        for ((access, url) in listOf(Access.OpenWrtUbus to "http://192.0.2.1:8080", Access.OpenWrtUbusSsl to "https://[2001:db8::1]")) {
+            runDesktopComposeUiTest(900, 700) {
+                val storage = MemoryStorage()
+                val local = SavedRouter(url.substringAfter("://"), "monitor", access)
+                val services = Services(storage, MemoryTrustStore(), null, pageRouter = local)
+                setContent {
+                    NetworkHelmTheme {
+                        ConnectScreen(services, SavedRouters(storage), rememberCoroutineScope(), TableLayouts(storage)) { _, _, _ -> }
+                    }
+                }
+                onNodeWithTag("page-router").assertTextEquals(url)
+                onNodeWithText("OpenWrt").assertIsDisplayed()
+                onNodeWithTag("user").assertTextContains("monitor")
+                for (tag in listOf("platform", "protocol", "port", "ssh-key", "via")) onNodeWithTag(tag).assertDoesNotExist()
+            }
+        }
+    }
+
+    @Test
+    fun thePhoneHeaderKeepsAllFiveActionsTogether() {
+        for (width in listOf(320, 360, 393, 412)) runDesktopComposeUiTest(width, 800) {
+            val storage = MemoryStorage()
+            val services = Services(storage, MemoryTrustStore(), null, standalone = true)
+            setContent {
+                NetworkHelmTheme(dark = true) {
+                    CompositionLocalProvider(LocalCompact provides true) {
+                        TouchMetrics(touchTarget) {
+                            ConnectScreen(services, SavedRouters(storage), rememberCoroutineScope(), TableLayouts(storage),
+                                onFleet = {}, onAssistant = {}) { _, _, _ -> }
+                        }
+                    }
+                }
+            }
+            picture("login-web-$width")
+            val buttons = listOf("assistant-open", "fleet-open", "tools", "about", "settings").map {
+                onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            }
+            assertTrue(buttons.all { it.width >= 40f && it.height >= 40f }, "$width $buttons")
+            assertTrue(buttons.zipWithNext().all { (left, right) -> left.right + 4f <= right.left && left.top == right.top }, "$width $buttons")
+            onNodeWithTag("ssh-key").assertDoesNotExist()
+            onNodeWithTag("ssh-passphrase").assertDoesNotExist()
+        }
     }
 
     @Test

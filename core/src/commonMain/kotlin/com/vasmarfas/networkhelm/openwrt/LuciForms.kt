@@ -5,6 +5,7 @@ import com.vasmarfas.networkhelm.model.ValueType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,6 +32,8 @@ class LuciNode(
     val configs: List<String> = emptyList(),
     val fs: JsonElement? = null,
     val uci: JsonElement? = null,
+    val acl: List<String> = emptyList(),
+    val action: String? = null,
 )
 
 @Serializable
@@ -146,6 +149,8 @@ internal fun menuNodes(app: String, menu: String): List<LuciNode> {
             configs = conditionConfigs(depends?.get("uci")).toList(),
             fs = depends?.get("fs"),
             uci = depends?.get("uci"),
+            acl = (depends?.get("acl") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
+            action = (action?.get("type") as? JsonPrimitive)?.contentOrNull,
         )
     }
 }

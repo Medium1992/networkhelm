@@ -58,11 +58,18 @@ internal class ConsoleTerminal private constructor(private val channel: ShellCha
         val begin = "rd$token-${count}b"
         val end = "rd$token-${count++}e"
         asked = null
-        val typed = ":put \"$begin\"; $line; :put \"$end\"\r"
+        // RouterOS 6 redraws the whole input line on each key. Only the generated print scripts have these block boundaries.
+        val split = quick && version?.major == 6 && line.startsWith(":foreach ")
+        val typed = if (split) {
+            val read = line.replace("do={", "do={\r").replace("};:put", "}\r:put")
+            "{\r:put \"$begin\";\r$read;\r:put \"$end\"\r}\r"
+        } else ":put \"$begin\"; $line; :put \"$end\"\r"
         channel.write(encoding.encode(if (relay) "$RELAY\r$typed" else typed))
         val raw = read(begin, end, quick)
         if (relay && clean(raw).lines().none { it.trimStart().startsWith(ASKING) }) relay = false
         val reply = asked?.let { Answer(false, "missing value(s) of argument(s) $it") } ?: answer(raw, begin, end)
+        // A syntax error ends a block early. Repeat the read on one line to get the rejected word and its column.
+        if (split && !reply.ok) return run(line)
         return if (reply.ok) reply else Answer(false, reply.text, stoppedAt(reply.text, line, ":put \"$begin\"; ".length))
     }
 
@@ -91,8 +98,14 @@ internal class ConsoleTerminal private constructor(private val channel: ShellCha
             val asking = if (quiet || asked != null) null else begin?.let { question(plain, received, it) }
             val size = when {
                 quiet || asking != null -> withTimeoutOrNull(if (quiet) quietMillis else ASK_MILLIS) { channel.read(chunk, 0, chunk.size) }
-                quick && !RESTART.containsMatchIn(plain) -> withTimeoutOrNull(SILENT_MILLIS) { channel.read(chunk, 0, chunk.size) }
-                    ?: throw SilentConsoleException(plain)
+                quick && !RESTART.containsMatchIn(plain) -> {
+                    val wait = if (begin != null && received.size > 0) ECHO_MILLIS else SILENT_MILLIS
+                    withTimeoutOrNull(wait) { channel.read(chunk, 0, chunk.size) }
+                        ?: if (wait == ECHO_MILLIS && "\n$begin\n" in clean(received.text())) {
+                            withTimeoutOrNull(SILENT_MILLIS - wait) { channel.read(chunk, 0, chunk.size) }
+                                ?: throw SilentConsoleException(plain)
+                        } else throw SilentConsoleException(plain)
+                }
                 else -> withTimeoutOrNull(SILENT_MILLIS) { channel.read(chunk, 0, chunk.size) }
                     ?: if (end != null && !RESTART.containsMatchIn(plain) && end !in clean(received.text())) {
                         throw SilentConsoleException(plain)
@@ -113,6 +126,7 @@ internal class ConsoleTerminal private constructor(private val channel: ShellCha
             quiet = false
             for (answer in cursor.answers(decode(chunk, 0, size))) channel.write(answer.encodeToByteArray())
             plain = clean(received.text(maxOf(0, received.size - TAIL)))
+            if (quick && end != null && "\n$end\n" in plain) return received.text()
             if (quick && begin == null && !expired && NEW_PASSWORD.containsMatchIn(plain)) {
                 // a user whose password expired is asked for a new one in every console; Ctrl+C leaves the question
                 expired = true

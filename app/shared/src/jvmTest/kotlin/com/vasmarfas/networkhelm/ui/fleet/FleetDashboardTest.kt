@@ -90,6 +90,25 @@ class FleetDashboardTest {
     }
 
     @Test
+    fun secondReadingKeepsTheMeterHeight() = runDesktopComposeUiTest(1200, 850) {
+        val services = Services(MemoryStorage(), MemoryTrustStore(), null) { _, _, _ -> error("No sign-in expected") }
+        val shell = Shell(services, TestScope())
+        val router = saved.first()
+        runBlocking { shell.saved.save(router) }
+        val first = Reading(Item("", mapOf("cpu-load" to "30")), 12L, at)
+        val second = Reading(Item("", mapOf("cpu-load" to "80")), 15L, at)
+        val health = shell.fleet.profiles.health
+        health[router] = ProfileHealth(Result.Ready, at, DeviceSample(first, history = listOf(first)), router.label, "", "7.20")
+        setContent { NetworkHelmTheme(Modern, dark = true) { FleetScreen(shell) } }
+        fun height() = onNodeWithTag("fleet-card-Cpu").fetchSemanticsNode().boundsInRoot.height
+        val initial = height()
+        runOnIdle { health[router] = health.getValue(router).copy(sample = DeviceSample(second, history = listOf(first, second))) }
+        waitForIdle()
+        assertEquals(initial, height())
+        picture("second-reading")
+    }
+
+    @Test
     fun dashboardAndAlerts() = runDesktopComposeUiTest(1440, 960) {
         val locale = Locale.getDefault()
         try {

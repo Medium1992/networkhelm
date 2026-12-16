@@ -45,6 +45,20 @@ jobs:
             server/build/reports/tests
           if-no-files-found: ignore
 
+  openwrt:
+    name: OpenWrt package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-build
+      - uses: ./.github/actions/build-openwrt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openwrt
+          path: out/networkhelm-openwrt-*.tar.gz
+          if-no-files-found: error
+
   ios:
     name: iOS app
     runs-on: xcode-27

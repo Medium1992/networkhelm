@@ -593,37 +593,46 @@ private fun Form(
     val field = if (fill) Modifier.fillMaxWidth() else Modifier.width(300.dp)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val mac = state.protocol == Access.MacTelnet
-        Labeled(stringResource(Res.string.connect_address)) {
-            TextField(state.address, field.testTag("address"), placeholder = if (mac || state.romon) "aa:bb:cc:dd:ee:ff" else stringResource(Res.string.connect_address_hint))
-        }
-        Labeled(stringResource(Res.string.connect_platform)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Select(state.kind, DeviceKind.entries, { kindLabel(it) }, { state.pick(it) }, (if (fill) Modifier.weight(1f) else field).testTag("platform"), dimmed = { kind -> kind.protocols.all { it.defaultPort in state.shut } })
-                if (state.detected != null && state.detected == state.kind) {
-                    Text(stringResource(Res.string.connect_platform_found), Modifier.testTag("platform-found"), color = palette.muted, style = Theme.type.small)
+        val local = state.pageRouter?.takeIf { it.address == state.fullAddress() && it.protocol == state.protocol }
+        if (local != null) {
+            val scheme = if (local.protocol == Access.OpenWrtUbusSsl) "https" else "http"
+            Labeled(stringResource(Res.string.connect_address)) {
+                Text("$scheme://${local.address}", field.testTag("page-router"))
+            }
+            Labeled(stringResource(Res.string.connect_platform)) { Text(kindLabel(state.kind)) }
+        } else {
+            Labeled(stringResource(Res.string.connect_address)) {
+                TextField(state.address, field.testTag("address"), placeholder = if (mac || state.romon) "aa:bb:cc:dd:ee:ff" else stringResource(Res.string.connect_address_hint))
+            }
+            Labeled(stringResource(Res.string.connect_platform)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Select(state.kind, DeviceKind.entries, { kindLabel(it) }, { state.pick(it) }, (if (fill) Modifier.weight(1f) else field).testTag("platform"), dimmed = { kind -> kind.protocols.all { it.defaultPort in state.shut } })
+                    if (state.detected != null && state.detected == state.kind) {
+                        Text(stringResource(Res.string.connect_platform_found), Modifier.testTag("platform-found"), color = palette.muted, style = Theme.type.small)
+                    }
                 }
             }
-        }
-        Labeled(stringResource(Res.string.connect_protocol)) {
-            Select(state.protocol, state.kind.protocols, { protocolLabel(it) }, { state.pick(it) }, field.testTag("protocol"), dimmed = { it.defaultPort in state.shut })
-        }
-        val unverified = when {
-            state.kind == DeviceKind.OpenWrt -> "RutOS (Teltonika)"
-            state.protocol == Access.Upnp -> "TR-064"
-            else -> null
-        }
-        if (unverified != null) Labeled("") {
-            Text(stringResource(Res.string.connect_unverified, unverified), Modifier.testTag("platform-unverified"), color = palette.muted, style = Theme.type.small)
-        }
-        if (state.protocol != Access.MacTelnet && !state.romon) {
-            Labeled(stringResource(Res.string.connect_port)) {
-                TextField(
-                    state.port,
-                    (if (compact) Modifier.fillMaxWidth() else Modifier.width(110.dp)).testTag("port"),
-                    placeholder = state.portHint.toString(),
-                    error = state.portInvalid,
-                    inputTransformation = portDigits,
-                )
+            Labeled(stringResource(Res.string.connect_protocol)) {
+                Select(state.protocol, state.kind.protocols, { protocolLabel(it) }, { state.pick(it) }, field.testTag("protocol"), dimmed = { it.defaultPort in state.shut })
+            }
+            val unverified = when {
+                state.kind == DeviceKind.OpenWrt -> "RutOS (Teltonika)"
+                state.protocol == Access.Upnp -> "TR-064"
+                else -> null
+            }
+            if (unverified != null) Labeled("") {
+                Text(stringResource(Res.string.connect_unverified, unverified), Modifier.testTag("platform-unverified"), color = palette.muted, style = Theme.type.small)
+            }
+            if (state.protocol != Access.MacTelnet && !state.romon) {
+                Labeled(stringResource(Res.string.connect_port)) {
+                    TextField(
+                        state.port,
+                        (if (compact) Modifier.fillMaxWidth() else Modifier.width(110.dp)).testTag("port"),
+                        placeholder = state.portHint.toString(),
+                        error = state.portInvalid,
+                        inputTransformation = portDigits,
+                    )
+                }
             }
         }
         if (state.protocol == Access.MacTelnet && state.networkInterfaces.isNotEmpty()) {
@@ -693,6 +702,7 @@ private fun Form(
             }
         }
         val ownSsh = state.protocol != Access.Tcp8291 && state.protocol != Access.MacTelnet
+        val showSsh = !state.standalone && state.pageRouter == null && ((state.kind == DeviceKind.RouterOs && ownSsh) || state.kind == DeviceKind.OpenWrt || state.protocol == Access.Ssh)
         if (state.remember) state.secretProtection?.let { protection ->
             val label = when {
                 !protection.isEncryptionOperational -> Res.string.connect_secrets_unavailable
@@ -701,7 +711,7 @@ private fun Form(
             }
             Labeled("") { Text(stringResource(label), Modifier.testTag("secrets-protection"), color = palette.muted, style = Theme.type.small) }
         }
-        if ((state.kind == DeviceKind.RouterOs && ownSsh) || state.kind == DeviceKind.OpenWrt || state.protocol == Access.Ssh) Labeled(stringResource(Res.string.connect_ssh_key)) {
+        if (showSsh) Labeled(stringResource(Res.string.connect_ssh_key)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(state.key?.first ?: stringResource(Res.string.connect_ssh_key_none), (if (fill) Modifier.weight(1f) else Modifier.width(220.dp)).testTag("ssh-key"), color = palette.muted, singleLine = true)
                 ToolbarButton(stringResource(Res.string.connect_ssh_key_choose), Lucide.Key, onKey)
@@ -712,10 +722,10 @@ private fun Form(
                 }
             }
         }
-        if (state.agentAvailable && ((state.kind == DeviceKind.RouterOs && ownSsh) || state.kind == DeviceKind.OpenWrt || state.protocol == Access.Ssh)) {
+        if (showSsh && state.agentAvailable) {
             Labeled("") { Text(stringResource(Res.string.connect_ssh_agent_hint), color = palette.muted, style = Theme.type.small) }
         }
-        if (state.keyEncrypted) {
+        if (showSsh && state.keyEncrypted) {
             Labeled(stringResource(Res.string.connect_ssh_passphrase)) { SecretField(state.passphrase, field.testTag("ssh-passphrase")) }
         }
         // a router saved by its MAC address or RoMON id is reached neither over SSH nor over RoMON
@@ -723,7 +733,7 @@ private fun Form(
         val through = remember(saved, target) { saved.filter { it.address != target && it.protocol != Access.MacTelnet && !it.romon } }
         val agents = if (state.romonAvailable) remember(through) { through.filter { it.protocol.kind == DeviceKind.RouterOs } } else emptyList()
         val jumps = if (mac) emptyList() else through
-        if (tcpListening && !community && state.protocol != Access.Snmp3 && (jumps.isNotEmpty() || agents.isNotEmpty() || state.via.isNotEmpty())) {
+        if (state.pageRouter == null && tcpListening && !community && state.protocol != Access.Snmp3 && (jumps.isNotEmpty() || agents.isNotEmpty() || state.via.isNotEmpty())) {
             Labeled(stringResource(Res.string.connect_via)) {
                 val choices = remember(jumps, agents) { (listOf("" to false) + jumps.map { it.address to false } + agents.map { it.address to true }).distinct() }
                 Select(
@@ -855,39 +865,40 @@ private fun RomonFound(state: ConnectState, onFind: () -> Unit) {
 @Composable
 private fun Header(onAbout: () -> Unit, onSettings: () -> Unit, onTools: () -> Unit, onFleet: (() -> Unit)?, onAssistant: (() -> Unit)?, modifier: Modifier = Modifier, icons: Boolean = false) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val compact = icons || LocalCompact.current || maxWidth < 660.dp
-        val twoRows = maxWidth < 410.dp
+        val phone = LocalCompact.current
+        val compact = icons || phone || maxWidth < 660.dp
+        val action = if (phone) Modifier.padding(horizontal = 2.dp) else Modifier
         val tools = stringResource(Res.string.tools_title)
         val about = stringResource(Res.string.main_about)
         val settings = stringResource(Res.string.settings_title)
         FlowRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                if (twoRows) Modifier.fillMaxWidth() else Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Image(appIcon(), null, Modifier.size(36.dp))
-                Column(Modifier.weight(1f)) {
+                Column {
                     Text("NetworkHelm", style = Theme.type.strong, maxLines = 1)
                     Text(appVersion, color = Theme.palette.muted, style = Theme.type.small, maxLines = 1)
                 }
                 SyncMark()
-                if (onAssistant != null) IconButton(Lucide.MessageSquare, stringResource(Res.string.assistant_title), onAssistant, Modifier.testTag("assistant-open"))
             }
             Row(
-                if (twoRows) Modifier.fillMaxWidth() else Modifier,
-                horizontalArrangement = if (twoRows) Arrangement.SpaceAround else Arrangement.spacedBy(10.dp),
+                Modifier.weight(1f),
+                horizontalArrangement = if (phone) Arrangement.SpaceAround else Arrangement.spacedBy(10.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onAssistant != null) IconButton(Lucide.MessageSquare, stringResource(Res.string.assistant_title), onAssistant, action.testTag("assistant-open"))
                 if (compact) {
-                    if (onFleet != null) IconButton(Lucide.Network, stringResource(Res.string.fleet_title), onFleet, Modifier.testTag("fleet-open"))
-                    IconButton(Lucide.Wrench, tools, onTools, Modifier.testTag("tools"))
-                    IconButton(Lucide.Info, about, onAbout, Modifier.testTag("about"))
-                    IconButton(Lucide.Settings, settings, onSettings, Modifier.testTag("settings"))
+                    if (onFleet != null) IconButton(Lucide.Network, stringResource(Res.string.fleet_title), onFleet, action.testTag("fleet-open"))
+                    IconButton(Lucide.Wrench, tools, onTools, action.testTag("tools"))
+                    IconButton(Lucide.Info, about, onAbout, action.testTag("about"))
+                    IconButton(Lucide.Settings, settings, onSettings, action.testTag("settings"))
                 } else {
                     if (onFleet != null) Button(stringResource(Res.string.fleet_title), onFleet, Modifier.testTag("fleet-open"))
                     Button(tools, onTools, Modifier.testTag("tools"))

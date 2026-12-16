@@ -19,5 +19,6 @@ class Reach(
         interfaces = if (connectMacTelnet != null) interfaces() else emptyList(),
         neighbors = neighbors != null,
         scan = scan != null,
+        openWrtPanels = true,
     )
 }

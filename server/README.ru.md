@@ -242,6 +242,6 @@ docker run --rm -it -v networkhelm-gateway:/data ghcr.io/vasmarfas/networkhelm-g
 
 ## Прямо на роутере OpenWrt
 
-Роутер OpenWrt с LuCI может отдавать страницу NetworkHelm сам, без шлюза. Такая страница ходит только к этому роутеру, через `/ubus`. Пакет кладёт на роутер страницу и файл ACL `/usr/share/rpcd/acl.d/networkhelm.json`. Этот файл даёт root через `/ubus` то же, что root может по SSH: все объекты ubus с подписками, UCI и файлы. Без него вход получает только права ACL LuCI.
+Роутер OpenWrt с LuCI может отдавать страницу NetworkHelm сам, без шлюза. Страница ходит только к этому роутеру через `/ubus`. Пакет устанавливает страницу, файл ACL `/usr/share/rpcd/acl.d/networkhelm.json` и модуль чтения `/usr/libexec/rpcd/networkhelm`. Группа разрешает читать отдельные конфиги UCI, сведения о системе, файлы меню LuCI, правила MagiTrickle и списки серверов Mihomo. Остальные права зависят от групп пользователя в rpcd.
 
 Установка, место на флеш-памяти и ограничения такой страницы: [app/webApp/README.ru.md](../app/webApp/README.ru.md#на-роутере-openwrt).

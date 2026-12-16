@@ -10,13 +10,16 @@ plugins {
 }
 
 // the one place of the version: every module and the installers take it from here, the pipeline overrides it through the environment
-val appVersionName: String = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.0.0-rc1"
+val appVersionName: String = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.0.0-rc2"
 
 // stores take only a growing integer: 1.4.12-rc2 packs into 1041202, the final 1.4.12 into 1041299
 val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }?.toInt() ?: run {
-    if (appVersionName == "2.0.0-rc1") return@run 2000011
     val (major, minor, patch) = appVersionName.substringBefore('-').split('.').map { it.toInt() }
-    val stage = if ('-' in appVersionName) appVersionName.takeLastWhile { it.isDigit() }.ifEmpty { "0" }.toInt() else 99
+    val stage = when {
+        appVersionName.matches(Regex("2[.]0[.]0-rc[0-9]+")) -> 10 + appVersionName.substringAfter("-rc").toInt()
+        '-' in appVersionName -> appVersionName.takeLastWhile { it.isDigit() }.ifEmpty { "0" }.toInt()
+        else -> 99
+    }
     require(major in 1..255 && minor in 0..99 && patch in 0..99 && ('-' !in appVersionName || stage in 0..98)) {
         "Cannot derive a build number for $appVersionName. Set APP_VERSION_CODE explicitly."
     }

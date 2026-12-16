@@ -419,11 +419,16 @@ internal fun SavedTree(
                                     Text("${row.count}", Modifier.padding(start = 6.dp), color = palette.faint, style = Theme.type.small, singleLine = true)
                                 } else {
                                     UnstyledIcon(Lucide.Server, null, Modifier.padding(start = 16.dp, end = 6.dp).size(metrics.icon), tint = palette.muted)
-                                    Text(marked(router.address, text, mark), singleLine = true, overflow = TextOverflow.Ellipsis)
-                                    if (comments == CommentMode.InColumn) {
-                                        Text(marked(router.comment, text, mark), Modifier.weight(1f).padding(start = 8.dp), color = palette.muted, singleLine = true, overflow = TextOverflow.Ellipsis)
+                                    if (comments == CommentMode.InColumn && order == SavedOrder.Comment && router.comment.isNotBlank()) {
+                                        Text(marked(router.comment, text, mark), Modifier.weight(1f, fill = false), singleLine = true, overflow = TextOverflow.Ellipsis)
+                                        Text(marked(router.address, text, mark), Modifier.padding(start = 8.dp), color = palette.muted, singleLine = true, overflow = TextOverflow.Ellipsis)
                                     } else {
-                                        Spacer(Modifier.weight(1f))
+                                        Text(marked(router.address, text, mark), singleLine = true, overflow = TextOverflow.Ellipsis)
+                                        if (comments == CommentMode.InColumn) {
+                                            Text(marked(router.comment, text, mark), Modifier.weight(1f).padding(start = 8.dp), color = palette.muted, singleLine = true, overflow = TextOverflow.Ellipsis)
+                                        } else {
+                                            Spacer(Modifier.weight(1f))
+                                        }
                                     }
                                     if (opened(router)) UnstyledIcon(Lucide.Plug, stringResource(Res.string.connect_tree_opened), Modifier.size(12.dp).testTag("tree-opened"), tint = palette.success)
                                 }

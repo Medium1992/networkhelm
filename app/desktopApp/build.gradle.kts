@@ -12,10 +12,12 @@ import org.gradle.api.attributes.java.TargetJvmEnvironment
 import org.gradle.api.file.FileSystemLocation
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.io.File
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.attribute.FileTime
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.jar.Attributes
 import java.util.jar.JarFile
@@ -1026,6 +1028,7 @@ val nativeJars = configurations.runtimeClasspath.map { classpath ->
     }.files
 }
 val macAppStoreNatives = tasks.register<Sync>("macAppStoreNatives") {
+    preserve { include("luci/**") }
     from(nativeJars.map { jars -> jars.map { zipTree(it) } }) {
         include("com/sun/jna/darwin-${if (arm) "aarch64" else "x86-64"}/libjnidispatch.jnilib", "jni/macos_${if (arm) "aarch64" else "x64"}/libquickjs.dylib")
         eachFile { path = name }
@@ -1039,6 +1042,77 @@ val macAppStoreNatives = tasks.register<Sync>("macAppStoreNatives") {
     into(layout.buildDirectory.dir("appResources/macos"))
 }
 if (macAppStore) tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(macAppStoreNatives) }
+
+if (System.getProperty("os.name").startsWith("Mac")) {
+    val luciWeb by tasks.registering(Exec::class) {
+        if (macAppStore) mustRunAfter(macAppStoreNatives)
+        val source = layout.projectDirectory.file("src/macos/LuciWeb.m")
+        val lib = layout.buildDirectory.file("appResources/macos/luci/libLuciWeb.dylib").get().asFile
+        inputs.file(source)
+        outputs.file(lib)
+        commandLine(
+            "xcrun", "clang", "-fobjc-arc", "-dynamiclib", "-framework", "Cocoa", "-framework", "WebKit",
+            "-arch", if (arm) "arm64" else "x86_64", "-mmacosx-version-min=11.0", "-o", lib.absolutePath, source.asFile.absolutePath,
+        )
+    }
+    tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(luciWeb) }
+}
+
+if (System.getProperty("os.name").startsWith("Linux")) {
+    val luciWeb by tasks.registering(Copy::class) {
+        from("src/linux/LuciWeb.py")
+        into(layout.buildDirectory.dir("appResources/linux/luci"))
+    }
+    tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(luciWeb) }
+}
+
+if (!legacy && System.getProperty("os.name").startsWith("Windows")) {
+    val version = "1.0.3537.50"
+    val digest = "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa"
+    val sdk = layout.buildDirectory.file("webview2/$version.nupkg")
+    val source = layout.projectDirectory.file("src/windows/LuciWeb.cs")
+    val folder = layout.buildDirectory.dir("appResources/windows/luci")
+    val arch = if (arm) "arm64" else "x64"
+    val offline = gradle.startParameter.isOffline
+    val luciWeb by tasks.registering {
+        inputs.file(source)
+        inputs.property("arch", arch)
+        inputs.property("sdk", digest)
+        outputs.dir(folder)
+        doLast {
+            val archive = sdk.get().asFile
+            fun verified() = archive.isFile && MessageDigest.getInstance("SHA-256").digest(archive.readBytes()).joinToString("") { "%02x".format(it) } == digest
+            if (!verified()) {
+                check(!offline) { "WebView2 SDK $version is missing from the offline build" }
+                archive.parentFile.mkdirs()
+                val url = URI("https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg").toURL()
+                url.openConnection().apply {
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                }.getInputStream().use { input -> archive.outputStream().use { input.copyTo(it) } }
+                check(verified()) { "Unexpected digest for the WebView2 SDK" }
+            }
+            val dir = folder.get().asFile.apply { mkdirs() }
+            val core = "Microsoft.Web.WebView2.Core.dll"
+            val forms = "Microsoft.Web.WebView2.WinForms.dll"
+            ZipFile(archive).use { zip ->
+                for (path in listOf("lib/net462/$core", "lib/net462/$forms", "build/native/$arch/WebView2Loader.dll", "LICENSE.txt")) {
+                    zip.getInputStream(zip.getEntry(path)).use { input ->
+                        dir.resolve(path.substringAfterLast('/')).outputStream().use { input.copyTo(it) }
+                    }
+                }
+            }
+            val csc = File(System.getenv("SystemRoot"), "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+            val compiler = ProcessBuilder(
+                csc.absolutePath, "/nologo", "/target:winexe", "/optimize+", "/out:LuciWeb.exe",
+                "/reference:$core", "/reference:$forms", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+                source.asFile.absolutePath,
+            ).directory(dir).inheritIO().start()
+            check(compiler.waitFor() == 0) { "Could not build the WebView2 host" }
+        }
+    }
+    tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(luciWeb) }
+}
 
 compose.desktop {
     application {

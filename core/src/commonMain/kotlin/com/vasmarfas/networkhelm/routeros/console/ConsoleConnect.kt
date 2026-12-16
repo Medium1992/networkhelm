@@ -59,7 +59,7 @@ suspend fun connectRouterOsConsole(
     val version = first.version
     val order = if (version != null && version < SERIALIZING && dialects == Dialect.entries) dialects.asReversed() else dialects
     for ((index, dialect) in order.withIndex()) {
-        val client = ConsoleClient(size = consoles, dialect = dialect, encoding = encoding, alive = { ssh.connected }, first = first.takeIf { index == 0 }, open = open)
+        val client = ConsoleClient(size = consoles, dialect = dialect, encoding = encoding, alive = { ssh.connected }, first = first.takeIf { index == 0 }, shortPages = ssh.macTransport, open = open)
         val session = try {
             val detected = when {
                 dialect == Dialect.Serialize -> deviceAtOnce(client, user, encoding)
@@ -98,7 +98,7 @@ internal fun knownRouterOs(
     native: NativeSide? = null,
     consoles: Int = CONSOLES,
 ): RouterOsSession {
-    val client = ConsoleClient(size = consoles, dialect = dialect, encoding = encoding, alive = { ssh.connected }, open = { ssh.shell("xterm-256color", CONSOLE_COLUMNS, CONSOLE_ROWS) })
+    val client = ConsoleClient(size = consoles, dialect = dialect, encoding = encoding, alive = { ssh.connected }, shortPages = ssh.macTransport, open = { ssh.shell("xterm-256color", CONSOLE_COLUMNS, CONSOLE_ROWS) })
     if (native?.sessionPort != null) scope.launch { client.keep() }
     return RouterOsSession(client, device, capabilities(device, dialect), ConsoleFilesSsh(ssh, ConsoleFiles(client, dialect, encoding)), schemaCache, scope = scope, web = web, native = native)
 }
@@ -201,7 +201,16 @@ private suspend fun classicDevice6(client: ConsoleClient, user: String, encoding
     }
 
     return try {
-        val lines = ask(":put [/system resource get]; :put [/system identity get name]; :put [/system license get]")?.lines() ?: return null
+        val login = quoted(user.substringBefore('+'), encoding)
+        val facts = ":put [/system resource get]; :put [/system identity get name]; :put [/system license get]"
+        val installed = ":foreach i in=[/system package find where disabled=no] do={:put [/system package get \$i name]}"
+        val batch = ask(
+            "{\r" + facts.replace("; ", "\r") + "\r" +
+                ":local g [/user get [find name=$login] group]\r" +
+                ":put [/user group get [find name=\$g] policy]\r" +
+                installed.replace("do={", "do={\r") + "\r}"
+        )?.lines()?.takeIf { it.size >= 5 }
+        val lines = batch?.take(3) ?: ask(facts)?.lines() ?: return null
         if (lines.size != 3 || lines[1].isBlank()) return null
         val resource = pairs(lines[0]).singleOrNull() ?: return null
         val version = resource["version"] ?: return null
@@ -211,14 +220,15 @@ private suspend fun classicDevice6(client: ConsoleClient, user: String, encoding
         val license = pairs(lines[2]).singleOrNull() ?: return null
         val id = license["software-id"]?.ifBlank { null } ?: license["system-id"] ?: return null
         if (id.isBlank() || id.any { it.isWhitespace() }) return null
-        val packages = ask(":foreach i in=[/system package find where disabled=no] do={:put [/system package get \$i name]}")?.lines() ?: return null
+        val packages = batch?.drop(4) ?: ask(installed)?.lines() ?: return null
         val name = Regex("[A-Za-z0-9._-]+")
         if (!packages.all(name::matches)) return null
-        val login = quoted(user.substringBefore('+'), encoding)
-        val group = ask(":put [/user get [find name=$login] group]")
-            ?: ask(":put [/user active get ([find name=$login]->0) group]") ?: return null
-        if ('\n' in group) return null
-        val policy = ask(":put [/user group get [find name=${quoted(group, encoding)}] policy]")?.split(';') ?: return null
+        val policy = if (batch != null) batch[3].split(';') else {
+            val group = ask(":put [/user get [find name=$login] group]")
+                ?: ask(":put [/user active get ([find name=$login]->0) group]") ?: return null
+            if ('\n' in group) return null
+            ask(":put [/user group get [find name=${quoted(group, encoding)}] policy]")?.split(';') ?: return null
+        }
         if (!policy.all { name.matches(it.removePrefix("!")) }) return null
         val rights = policy.filterNot { it.startsWith("!") }.toSet()
         if (rights.isEmpty()) return null

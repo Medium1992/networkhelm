@@ -58,9 +58,16 @@ class RpcdUci(private val ubus: Ubus, private val open: (suspend () -> String)? 
         val values = try {
             call("get", "config" to JsonPrimitive(config))
         } catch (e: UbusException) {
-            // to a login over /ubus rpcd denies every config its ACL does not name, one that does not exist as well
             if (open != null || e.status != UbusStatus.PERMISSION_DENIED) throw e
-            throw UbusException(UbusStatus.NOT_FOUND, "the login may not read the config $config")
+            // rpcd checks the ACL before opening the file, even for an absent package
+            val listed = try {
+                configs()
+            } catch (list: UbusException) {
+                if (list.status !in listOf(UbusStatus.PERMISSION_DENIED, UbusStatus.METHOD_NOT_FOUND, UbusStatus.NOT_SUPPORTED)) throw list
+                null
+            }
+            if (listed != null && config !in listed) throw UbusException(UbusStatus.NOT_FOUND)
+            throw UbusException(UbusStatus.PERMISSION_DENIED, "rpcd denied read access to UCI config $config. Check the login ACL and sign in again.")
         }["values"]?.jsonObject.orEmpty()
         return values.values.map { it.jsonObject }.sortedBy { it[".index"]?.jsonPrimitive?.intOrNull }.map { section ->
             val own = section.filterKeys { !it.startsWith(".") }

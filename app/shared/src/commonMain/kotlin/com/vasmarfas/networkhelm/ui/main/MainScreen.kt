@@ -77,6 +77,7 @@ import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.Box
 import com.composables.icons.lucide.ChartLine
 import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.ChevronLeft
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.EllipsisVertical
@@ -105,6 +106,7 @@ import com.composeunstyled.Text
 import com.composeunstyled.UnstyledDropdownMenu
 import com.composeunstyled.UnstyledIcon
 import com.vasmarfas.networkhelm.LocalToolContent
+import com.vasmarfas.networkhelm.app.LocalAppSettings
 import com.vasmarfas.networkhelm.app.LocalSettings
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.DeviceInfo
@@ -192,7 +194,10 @@ import networkhelm.app.shared.generated.resources.main_apply
 import networkhelm.app.shared.generated.resources.main_back
 import networkhelm.app.shared.generated.resources.main_close_all
 import networkhelm.app.shared.generated.resources.main_close_all_windows
+import networkhelm.app.shared.generated.resources.main_collapse_menu
 import networkhelm.app.shared.generated.resources.main_connections
+import networkhelm.app.shared.generated.resources.main_expand_menu
+import networkhelm.app.shared.generated.resources.openwrt_panels
 import networkhelm.app.shared.generated.resources.main_disconnect
 import networkhelm.app.shared.generated.resources.main_journal
 import networkhelm.app.shared.generated.resources.main_journal_hint
@@ -349,6 +354,22 @@ fun MainScreen(
 
     val search = remember { FocusRequester() }
     val compact = LocalCompact.current
+    val store = LocalAppSettings.current
+    val collapsed = !compact && store != null && LocalSettings.current.menuCollapsed
+    var focusMenu by remember { mutableStateOf(false) }
+    fun collapse(narrow: Boolean) {
+        scope.launch { store?.arrange { it.copy(menuCollapsed = narrow) } }
+    }
+    fun findMenu() {
+        if (collapsed) collapse(false)
+        focusMenu = true
+    }
+    LaunchedEffect(focusMenu, collapsed, compact) {
+        if (focusMenu && !collapsed) {
+            focusMenu = false
+            if (!compact) search.requestFocus()
+        }
+    }
     val shortcut: (KeyEvent) -> Boolean = { event ->
         if (event.type != KeyEventType.KeyDown || event.key != Key.F) {
             false
@@ -356,7 +377,7 @@ fun MainScreen(
             // AltGr comes as Ctrl with Alt, and with it the key is a character of the layout
             when {
                 (event.isCtrlPressed && !event.isAltPressed || event.isMetaPressed) && event.isShiftPressed -> true.also { onSearch() }
-                event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !compact -> true.also { search.requestFocus() }
+                event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !compact -> true.also { findMenu() }
                 else -> false
             }
         }
@@ -437,7 +458,13 @@ fun MainScreen(
                         val book = fold?.takeIf { it.vertical }?.let { with(density) { (it.bounds.left - origin.x).toDp() to (it.bounds.right - origin.x).toDp() } }
                             ?.takeIf { (left, right) -> left >= menu && width - right >= FOLD_WINDOWS }
                         Row(Modifier.weight(1f).fillMaxWidth()) {
-                            LeftMenu(tab, search, Modifier.width(book?.first ?: menu).fillMaxHeight().testTag("left-menu"))
+                            val narrow = collapsed && book == null
+                            LeftMenu(
+                                tab, search, Modifier.width(if (narrow) 48.dp else book?.first ?: menu).fillMaxHeight().testTag("left-menu"),
+                                collapsed = narrow,
+                                onCollapse = if (book == null && store != null) ::collapse else null,
+                                onSearch = ::findMenu,
+                            )
                             if (book != null) Spacer(Modifier.width(book.second - book.first))
                             windows(Modifier.weight(1f).fillMaxHeight())
                         }
@@ -486,6 +513,11 @@ private enum class Naming { New, Copy, Rename }
 
 @Composable
 private fun WindowContent(tab: RouterTab, window: WindowState, onSecure: (suspend () -> Unit)?) {
+    OpenWrtWindow(tab, window) { NativeWindowContent(tab, window, onSecure) }
+}
+
+@Composable
+private fun NativeWindowContent(tab: RouterTab, window: WindowState, onSecure: (suspend () -> Unit)?) {
     val close = { tab.workspace.close(window) }
     tab.specs[window.id]?.let { spec ->
         LaunchedEffect(spec) { tab.expand(spec) }
@@ -918,14 +950,51 @@ private fun InitialInterfaces(tab: RouterTab, text: String) {
     }
 }
 
+internal fun withServicePages(menu: List<MenuEntry>, paths: List<String>): List<MenuEntry> {
+    val services = listOf("MagiTrickle", "Mihomo").mapNotNull { title ->
+        val page = "admin/services/${title.lowercase()}"
+        if (page in paths) MenuEntry(title, page = page) else null
+    }
+    if (services.isEmpty()) return menu
+    fun managed(entry: MenuEntry) = services.any { it.page == entry.page || it.title.equals(entry.title, ignoreCase = true) }
+    val current = menu.firstOrNull { it.title == "Services" && it.items.isNotEmpty() }
+    val items = current?.items.orEmpty().filterNot(::managed) + services
+    val group = MenuEntry("Services", items = items, icon = current?.icon)
+    val kept = menu.filterNot(::managed)
+    return if (current == null) kept + group else kept.map { if (it === current) group else it }
+}
+
 @Composable
-private fun LeftMenu(tab: RouterTab, search: FocusRequester, modifier: Modifier) {
+private fun LeftMenu(
+    tab: RouterTab,
+    search: FocusRequester,
+    modifier: Modifier,
+    collapsed: Boolean = false,
+    onCollapse: ((Boolean) -> Unit)? = null,
+    onSearch: () -> Unit = {},
+) {
     val palette = Theme.palette
     val query = remember { TextFieldState() }
-    val text = query.text.toString().trim()
-    val band = palette.band?.takeIf { Theme.classic && !LocalCompact.current }
+    val text = if (collapsed) "" else query.text.toString().trim()
+    val band = palette.band?.takeIf { Theme.classic && !LocalCompact.current && !collapsed }
     val terminal = LocalTerminal.current != null && tab.session.terminalSession != null
-    val menu = tab.menu?.filter { it.window != "terminal" || terminal }?.filter { it.window != "tunnels" || tab.session.ssh?.canForward == true && tcpListening }
+    val pages = tab.panels?.pages.orEmpty()
+    val panels = if (pages.isEmpty()) emptyList() else {
+        val title = stringResource(Res.string.openwrt_panels)
+        remember(title, pages) {
+            val counts = pages.groupingBy { it.title }.eachCount()
+            val items = pages.sortedBy { it.path }.map { page ->
+                val parent = page.path.substringBeforeLast('/').substringAfterLast('/')
+                val label = if (counts[page.title] == 1) page.title else "$parent / ${page.title}"
+                MenuEntry(label, page = page.path)
+            }
+            listOf(MenuEntry(title, items = items))
+        }
+    }
+    val entries = remember(tab.menu, pages) {
+        tab.menu?.let { items -> withServicePages(items, pages.map { it.path }) }
+    }
+    val menu = entries?.filter { it.window != "terminal" || terminal }?.filter { it.window != "tunnels" || tab.session.ssh?.canForward == true && tcpListening }?.plus(panels)
     val typed = remember(text) { consolePath(text) }
     val deeper by produceState<Pair<String, MenuEntry>?>(null, typed) {
         value = null
@@ -946,33 +1015,41 @@ private fun LeftMenu(tab: RouterTab, search: FocusRequester, modifier: Modifier)
     val browser = LocalUriHandler.current
     val open: (MenuEntry) -> Unit = { entry ->
         val page = entry.page
-        if (page != null) browser.openUri(tab.webPage(page)) else tab.open(entry)
+        if (page != null && tab.panels == null) tab.webPage(page).takeIf { it.isNotEmpty() }?.let(browser::openUri) else tab.open(entry)
     }
     Row(modifier) {
         if (band != null) Band(band)
         Column(Modifier.weight(1f).fillMaxHeight().background(palette.raised).padding(vertical = 6.dp)) {
-            TextField(
-                query,
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp).focusRequester(search).testTag("menu-search").onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.key) {
-                        Key.DirectionDown -> selected = results.getOrNull((chosen() + 1).coerceAtMost(results.lastIndex))
-                        Key.DirectionUp -> selected = results.getOrNull((chosen() - 1).coerceAtLeast(0))
-                        Key.Enter, Key.NumPadEnter -> open((results.getOrNull(chosen()) ?: return@onPreviewKeyEvent false).second)
-                        Key.Escape -> if (text.isEmpty()) return@onPreviewKeyEvent false else query.clearText()
-                        else -> return@onPreviewKeyEvent false
-                    }
-                    true
-                },
-                // Alt+F reaches the field only beside the workspace, so a narrow window does not name it
-                placeholder = stringResource(Res.string.main_search) + if (LocalCompact.current) "" else "  Alt+F",
-            )
+            if (collapsed) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(Lucide.ChevronRight, stringResource(Res.string.main_expand_menu), { onCollapse?.invoke(false) }, Modifier.testTag("menu-expand"))
+                    IconButton(Lucide.Search, stringResource(Res.string.main_search), onSearch, Modifier.testTag("menu-find"))
+                }
+            } else Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextField(
+                    query,
+                    Modifier.weight(1f).focusRequester(search).testTag("menu-search").onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionDown -> selected = results.getOrNull((chosen() + 1).coerceAtMost(results.lastIndex))
+                            Key.DirectionUp -> selected = results.getOrNull((chosen() - 1).coerceAtLeast(0))
+                            Key.Enter, Key.NumPadEnter -> open((results.getOrNull(chosen()) ?: return@onPreviewKeyEvent false).second)
+                            Key.Escape -> if (text.isEmpty()) return@onPreviewKeyEvent false else query.clearText()
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        true
+                    },
+                    // Alt+F reaches the field only beside the workspace, so a narrow window does not name it
+                    placeholder = stringResource(Res.string.main_search) + if (LocalCompact.current) "" else "  Alt+F",
+                )
+                if (onCollapse != null) IconButton(Lucide.ChevronLeft, stringResource(Res.string.main_collapse_menu), { onCollapse(true) }, Modifier.testTag("menu-collapse"))
+            }
             Spacer(Modifier.height(6.dp))
             val stage = tab.stage
             if (menu == null) {
-                Text(stage?.let { stageText(it) } ?: stringResource(Res.string.window_loading), Modifier.padding(horizontal = 12.dp).testTag("stage"), color = palette.muted, style = Theme.type.small)
+                if (!collapsed) Text(stage?.let { stageText(it) } ?: stringResource(Res.string.window_loading), Modifier.padding(horizontal = 12.dp).testTag("stage"), color = palette.muted, style = Theme.type.small)
                 stage?.let(::stageShare)?.let { Meter(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) }
-                if (tab.session.device.platform == Platform.RouterOs) InitialInterfaces(tab, text)
+                if (!collapsed && tab.session.device.platform == Platform.RouterOs) InitialInterfaces(tab, text)
                 return@Column
             }
             ScrollArea(Modifier.weight(1f)) {
@@ -983,12 +1060,12 @@ private fun LeftMenu(tab: RouterTab, search: FocusRequester, modifier: Modifier)
                     }
                 } else {
                     for (entry in menu) key(entry.title, entry.path, entry.window) {
-                        MenuItem(entry, tab.session.device, open)
+                        MenuItem(entry, tab.session.device, open, collapsed)
                     }
                 }
             }
             if (stage != null) {
-                Text(stageText(stage), Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).testTag("stage"), color = palette.muted, style = Theme.type.small, maxLines = 1)
+                if (!collapsed) Text(stageText(stage), Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).testTag("stage"), color = palette.muted, style = Theme.type.small, maxLines = 1)
                 stageShare(stage)?.let { Meter(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) }
             }
         }
@@ -1105,14 +1182,14 @@ private fun locked(device: DeviceInfo, entry: MenuEntry): String? {
 }
 
 @Composable
-private fun MenuItem(entry: MenuEntry, device: DeviceInfo, open: (MenuEntry) -> Unit) {
+private fun MenuItem(entry: MenuEntry, device: DeviceInfo, open: (MenuEntry) -> Unit, collapsed: Boolean) {
     if (entry.items.isEmpty()) {
-        MenuRow(entry.title, false, icon = menuIcon(entry.icon ?: entry.title), locked = locked(device, entry)) { open(entry) }
+        MenuRow(entry.title, false, icon = menuIcon(entry.icon ?: entry.title), locked = locked(device, entry), collapsed = collapsed) { open(entry) }
         return
     }
     val palette = Theme.palette
     // a group left open in the menu of a phone would come back as an open menu in a wide window
-    val inline = LocalCompact.current || LocalSettings.current.menuBelow
+    val inline = !collapsed && (LocalCompact.current || LocalSettings.current.menuBelow)
     var expanded by remember(inline) { mutableStateOf(false) }
     if (inline) {
         MenuRow(entry.title, true, active = expanded, icon = menuIcon(entry.icon ?: entry.title), open = expanded) { expanded = !expanded }
@@ -1142,13 +1219,27 @@ private fun MenuItem(entry: MenuEntry, device: DeviceInfo, open: (MenuEntry) -> 
                 }
             }
         },
-        anchor = { MenuRow(entry.title, true, active = expanded, icon = menuIcon(entry.icon ?: entry.title)) { expanded = true } },
+        anchor = { MenuRow(entry.title, true, active = expanded, icon = menuIcon(entry.icon ?: entry.title), collapsed = collapsed) { expanded = true } },
     )
 }
 
 @Composable
-private fun MenuRow(title: String, group: Boolean, active: Boolean = false, inner: Boolean = false, highlight: String = "", icon: ThemeIcon? = null, locked: String? = null, open: Boolean = false, onClick: () -> Unit) {
+private fun MenuRow(title: String, group: Boolean, active: Boolean = false, inner: Boolean = false, highlight: String = "", icon: ThemeIcon? = null, locked: String? = null, open: Boolean = false, collapsed: Boolean = false, onClick: () -> Unit) {
     val palette = Theme.palette
+    if (collapsed && icon != null) {
+        Hint(if (locked == null) title else "$title\n$locked") {
+            Box(
+                Modifier.fillMaxWidth().height(menuTarget ?: maxOf(32.dp, Theme.metrics.menuItem)).testTag("menu-icon-$title")
+                    .background(if (active) palette.selection else palette.raised).clickable(onClick = onClick).hand(),
+                contentAlignment = Alignment.Center,
+            ) {
+                UnstyledIcon(icon.vector, title, Modifier.size(Theme.metrics.icon), tint = if (locked != null) palette.muted else palette.tintOf(icon) ?: palette.text)
+                if (group) UnstyledIcon(Lucide.ChevronRight, null, Modifier.align(Alignment.CenterEnd).size(12.dp), tint = palette.muted)
+                if (locked != null) UnstyledIcon(Lucide.Lock, locked, Modifier.align(Alignment.BottomEnd).size(12.dp), tint = palette.muted)
+            }
+        }
+        return
+    }
     val divider = if (Theme.classic) Modifier.drawBehind { drawLine(palette.divider ?: palette.line, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1.dp.toPx()) } else Modifier
     val pill = if (Theme.material) Modifier.background(palette.raised).padding(horizontal = 8.dp).clip(RoundedCornerShape(50)) else Modifier
     Hint(locked.orEmpty(), enabled = locked != null) {

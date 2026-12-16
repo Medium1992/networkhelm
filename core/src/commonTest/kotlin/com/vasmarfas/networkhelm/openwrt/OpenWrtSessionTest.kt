@@ -55,13 +55,42 @@ class OpenWrtSessionTest {
         val session = session(
             Router { call ->
                 asked += call
-                """{"values":{}}"""
+                """{"configs":["network","firewall"]}"""
             },
         )
         assertTrue(session.has(MenuPath.parse("network/interface")))
-        assertEquals(listOf("uci get"), asked)
+        assertTrue(session.has(MenuPath.parse("firewall/rule")))
+        for (missing in listOf("ddns", "mixomo", "sqm", "luci_statistics", "ip")) assertFalse(session.has(MenuPath.parse(missing)))
+        assertEquals(listOf("uci configs"), asked)
         assertFalse(session.has(MenuPath.parse("network/interface/lan")))
         assertFalse(session(Router { throw UbusException(UbusStatus.NOT_FOUND) }).has(MenuPath.parse("mwan3/rule")))
+    }
+
+    @Test
+    fun unsupportedRadioValidationStillGivesEditableWifiProperties() = runTest {
+        val session = session(Router { call ->
+            when (call) {
+                "network.wireless get_validate" -> throw UbusException(UbusStatus.INVALID_ARGUMENT)
+                "uci get" -> """{"values":{
+                    "radio0":{".type":"wifi-device",".name":"radio0","channel":"36"},
+                    "ap":{".type":"wifi-iface",".name":"ap","device":"radio0","ssid":"test","key":"test"}}}"""
+                else -> "{}"
+            }
+        })
+        val radio = session.describe(MenuPath.parse("wireless/wifi-device")).arguments
+        assertTrue(radio.any { it.name == "channel" })
+        val ap = session.describe(MenuPath.parse("wireless/wifi-iface")).arguments
+        assertEquals(listOf("radio0"), ap.single { it.name == "device" }.choices)
+        assertEquals(ValueType.Secret, ap.single { it.name == "key" }.type)
+    }
+
+    @Test
+    fun aLoginWithoutTheConfigListCanStillOpenKnownMenus() = runTest {
+        val session = session(Router { call ->
+            if (call == "uci configs") throw UbusException(UbusStatus.PERMISSION_DENIED)
+            """{"values":{}}"""
+        })
+        assertTrue(session.has(MenuPath.parse("network/interface")))
     }
 
     @Test

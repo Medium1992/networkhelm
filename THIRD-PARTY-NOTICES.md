@@ -40,6 +40,7 @@ The text of the license is in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)
 | Jetty ALPN API (`org.eclipse.jetty.alpn:alpn-api`, Apache-2.0 chosen of Apache-2.0 or EPL-1.0), pulled in by the Ktor Netty engine | Copyright (c) 1995-2015 Mort Bay Consulting Pty. Ltd. |
 | Skiko (`org.jetbrains.skiko:skiko-awt` and its platform runtime), the desktop graphics bindings | JetBrains s.r.o. |
 | JNA and jna-platform, pulled in by FileKit for the file dialogs of the desktop and by Jewel, and on the desktop and Android by the libsodium bindings (Apache-2.0 chosen of Apache-2.0 or LGPL-2.1) | Java Native Access contributors |
+| Microsoft Edge WebView2 SDK 1.0.3537.50, Windows loader and .NET bindings (BSD-3-Clause, see luci/LICENSE.txt in the Windows distribution) | Microsoft Corporation |
 | Jewel (`org.jetbrains.jewel:jewel-decorated-window` with `jewel-int-ui-standalone`, `jewel-ui` and `jewel-foundation`), the title bar of the desktop windows | JetBrains s.r.o. |
 | IntelliJ Platform icons (`com.jetbrains.intellij.platform:icons-api`, `icons-impl`, `icons-api-rendering`), pulled in by Jewel | JetBrains s.r.o. |
 | JetBrains Runtime API (`org.jetbrains.runtime:jbr-api`), pulled in by Jewel for the custom title bar | JetBrains s.r.o. |

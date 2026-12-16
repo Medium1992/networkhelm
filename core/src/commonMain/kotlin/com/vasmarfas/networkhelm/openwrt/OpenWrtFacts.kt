@@ -47,16 +47,21 @@ class OpenWrtFacts(
 suspend fun readFacts(ubus: Ubus, ssh: SshSession?, listed: Set<String>? = null): OpenWrtFacts = coroutineScope {
     val objects = listed ?: ubus.objects()
     val empty = JsonObject(emptyMap())
-    val boardJson = async { readFile(ubus, objects, ssh, BOARD) }
-    val packages = async { installedPackages(ubus, objects) { readFile(ubus, objects, ssh, it) } }
-    val apps = async { listFiles(ubus, objects, ssh, MENUS).filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }.toSet() }
-    val writable = async {
-        ssh != null || ubus.call("session", "access", JsonObject(mapOf("scope" to JsonPrimitive("uci"), "object" to JsonPrimitive("network"), "function" to JsonPrimitive("write"))))["access"]
-            ?.jsonPrimitive?.booleanOrNull == true
+    fun <T> optional(fallback: T, read: suspend () -> T) = async {
+        try {
+            read()
+        } catch (e: UbusException) {
+            if (e.status != UbusStatus.PERMISSION_DENIED && e.status != UbusStatus.METHOD_NOT_FOUND && e.status != UbusStatus.NOT_FOUND) throw e
+            fallback
+        }
     }
+    val boardJson = optional<String?>(null) { readFile(ubus, objects, ssh, BOARD) }
+    val packages = optional<Map<String, String>>(emptyMap()) { installedPackages(ubus, objects) { readFile(ubus, objects, ssh, it) } }
+    val apps = optional<Set<String>>(emptySet()) { listFiles(ubus, objects, ssh, MENUS).filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }.toSet() }
+    val writable = async { ssh != null || ubus.canWriteConfig("network") }
     val tools = async { ssh?.exec("for t in $TOOLS; do command -v \$t >/dev/null 2>&1 && echo \$t; done")?.output.orEmpty().lines().filter { it.isNotBlank() }.toSet() }
     val board = async { ubus.call("system", "board") }
-    val features = async { if ("luci" in objects) ubus.call("luci", "getFeatures") else empty }
+    val features = optional(empty) { if ("luci" in objects) ubus.call("luci", "getFeatures") else empty }
     OpenWrtFacts(
         board = board.await(),
         features = features.await(),
@@ -68,6 +73,17 @@ suspend fun readFacts(ubus: Ubus, ssh: SshSession?, listed: Set<String>? = null)
         tools = tools.await(),
         versions = packages.await(),
     )
+}
+
+internal suspend fun Ubus.canWriteConfig(config: String): Boolean {
+    if (this is HttpUbus) writeAccess(config)?.let { return it }
+    val args = mapOf("scope" to JsonPrimitive("uci"), "object" to JsonPrimitive(config), "function" to JsonPrimitive("write"))
+    return try {
+        call("session", "access", JsonObject(args))["access"]?.jsonPrimitive?.booleanOrNull == true
+    } catch (e: UbusException) {
+        if (e.status != UbusStatus.PERMISSION_DENIED && e.status != UbusStatus.METHOD_NOT_FOUND && e.status != UbusStatus.NOT_FOUND) throw e
+        false
+    }
 }
 
 internal suspend fun readFile(ubus: Ubus, objects: Set<String>, ssh: SshSession?, path: String, maxBytes: Int? = null): String? {

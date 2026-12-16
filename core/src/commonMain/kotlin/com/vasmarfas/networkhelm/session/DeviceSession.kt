@@ -11,6 +11,7 @@ import com.vasmarfas.networkhelm.model.LinkState
 import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
+import com.vasmarfas.networkhelm.openwrt.OpenWrtPanels
 import com.vasmarfas.networkhelm.packs.NativeMenu
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.ssh.SftpClient
@@ -83,6 +84,8 @@ interface DeviceSession {
     suspend fun packs(store: TextStore? = null): List<Pack> = emptyList()
 
     suspend fun nativeMenu(): NativeMenu? = null
+
+    suspend fun openWrtPanels(): OpenWrtPanels? = null
 
     // what the host itself runs for an edit where that is not the command line of the platform or needs what the session knows, as the
     // package manager of a Linux host or the address of an API. Empty where the edit has no command to copy

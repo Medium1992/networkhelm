@@ -24,9 +24,13 @@ class UciTest {
     }
 
     @Test
-    fun aConfigTheLoginMayNotReadIsNotThereToIt() = runTest {
+    fun rpcdDistinguishesMissingPackagesFromDeniedConfigs() = runTest {
+        var listable = true
         val ubus = object : Ubus {
-            override suspend fun call(obj: String, method: String, args: JsonObject): JsonObject = throw UbusException(UbusStatus.PERMISSION_DENIED)
+            override suspend fun call(obj: String, method: String, args: JsonObject): JsonObject {
+                if (method == "configs" && listable) return JsonObject(mapOf("configs" to JsonArray(listOf(JsonPrimitive("snmpd")))))
+                throw UbusException(UbusStatus.PERMISSION_DENIED)
+            }
 
             override suspend fun objects() = setOf("uci")
 
@@ -34,7 +38,13 @@ class UciTest {
 
             override fun subscribe(obj: String): Flow<JsonObject> = emptyFlow()
         }
-        assertEquals(UbusStatus.NOT_FOUND, assertFailsWith<UbusException> { RpcdUci(ubus).sections("sqm") }.status)
+        val uci = RpcdUci(ubus)
+        assertEquals(UbusStatus.NOT_FOUND, assertFailsWith<UbusException> { uci.sections("sqm") }.status)
+        val denied = assertFailsWith<UbusException> { uci.sections("snmpd") }
+        assertEquals(UbusStatus.PERMISSION_DENIED, denied.status)
+        assertTrue(denied.message.orEmpty().contains("snmpd"))
+        listable = false
+        assertEquals(UbusStatus.PERMISSION_DENIED, assertFailsWith<UbusException> { uci.sections("openssl") }.status)
         assertEquals(UbusStatus.PERMISSION_DENIED, assertFailsWith<UbusException> { RpcdUci(ubus).set("sqm", "eth1", mapOf("enabled" to "1"), emptyMap()) }.status)
     }
 

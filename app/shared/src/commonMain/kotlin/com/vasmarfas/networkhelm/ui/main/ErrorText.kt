@@ -356,6 +356,7 @@ import networkhelm.app.shared.generated.resources.error_openwrt_startup
 import networkhelm.app.shared.generated.resources.error_openwrt_time
 import networkhelm.app.shared.generated.resources.error_openwrt_time_of_day
 import networkhelm.app.shared.generated.resources.error_openwrt_ubus_size
+import networkhelm.app.shared.generated.resources.error_openwrt_uci_read
 import networkhelm.app.shared.generated.resources.error_openwrt_unreadable
 import networkhelm.app.shared.generated.resources.error_openwrt_weekday
 import networkhelm.app.shared.generated.resources.error_opnsense_answer
@@ -708,6 +709,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "no interface reaches gateway %1\$s" to Res.string.error_openwrt_gateway_unreached,
     "a route the router holds by itself is not changed here" to Res.string.error_openwrt_own_route,
     "no interface stands on %1\$s" to Res.string.error_openwrt_no_interface_on,
+    "rpcd denied read access to UCI config %1\$s. Check the login ACL and sign in again." to Res.string.error_openwrt_uci_read,
     "%1\$s is no IPv6 address and no interface" to Res.string.error_openwrt_not_ipv6,
     "%1\$s has no %2\$s here" to Res.string.error_openwrt_no_command,
     "%1\$s is not a rate such as 85M" to Res.string.error_openwrt_rate,

@@ -67,6 +67,7 @@ class ConsoleClient internal constructor(
     private val encoding: ApiEncoding = ApiEncoding.Utf8,
     private val alive: () -> Boolean = { true },
     first: ConsoleTerminal? = null,
+    shortPages: Boolean = false,
     private val open: suspend () -> ShellChannel,
 ) : RouterOsClient {
     private val slots = Channel<ConsoleTerminal?>(size, onUndeliveredElement = ::returned).also { pool ->
@@ -85,10 +86,10 @@ class ConsoleClient internal constructor(
     // a settings menu has no rows to find
     private val refused = MutableStateFlow(
         if (dialect == Dialect.Classic) {
-            listOf("/system resource", "/system identity", "/system license", "/system device-mode").associateWith { setOf(FIND) }
+            listOf("/system resource", "/system identity", "/system clock", "/system license", "/system device-mode", "/system package update", "/ip dns").associateWith { setOf(FIND) }
         } else emptyMap(),
     )
-    private val tables = BigTables()
+    private val tables = BigTables(earlyPreview = dialect == Dialect.Classic, shortPages = shortPages && dialect == Dialect.Classic)
     private val link = MutableStateFlow(LinkState.Up)
     private val expired = MutableStateFlow(first?.expired == true)
 
@@ -175,6 +176,7 @@ class ConsoleClient internal constructor(
 
     private suspend fun read(words: List<String>, progress: TableProgress?): ApiResult {
         val call = translate(words)
+        if (dialect == Dialect.Classic && (call.menu == "/ip service" || call.menu == "/system package")) return whole(words)
         val menu = call.menu?.takeIf { call.reply != Reply.Count && portionable(it) }
         return tables.read(words, menu, progress, { whole(it) }, { whole(words, heavy = true).rows }) { part -> whole(words, part).rows.takeIf { portionable(menu.orEmpty()) } }
     }

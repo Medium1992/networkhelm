@@ -11,6 +11,7 @@ import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.openwrt.OpenWrtLogin
+import com.vasmarfas.networkhelm.openwrt.OpenWrtPanels
 import com.vasmarfas.networkhelm.packs.NativeMenu
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.routeros.RouterOsLogin
@@ -298,6 +299,10 @@ class RemoteDeviceSession internal constructor(private val client: GatewayClient
     override suspend fun packs(store: TextStore?) = client.call(Request.Packs(session), ListSerializer(Pack.serializer()))
 
     override suspend fun nativeMenu() = client.call(Request.Native(session), NativeMenu.serializer().nullable)
+
+    override suspend fun openWrtPanels() = if (client.offers.openWrtPanels) {
+        client.call(Request.Panels(session), OpenWrtPanels.serializer().nullable)
+    } else null
 
     override suspend fun words(store: TextStore?) = client.call(Request.Words(session), MapSerializer(String.serializer(), String.serializer()))
 

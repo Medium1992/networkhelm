@@ -46,6 +46,11 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
 
     override suspend fun describe(path: MenuPath): MenuSchema = shaped(delegate.describe(path), path, offer = true)
 
+    suspend fun tableSchema(path: MenuPath): MenuSchema {
+        val schema = delegate.describe(path)
+        return shaped(schema, path, offer = schema.kind != NodeKind.List)
+    }
+
     override suspend fun outline(path: MenuPath): MenuSchema = shaped(delegate.outline(path), path, offer = false)
 
     private suspend fun shaped(schema: MenuSchema, path: MenuPath, offer: Boolean): MenuSchema {

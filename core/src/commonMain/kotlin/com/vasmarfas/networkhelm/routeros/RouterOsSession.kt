@@ -321,8 +321,22 @@ class RouterOsSession(
             override suspend fun properties(path: MenuPath): List<String> = breather.taken { schema.properties(path) }
         }
         val known = uiKnownPaths(bundledMenu().items, bundled)
-        val inherited = if (natively) uiInheritedMirrors(entries, source, known, bundled) else emptyMap()
         val queries = if (natively) uiQueries(entries, facts) else emptyList()
+        val ready = currentCoroutineContext()[ReadyWindows]
+        if (ready != null && queries.isNotEmpty()) {
+            val tools = queries.filter { it.hidden && it.menu.firstOrNull() == "Container" }
+            if (tools.isNotEmpty()) {
+                val containers = entries.filter { it.name == "Container" }
+                val first = uiPacks(containers, source, known, natively, facts, bundled, tools = tools)
+                if (first.isNotEmpty()) {
+                    val alive = nativeWindows.alive(routerFirst(bundled, first) + tools)
+                    val shown = withQueries(alive, bundled)
+                    nativeWindows.keep(shown)
+                    ready.show(shown)
+                }
+            }
+        }
+        val inherited = if (natively) uiInheritedMirrors(entries, source, known, bundled) else emptyMap()
         (routerFirst(bundled, uiPacks(entries, source, known, natively, facts, bundled, tools = queries)) + queries).also {
             cache?.keep(name, encodeUiPacks(it))
             cache?.keep(mirrorsName, encodeUiMirrors(inherited))
@@ -642,7 +656,10 @@ class RouterOsSession(
         // a table that had more rows than its window shows is left to the console until it has fewer
         val shown = mirrors?.takeIf { sizes.value[menu]?.let { rows -> nativeWindows.mirror(path)?.most?.let { rows > it } } != true }
         val found = mirror?.let { mirrored(api, menu, it, words, progress) } ?: shown?.rows(path, filter, properties, console) { ids -> printed(api, path, ids) } ?: console()
-        if (properties == null && filter == null) sizes.update { it + (menu to found.size) }
+        if (properties == null && filter == null) {
+            sizes.update { it + (menu to found.size) }
+            if (inspect == null && progress != null) printing.observe(path, found)
+        }
         return found
     }
 
@@ -838,7 +855,7 @@ class RouterOsSession(
     }
 
     private companion object {
-        const val UI_PACKS = 45
+        const val UI_PACKS = 46
         const val WALK_REST = 4
         // the way the windows are checked: the verdicts kept before it changed are made again
         const val UI_VERDICTS = 2

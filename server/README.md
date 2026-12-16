@@ -242,6 +242,6 @@ The gateway page itself does not synchronise and has no synchronisation button. 
 
 ## Directly on an OpenWrt router
 
-An OpenWrt router with LuCI can serve the NetworkHelm page itself, without a gateway. Such a page reaches only that router, through `/ubus`. The package puts the page and the ACL file `/usr/share/rpcd/acl.d/networkhelm.json` on the router. That file gives root over `/ubus` what root has over SSH: every ubus object with its subscriptions, UCI and files. Without it the login gets only what the LuCI ACL allows.
+An OpenWrt router with LuCI can serve NetworkHelm without a gateway. The page reaches only that router through `/ubus`. The package installs the site, the ACL in `/usr/share/rpcd/acl.d/networkhelm.json` and the read-only module in `/usr/libexec/rpcd/networkhelm`. The group can read selected UCI configs, system information, LuCI menu files, MagiTrickle rules and Mihomo server lists. Other access depends on the login's rpcd groups.
 
 Installation, flash space and the limits of such a page: [app/webApp/README.md](../app/webApp/README.md#on-an-openwrt-router).

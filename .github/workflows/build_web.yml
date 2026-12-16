@@ -28,11 +28,8 @@ jobs:
 
       - uses: ./.github/actions/setup-build
 
-      # release the compiler heap before webpack minifies the JS fallback
-      - name: Build WebAssembly
-        env:
-          BINARYEN_CORES: '2'
-        run: sh tools/release/gradle.sh --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process :app:webApp:wasmJsBrowserDistribution
+      - name: Build WebAssembly and the OpenWrt package
+        uses: ./.github/actions/build-openwrt
 
       - name: Compile JavaScript
         run: sh tools/release/gradle.sh --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process :app:webApp:jsProductionExecutableCompileSync

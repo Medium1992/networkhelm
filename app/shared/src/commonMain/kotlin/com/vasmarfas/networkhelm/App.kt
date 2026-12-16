@@ -50,11 +50,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import com.composables.icons.lucide.ChevronLeft
+import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Network
 import com.composables.icons.lucide.Package
+import com.composables.icons.lucide.Server
+import com.composables.icons.lucide.SquareTerminal
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
 import com.vasmarfas.networkhelm.app.BackgroundTabs
@@ -131,9 +135,11 @@ import networkhelm.app.shared.generated.resources.fleet_title
 import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
 import networkhelm.app.shared.generated.resources.files_download
+import networkhelm.app.shared.generated.resources.main_collapse_connections
 import networkhelm.app.shared.generated.resources.main_connect_another
 import networkhelm.app.shared.generated.resources.main_connect_another_short
 import networkhelm.app.shared.generated.resources.main_download_client
+import networkhelm.app.shared.generated.resources.main_expand_connections
 import networkhelm.app.shared.generated.resources.main_tab_apart
 import networkhelm.app.shared.generated.resources.main_tab_rejoin
 import networkhelm.app.shared.generated.resources.main_web_version
@@ -481,29 +487,42 @@ private const val MEGABYTE = 1024L * 1024
 // the saved routers beside the windows, the tree of the connection screen with a filter of its own. The panel edits the list through a state
 // of its own, and a router it opens goes through the connection screen, as one picked there
 @Composable
-private fun Connections(shell: Shell, modifier: Modifier) {
+private fun Connections(shell: Shell, modifier: Modifier, collapsed: Boolean = false, onCollapse: ((Boolean) -> Unit)? = null) {
     val palette = Theme.palette
     val state = remember { ConnectState(shell.services, shell.saved, shell.scope, shell.questions) }
     var page by remember { mutableIntStateOf(0) }
-    Column(modifier.background(palette.surface).testTag("connections-panel")) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TabStrip(listOf(stringResource(Res.string.connect_hosts), stringResource(Res.string.snippets_title)), page, { page = it }, Modifier.weight(1f).testTag("connections-tabs"))
+    val panel = modifier.background(palette.surface).testTag("connections-panel")
+    if (collapsed && onCollapse != null) {
+        Column(panel.padding(top = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            IconButton(Lucide.ChevronRight, stringResource(Res.string.main_expand_connections), { onCollapse(false) }, Modifier.testTag("connections-expand"))
+            IconButton(Lucide.Server, stringResource(Res.string.connect_hosts), { page = 0; onCollapse(false) }, Modifier.testTag("connections-hosts"))
+            IconButton(Lucide.SquareTerminal, stringResource(Res.string.snippets_title), { page = 1; onCollapse(false) }, Modifier.testTag("connections-snippets"))
             IconButton(Lucide.Network, stringResource(Res.string.fleet_title), { shell.showFleet() }, Modifier.testTag("connections-fleet"))
             IconButton(Lucide.Package, stringResource(Res.string.versions_title), { shell.versionsShown = true }, Modifier.testTag("connections-versions"))
         }
-        if (page == 0) {
-            state.problem?.let { Text(problemText(it), Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = palette.danger, style = Theme.type.small) }
-            SavedTree(
-                shell.saved,
-                shell.tables,
-                state,
-                onOpen = { shell.pick(it, connect = true) },
-                onEdit = { shell.pick(it, connect = false) },
-                modifier = Modifier.weight(1f),
-                opened = { router -> (shell.routers + shell.apart).any { it.address == router.address && (it.login?.user ?: router.user) == router.user } },
-            )
-        } else {
-            ConnectionSnippets(shell, Modifier.weight(1f).fillMaxWidth())
+    }
+    Shown(!collapsed) {
+        Column(panel) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TabStrip(listOf(stringResource(Res.string.connect_hosts), stringResource(Res.string.snippets_title)), page, { page = it }, Modifier.weight(1f).testTag("connections-tabs"))
+                IconButton(Lucide.Network, stringResource(Res.string.fleet_title), { shell.showFleet() }, Modifier.testTag("connections-fleet"))
+                IconButton(Lucide.Package, stringResource(Res.string.versions_title), { shell.versionsShown = true }, Modifier.testTag("connections-versions"))
+                if (onCollapse != null) IconButton(Lucide.ChevronLeft, stringResource(Res.string.main_collapse_connections), { onCollapse(true) }, Modifier.testTag("connections-collapse"))
+            }
+            if (page == 0) {
+                state.problem?.let { Text(problemText(it), Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = palette.danger, style = Theme.type.small) }
+                SavedTree(
+                    shell.saved,
+                    shell.tables,
+                    state,
+                    onOpen = { shell.pick(it, connect = true) },
+                    onEdit = { shell.pick(it, connect = false) },
+                    modifier = Modifier.weight(1f),
+                    opened = { router -> (shell.routers + shell.apart).any { it.address == router.address && (it.login?.user ?: router.user) == router.user } },
+                )
+            } else {
+                ConnectionSnippets(shell, Modifier.weight(1f).fillMaxWidth())
+            }
         }
     }
 }
@@ -552,7 +571,11 @@ private fun DockedConnections(shell: Shell) {
     var dragged by remember { mutableStateOf<Dp?>(null) }
     val width = dragged ?: (shell.settings.current.connectionPanelWidth ?: 260f).dp
     val shown by rememberUpdatedState(width)
-    Connections(shell, Modifier.width(width).fillMaxHeight())
+    val collapsed = shell.settings.current.connectionPanelCollapsed
+    Connections(shell, Modifier.width(if (collapsed) 48.dp else width).fillMaxHeight(), collapsed) { narrow ->
+        ui.launch { shell.settings.arrange { it.copy(connectionPanelCollapsed = narrow) } }
+    }
+    if (collapsed) return
     Box(
         Modifier.width(5.dp).fillMaxHeight().pointerHoverIcon(resizeIcon(1, 0)).testTag("connections-edge").pointerInput(Unit) {
             detectHorizontalDragGestures(onDragEnd = { dragged?.let { kept -> ui.launch { shell.settings.arrange { it.copy(connectionPanelWidth = kept.value) } } } }) { change, drag ->

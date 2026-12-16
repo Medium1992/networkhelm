@@ -77,7 +77,7 @@ import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
 import networkhelm.app.shared.generated.resources.main_window_copy
 
-private val ResizeGrip = 6.dp
+internal val ResizeGrip = 6.dp
 private const val REVEAL_MILLIS = 150L
 
 @Composable

@@ -26,6 +26,8 @@ import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.NodeKind
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.closedBy
+import com.vasmarfas.networkhelm.openwrt.OpenWrtPanel
+import com.vasmarfas.networkhelm.openwrt.OpenWrtPanels
 import com.vasmarfas.networkhelm.openwrt.RouterOsLayer
 import com.vasmarfas.networkhelm.packs.DEFAULT_MENU_PRIO
 import com.vasmarfas.networkhelm.packs.Menu
@@ -46,6 +48,7 @@ import com.vasmarfas.networkhelm.packs.worded
 import com.vasmarfas.networkhelm.routeros.ReadyWindows
 import com.vasmarfas.networkhelm.routeros.RouterOsLogin
 import com.vasmarfas.networkhelm.routeros.RouterOsVersion
+import com.vasmarfas.networkhelm.routeros.cliValue
 import com.vasmarfas.networkhelm.routeros.schema.label
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.Stage
@@ -156,7 +159,11 @@ internal const val FILTERED_ROWS = "filtered-rows"
 internal fun PackLink.entry(element: String?, values: Map<String, String>, targetNames: Map<String, String> = emptyMap()): MenuEntry {
     val arguments = argument?.let { name -> element?.takeIf { it.isNotEmpty() }?.let { mapOf(name to it) } }.orEmpty()
     val start = autostart && !item && (argument == null || arguments.isNotEmpty()) && values.size == fill.size
-    return MenuEntry(title, path.ifEmpty { null }, window = window, arguments = arguments, fill = values, start = start, item = item, targetNames = targetNames)
+    val name = values["name"]
+    val filled = if (window == "terminal" && path == "container" && values["command"]?.startsWith("/container/shell ") == true &&
+        !name.isNullOrBlank() && !name.startsWith('*') && !name.all(Char::isDigit) && name.none(Char::isISOControl)
+    ) values + ("command" to "/container/shell number=${cliValue(name)}") else values
+    return MenuEntry(title, path.ifEmpty { null }, window = window, arguments = arguments, fill = filled, start = start, item = item, targetNames = targetNames)
 }
 
 class WindowTab(
@@ -312,6 +319,8 @@ class RouterTab(
     internal val recall = Recall()
     internal var tableScope: CoroutineScope? = null
     val workspace = WorkspaceState { id ->
+        panelWindows -= id
+        webShown -= id
         specs.remove(id)?.stopReading()
         items -= id
         clients -= id
@@ -332,6 +341,10 @@ class RouterTab(
     }
     val charts: ChartWindows = ChartWindows(workspace, storage) { session }
     val specs = mutableStateMapOf<Long, WindowSpec>()
+    internal var panels by mutableStateOf<OpenWrtPanels?>(null)
+        private set
+    internal val panelWindows = mutableStateMapOf<Long, OpenWrtPanel>()
+    internal val webShown = mutableStateMapOf<Long, Boolean>()
     val items = mutableStateMapOf<Long, ItemSpec>()
     internal val clients = mutableStateMapOf<Long, ClientSpec>()
     val files = mutableStateMapOf<Long, FileSpec>()
@@ -413,6 +426,32 @@ class RouterTab(
     }
 
     fun open(entry: MenuEntry) {
+        val page = entry.page
+        if (page != null && panels != null) {
+            val panel = panels?.pages?.firstOrNull { it.path == page } ?: return
+            val web = page != "admin/services/magitrickle" && page != "admin/services/mihomo"
+            val matched = workspace.windows.lastOrNull { window ->
+                window.id in specs && panelPath(window.id)?.let { panels?.pageFor(it)?.path } == page
+            }
+            if (matched != null) {
+                workspace.bringToFront(matched)
+                webShown[matched.id] = web
+                return
+            }
+            panelEntries(panel).firstOrNull { it.path?.contains('/') == true && !it.start && !it.item && it.window == null }?.let {
+                open(it)
+                val active = workspace.active
+                if (active != null && panelPath(active.id)?.let { key -> panels?.pageFor(key)?.path } == page) {
+                    webShown[active.id] = web
+                    return
+                }
+            }
+            val existing = workspace.windows.lastOrNull { panelWindows[it.id]?.path == page }
+            val id = single(existing?.id, entry.title, DpSize(960.dp, 680.dp))
+            panelWindows[id] = panel
+            webShown[id] = web
+            return
+        }
         if (entry.window == CLIENT_WINDOW) {
             val target = clientEntry(entry.title, entry.arguments)?.arguments ?: return
             val client = ClientSpec(target)
@@ -507,6 +546,7 @@ class RouterTab(
         }
         val open = workspace.windows.firstOrNull { window -> specs[window.id]?.let { it.title == title && it.tabs.any { tab -> tab.path == path } } == true }
         if (open != null && given.isEmpty() && !start) {
+            webShown.remove(open.id)
             specs[open.id]?.let { spec ->
                 spec.select(spec.tabs.indexOfFirst { it.path == path }, session, tableScope)
             }
@@ -590,11 +630,34 @@ class RouterTab(
         return matches.firstOrNull { it.menu.lastOrNull() == entry.title } ?: matches.first()
     }
 
-    // uhttpd redirects this plain HTTP address to HTTPS where it is set to
+    internal val panelHost get() = parseAddress(address)?.host.orEmpty()
+    internal val panelSession get() = base
+    internal val isOpenWrt get() = base.device.platform == Platform.OpenWrt && !base.capabilities.offline
+
+    internal fun panelPath(id: Long): String? {
+        val spec = specs[id]
+        return when {
+            spec != null -> spec.tabs.getOrNull(spec.selected)?.path?.toString()
+            id in items -> items[id]?.path?.toString()
+            id in terminals -> "terminal"
+            id == dashboardWindow -> "status/resource"
+            id in logEntries -> "status/log"
+            id in files -> "status/files"
+            else -> null
+        }
+    }
+
+    internal fun panelEntries(panel: OpenWrtPanel): List<MenuEntry> = flatten(menu.orEmpty()).flatMap { entry ->
+        listOf(entry) + tabs(entry).filter { it.path != entry.path }.map { MenuEntry(it.title, it.path) }
+    }.filter { entry ->
+        val path = entry.path ?: return@filter false
+        entry.page == null && (panels?.pageFor(path)?.path == panel.path || path in panel.configs)
+    }.distinctBy { it.path }
+
     fun webPage(page: String): String {
         if (session.device.platform == Platform.SwOs) return swOsPage(address).orEmpty()
-        val host = parseAddress(address)?.host ?: address
-        return "http://${if (':' in host) "[$host]" else host}/cgi-bin/luci/$page"
+        val pages = panels ?: OpenWrtPanels(base.capabilities.encrypted, null, listOf(OpenWrtPanel("", page)))
+        return pages.url(panelHost, page).orEmpty()
     }
 
     fun openJournal(title: String) {
@@ -1132,8 +1195,8 @@ class RouterTab(
     }
 
     // the windows open before the router's packs came take them
-    private fun respec(made: List<Pack>) {
-        recall.sources = buildMap {
+    private fun respec(made: List<Pack>, partial: Boolean = false) {
+        if (!partial) recall.sources = buildMap {
             for (pack in made) for (tab in pack.window.tabs) {
                 if (tab.path.startsWith("native/")) {
                     val path = relatedPath(tab.path)
@@ -1149,6 +1212,7 @@ class RouterTab(
             val pack = windows.firstOrNull { pack ->
                 pack.window.title == spec.title && pack.window.tabs.any { it.path == path && running?.within(it.since, it.until) != false }
             }
+            if (partial && pack == null) continue
             spec.stopReading()
             specs[id] = when {
                 pack != null -> packSpec(pack, shown.path, shown.prefill, targetNames = shown.targetNames)
@@ -1303,18 +1367,40 @@ class RouterTab(
         val shown = if (native || !grows) offered else withNew(offered, claimed(entries))
         if (load != loads) return
         menu = shown + apart(extra)
+        if (isOpenWrt) {
+            val available = try {
+                base.openWrtPanels()
+            } catch (e: DeviceException) {
+                if (load == loads) viewProblem = e.message
+                null
+            }
+            if (load != loads) return
+            panels = available
+        }
         if (native) return
 
+        val initial = plainPacks
         val made = try {
-            session.packs(storage)
+            if (grows) {
+                val caller = currentCoroutineContext().minusKey(Job)
+                val ready = ReadyWindows { partial ->
+                    withContext(caller) {
+                        if (load == loads) {
+                            plainPacks = initial.filter { pack -> partial.none { it.menu == pack.menu } } + partial
+                            respec(partial, partial = true)
+                        }
+                    }
+                }
+                withContext(Dispatchers.Default + ready) { session.packs(storage) }
+            } else session.packs(storage)
         } catch (e: DeviceException) {
             // a lost connection shows in the link strip, and the menu stays without them
             cut = true
             return
         }
         if (made.isEmpty() || load != loads) return
-        val own = made.filter { pack -> plainPacks.none { it.menu == pack.menu || it.window.tabs.any { tab -> tab.path == pack.window.tabs.firstOrNull()?.path } } }
-        plainPacks = if (grows) plainPacks.filter { pack -> made.none { it.menu == pack.menu } } + made else plainPacks + own
+        val own = made.filter { pack -> initial.none { it.menu == pack.menu || it.window.tabs.any { tab -> tab.path == pack.window.tabs.firstOrNull()?.path } } }
+        plainPacks = if (grows) initial.filter { pack -> made.none { it.menu == pack.menu } } + made else initial + own
         respec(made)
         val configs = own.flatMap { pack -> pack.window.tabs.map { it.path.substringBefore('/') } }.toSet()
         val moved = movedInto(made)

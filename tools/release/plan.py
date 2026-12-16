@@ -48,14 +48,14 @@ def app_version():
 
 # the same packing as in build.gradle.kts: 1.4.12-rc2 is 1041202, the final 1.4.12 is 1041299
 def derived_code(version):
-    if version == "2.0.0-rc1":
-        return "2000011"
     numbers = (version.split("-")[0].split(".") + ["0", "0", "0"])[:3]
     major, minor, patch = (int(n) if n.isdigit() else 0 for n in numbers)
     stage = 99
     if "-" in version:
         tail = re.search(r"(\d+)$", version)
         stage = int(tail.group(1)) if tail else 0
+        if re.fullmatch(r"2[.]0[.]0-rc[0-9]+", version):
+            stage += 10
     if not (1 <= major <= 255 and minor <= 99 and patch <= 99 and ("-" not in version or stage <= 98)):
         errors.append(f"cannot derive a build number for {version}. Set version_code explicitly")
     return str(((major * 100 + minor) * 100 + patch) * 100 + stage)

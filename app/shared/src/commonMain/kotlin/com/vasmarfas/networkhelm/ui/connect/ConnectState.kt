@@ -235,16 +235,17 @@ class ConnectState(
     val secretProtection get() = services.secrets.protection
     var language = "en"
 
-    val address = TextFieldState()
+    val pageRouter = services.pageRouter
+    val address = TextFieldState(pageRouter?.address.orEmpty())
     val port = TextFieldState()
-    val user = TextFieldState("admin")
+    val user = TextFieldState(pageRouter?.user ?: "admin")
     val password = TextFieldState()
-    val group = TextFieldState()
-    val comment = TextFieldState()
-    var kind by mutableStateOf(DeviceKind.RouterOs)
+    val group = TextFieldState(pageRouter?.group.orEmpty())
+    val comment = TextFieldState(pageRouter?.comment.orEmpty())
+    var kind by mutableStateOf(pageRouter?.protocol?.kind ?: DeviceKind.RouterOs)
         private set
     private var selectedProtocol by mutableStateOf(
-        when {
+        pageRouter?.protocol ?: when {
             services.standalone -> Access.RestSsl
             services.connectTcp8291 != null -> Access.Tcp8291
             else -> Access.ApiSsl
@@ -256,8 +257,11 @@ class ConnectState(
             if (value == selectedProtocol) return
             val firewall = value == Access.Pfsense || value == Access.Opnsense
             if (firewall || selectedProtocol == Access.Pfsense || selectedProtocol == Access.Opnsense || value.community != selectedProtocol.community) {
-                clearLogin(if (firewall || value.community) "" else "admin")
+                clearLogin(if (firewall || value.community) "" else if (value.kind == DeviceKind.OpenWrt) "root" else "admin")
                 pfsenseKey = value == Access.Pfsense
+            } else if (value.kind != selectedProtocol.kind && recalled == null && password.text.isEmpty() && key == null && !agent) {
+                if (value.kind == DeviceKind.OpenWrt && user.text.toString() == "admin") user.setTextAndPlaceCursorAtEnd("root")
+                if (selectedProtocol.kind == DeviceKind.OpenWrt && user.text.toString() == "root") user.setTextAndPlaceCursorAtEnd("admin")
             }
             if (value.community || value == Access.Snmp3) pickVia("", false)
             selectedProtocol = value
@@ -503,7 +507,7 @@ class ConnectState(
         kind.protocols.firstOrNull { offered(it) && it.defaultPort !in shut } ?: kind.protocols.firstOrNull(::offered) ?: kind.protocols.first()
 
     suspend fun probe() {
-        if (services.standalone) return
+        if (services.standalone || pageRouter != null) return
         try {
             snapshotFlow {
                 if (protocol == Access.MacTelnet || romon) null else address.text.toString() to port.text.toString()

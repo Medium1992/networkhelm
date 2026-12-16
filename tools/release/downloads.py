@@ -66,6 +66,9 @@ blocks = [
         ],
     ),
 ]
+openwrt = links(("OpenWrt (TAR.GZ)", f"networkhelm-openwrt-{version}.tar.gz"))
+if openwrt:
+    blocks.append(f"{openwrt} | [Installation](https://github.com/{repository}/blob/v{version}/app/webApp/README.md)")
 if images:
     blocks.append("Docker image of the gateway for amd64 and arm64: " + " or ".join(f"`{image.lower()}:{version}`" for image in images))
 if unproven:

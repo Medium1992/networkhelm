@@ -261,7 +261,7 @@ fun ItemForm(
         if (!stretches || more > 0) onFit(with(density) { more.toDp() })
     }
     // what the dialog asks of the router stops with the link and starts again when the link is back
-    val linked = remember(session) { session.link }.collectAsState(LinkState.Up).value == LinkState.Up
+    val linked = remember(session) { session.link }.collectAsState(LinkState.Up).value == LinkState.Up && !LocalWebShown.current
     LaunchedEffect(linked) { if (linked && problem == LINK_LOST) problem = null }
     LaunchedEffect(session, spec.path, linked) {
         if (!linked) return@LaunchedEffect
@@ -618,19 +618,21 @@ fun ItemForm(
                     val links = present(session, spec.shown?.links.orEmpty()).filter { link ->
                         (id != null || link.fill.none { it.from == ".id" }) && (!link.mergeRows || canWrite && id != null) && link.depends.hold(form, current, id)
                     }
+                    val container = spec.path.toString() == "container"
                     fun open(link: PackLink) {
                         val element = form.value("name") ?: id
                         // a field the link fills takes the value of the field of this row its description names by title, and the row itself where the title
                         // is that of its window, as the interface Torch starts on
-                        fun valueOf(fill: PackFill): String? = when (val from = fill.from) {
-                            null -> element
-                            ".id" -> id
-                            else -> spec.labels.entries.singleOrNull { it.value.equals(from, ignoreCase = true) }?.key?.let(form::value)
-                                ?: element.takeIf { from.equals(spec.form?.title?.substringBefore(" > "), ignoreCase = true) }
+                        fun valueOf(fill: PackFill): String? = when {
+                            fill.from == null -> element
+                            fill.from == ".id" -> id
+                            container && fill.from == "Name" -> form.router["name"]
+                            else -> spec.labels.entries.singleOrNull { it.value.equals(fill.from, ignoreCase = true) }?.key?.let(form::value)
+                                ?: element.takeIf { fill.from.equals(spec.form?.title?.substringBefore(" > "), ignoreCase = true) }
                         }?.takeIf { it.isNotEmpty() }?.let { fill.format?.replace("{}", it) ?: it }
                         val fill = link.fill.mapNotNull { fill -> valueOf(fill)?.let { fill.to to it } }.toMap()
                         val name = form.router["identity"] ?: form.router["name"]
-                        val names = if (link.mergeRows && id != null && !name.isNullOrBlank()) mapOf(id to name) else emptyMap()
+                        val names = if (id != null && (link.mergeRows || fill["id"] == id) && !name.isNullOrBlank()) mapOf(id to name) else emptyMap()
                         onOpenWindow(link.entry(element, fill, names))
                     }
                     fun besideOf(field: String, editable: Boolean = true): (@Composable () -> Unit)? {
@@ -805,8 +807,11 @@ fun ItemForm(
                         VerticalScrollbar(scrolled, Modifier.align(Alignment.CenterEnd))
                     }
                     val panelActions = actions.filter { it.beside == null && it.below == null }
-                    // the windows a row opens from the menu of its table, as Torch of an interface on that interface, stand among the actions of a described window
-                    val menu = if (spec.described && id != null) present(session, spec.shown?.menu.orEmpty()).filter { !it.global && it.window == null } else emptyList()
+                    val menu = if (id == null) emptyList() else present(session, spec.shown?.menu.orEmpty()).filter { link ->
+                        !link.global && (link.window == null || container && session.ssh != null) &&
+                            (container || spec.described || link.fill.any { it.from == ".id" })
+                    }
+                    val rowMenu = compact && menu.isNotEmpty()
                     val panelLinks = (links.filter { it.beside == null && it.below == null } + menu).distinctBy { it.title }
                     // WinBox offers Copy on a new row of a described window too, a second new row with the values typed so far
                     val canCopy = (inList || spec.described && current.kind == NodeKind.List) && "add" in current.commands
@@ -834,6 +839,7 @@ fun ItemForm(
                                 if (!native && platform != Platform.Snmp && platform != Platform.SwOs && platform != Platform.Upnp) Button(stringResource(Res.string.form_command), { showing = true }, wide, enabled = !busy && commands().isNotEmpty())
                             }
                         }
+                        if (rowMenu) RowActions(panelActions, panelLinks, ::enabled, ::act, ::open)
                         for (client in clients) {
                             command(client.title, Lucide.Monitor, tag = "open-client") { onOpenWindow(client) }
                         }
@@ -849,13 +855,13 @@ fun ItemForm(
                         if (canReset && !locked) command(stringResource(Res.string.form_reset), Lucide.RotateCcw) { resetting = true }
                         // WinBox lists the actions and the windows of a described window as words in the order of its description, Torch, Reset Traffic
                         // Counters, Cable Test, Blink of an interface, and those of a row stay grey on a new one
-                        if (spec.described && (panelActions.isNotEmpty() || panelLinks.isNotEmpty())) {
+                        if (!rowMenu && spec.described && (panelActions.isNotEmpty() || panelLinks.isNotEmpty())) {
                             if (!compact && !plain) Text(stringResource(Res.string.form_actions), Modifier.padding(top = 10.dp, bottom = 2.dp), style = Theme.type.strong)
                             for (entry in (panelActions.map { it.at to it } + panelLinks.map { it.at to it }).sortedBy { it.first }.map { it.second }) when (entry) {
                                 is PackAction -> command(entry.title, null, tag = "action-${entry.command}", enabled = enabled(entry)) { act(entry) }
                                 is PackLink -> command(entry.title, null, tag = "link-${entry.title}") { open(entry) }
                             }
-                        } else if (panelActions.isNotEmpty()) {
+                        } else if (!rowMenu && panelActions.isNotEmpty()) {
                             if (!compact && !plain) {
                                 Row(Modifier.padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(stringResource(Res.string.form_actions), style = Theme.type.strong)
@@ -866,7 +872,7 @@ fun ItemForm(
                                 command(action.title, icon?.vector ?: Lucide.Zap, tint = palette.tintOf(icon), tag = "action-${action.command}", enabled = enabled(action)) { act(action) }
                             }
                         }
-                        if (!spec.described && panelLinks.isNotEmpty()) {
+                        if (!rowMenu && !spec.described && panelLinks.isNotEmpty()) {
                             if (!compact && !plain) Text(stringResource(Res.string.form_configuration), Modifier.padding(top = 10.dp, bottom = 2.dp), style = Theme.type.strong)
                             for (link in panelLinks) command(link.title, Theme.icons["link/${link.title}"]?.vector ?: Lucide.Settings, tag = "link-${link.title}") { open(link) }
                         }

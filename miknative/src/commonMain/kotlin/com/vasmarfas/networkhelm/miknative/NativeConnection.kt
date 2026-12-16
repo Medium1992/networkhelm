@@ -69,6 +69,7 @@ class NativeConnection private constructor(
     private val channel: SecureChannel,
     internal val scope: CoroutineScope,
 ) {
+    internal val macTransport = stream is MacTelnetSession
     private val writeLock = Mutex()
     private val registry = MutableStateFlow(Registry())
     private val infoLock = Mutex()

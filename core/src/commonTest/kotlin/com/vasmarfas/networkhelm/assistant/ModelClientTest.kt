@@ -68,6 +68,10 @@ class ModelClientTest {
                         assertEquals("test-key", request.headers["x-goog-api-key"])
                         respond("""{"models":[{"name":"models/g","supportedGenerationMethods":["generateContent"]},{"name":"models/e","supportedGenerationMethods":["embedContent"]}]}""")
                     }
+                    "http://127.0.0.1:8080/v1/models" -> {
+                        assertNull(request.headers["Authorization"])
+                        respond("""{"data":[{"id":"qwen-27b","meta":null}]}""")
+                    }
                     "http://127.0.0.1:11434/api/tags" -> {
                         assertNull(request.headers["Authorization"])
                         respond("""{"models":[{"name":"one:latest"},{"model":"two:3b"}]}""")
@@ -85,12 +89,13 @@ class ModelClientTest {
             assertEquals(listOf("a", "b"), client.models(openAi, "test-key"))
             assertEquals(listOf("g"), client.models(ModelSettings(ModelProvider.Gemini), "test-key"))
             assertEquals(listOf("one:latest", "two:3b"), client.models(ModelSettings(ModelProvider.Ollama), ""))
+            assertEquals(listOf("qwen-27b"), client.models(ModelSettings(ModelProvider.LlamaCpp), ""))
             assertEquals(listOf("haiku"), client.models(ModelSettings(ModelProvider.Anthropic), "test-key"))
             val redirected = local.copy(endpoint = "https://proxy.example.org/api/v1/chat/completions")
             assertEquals(302, assertFailsWith<ModelException> { client.models(redirected, "test-key") }.status)
             assertFailsWith<ModelException> { client.models(openAi.copy(endpoint = redirected.endpoint), "test-key") }
             assertFailsWith<ModelException> { client.models(local.copy(endpoint = "https://proxy.example.org/other"), "") }
-            assertEquals(5, requests.size)
+            assertEquals(6, requests.size)
         } finally {
             client.close()
         }
@@ -195,6 +200,90 @@ class ModelClientTest {
             respond("""{"message":{"content":"ok"},"done":true}""")
         }
         assertEquals("ok", ollama)
+    }
+
+    @Test
+    fun llamaServerTakesThinkingFromTheChatTemplate() = runTest {
+        for (effort in listOf(null, "off", "on")) {
+            val settings = ModelSettings(ModelProvider.LlamaCpp, "qwen-27b", reasoning = effort)
+            val reply = ask(settings, "") { request ->
+                assertEquals("http://127.0.0.1:8080/v1/chat/completions", request.url.toString())
+                assertNull(request.headers["Authorization"])
+                val data = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                assertEquals("qwen-27b", data.getValue("model").jsonPrimitive.content)
+                val enabled = data["chat_template_kwargs"]?.jsonObject?.get("enable_thinking")
+                assertEquals(effort?.let { (it == "on").toString() }, enabled?.toString())
+                respond(chat)
+            }
+            assertEquals("yes", reply)
+        }
+    }
+
+    @Test
+    fun localServersAcceptBaseUrlsAndServeTheSelectedModel() = runTest {
+        for ((provider, port) in listOf(ModelProvider.LlamaCpp to 8080, ModelProvider.LmStudio to 1234, ModelProvider.Vllm to 8000)) {
+            val base = "http://127.0.0.1:$port"
+            val url = "$base/v1/chat/completions"
+            assertEquals(url, provider.defaultEndpoint)
+            val client = ModelClient {
+                HttpClient(MockEngine { request ->
+                    assertEquals("$base/v1/models", request.url.toString())
+                    assertEquals("Bearer local-key", request.headers["Authorization"])
+                    respond("""{"data":[{"id":"Qwen 27B.gguf"},{"id":"Qwen 27B.gguf"},{"id":"bad\nid"},{"id":"bad,id"},{"id":"other"}]}""")
+                }) { limits() }
+            }
+            try {
+                for (address in listOf(base, "$base/", "$base/v1/", url)) {
+                    val settings = ModelSettings(provider, endpoint = address)
+                    assertEquals(listOf("Qwen 27B.gguf", "other"), client.models(settings, "local-key"))
+                    val result = ask(settings.copy(model = "Qwen 27B.gguf", maxTokens = 1024), "") { request ->
+                        assertEquals(url, request.url.toString())
+                        assertNull(request.headers["Authorization"])
+                        val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                        assertEquals("Qwen 27B.gguf", body.getValue("model").jsonPrimitive.content)
+                        assertEquals("1024", body.getValue("max_tokens").toString())
+                        assertFalse("chat_template_kwargs" in body || "reasoning_effort" in body)
+                        respond(chat)
+                    }
+                    assertEquals("yes", result)
+                }
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun localStreamsSkipReasoningAndUsageAndRequireCompletion() = runTest {
+        for (provider in listOf(ModelProvider.LmStudio, ModelProvider.Vllm, ModelProvider.LlamaCpp)) {
+            val settings = ModelSettings(provider, "openai/gpt-oss-20b", "https://local.example.org/proxy/v1", reasoning = "medium")
+            val chunks = listOf(
+                """{"choices":[{"delta":{"reasoning":"private","reasoning_content":"private"}}]}""",
+                """{"choices":[{"delta":{"content":"ok"}}]}""",
+                """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                """{"choices":[],"usage":{"total_tokens":12}}""",
+                "[DONE]"
+            )
+            val parts = mutableListOf<String>()
+            val result = ask(settings, onDelta = { parts += it }) { request ->
+                assertEquals("https://local.example.org/proxy/v1/chat/completions", request.url.toString())
+                val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                assertEquals("medium", body.getValue("reasoning_effort").jsonPrimitive.content)
+                assertEquals("true", body.getValue("stream").toString())
+                respond(chunks.joinToString("\n\n") { "data: $it" })
+            }
+            assertEquals("ok", result)
+            assertEquals(listOf("ok"), parts)
+            assertFailsWith<ModelException> {
+                ask(settings, onDelta = {}) { respond("data: ${chunks[1]}\n\n") }
+            }
+            val lan = settings.copy(endpoint = "http://192.168.10.2:8000")
+            lan.validate("")
+            assertEquals(ModelError.Endpoint, assertFailsWith<ModelException> { lan.validate("key") }.error)
+            for (endpoint in listOf("http://router.example.org", "http://127.0.0.1:0", "https://host/../v1", "http://localhost@evil.example")) {
+                assertFailsWith<ModelException> { settings.copy(endpoint = endpoint).validate("") }
+            }
+        }
     }
 
     @Test

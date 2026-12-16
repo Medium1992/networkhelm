@@ -12,7 +12,7 @@ import kotlinx.serialization.json.putJsonObject
 private const val MAX_REQUEST = 2 * 1024 * 1024
 
 internal fun ModelSettings.target(stream: Boolean): String {
-    if (provider != ModelProvider.Gemini) return endpoint
+    if (provider != ModelProvider.Gemini) return requestEndpoint
     val path = endpoint.replace("{model}", model)
     return if (stream) path.removeSuffix(":generateContent") + ":streamGenerateContent?alt=sse" else path
 }
@@ -69,6 +69,10 @@ internal fun ModelSettings.request(system: String, messages: List<ModelMessage>,
                     putJsonObject("thinking") { put("type", if (effort == "none") "disabled" else "enabled") }
                     if (effort != "none") put("reasoning_effort", effort)
                 }
+                ModelProvider.LlamaCpp, ModelProvider.LmStudio, ModelProvider.Vllm -> when (effort) {
+                    "on", "off" -> putJsonObject("chat_template_kwargs") { put("enable_thinking", effort == "on") }
+                    else -> put("reasoning_effort", effort)
+                }
                 ModelProvider.Ollama -> when (effort) {
                     "on", "off" -> put("think", effort == "on")
                     else -> put("think", effort)
@@ -102,7 +106,7 @@ internal fun ModelSettings.request(system: String, messages: List<ModelMessage>,
                 ModelProvider.OpenAiChat, ModelProvider.AzureOpenAi -> maxTokens?.let { put("max_completion_tokens", it) }
                 else -> maxTokens?.let { put("max_tokens", it) }
             }
-            if (reasoning == null || reasoning == "none" || provider == ModelProvider.Compatible || provider == ModelProvider.OpenRouter) {
+            if (reasoning == null || reasoning == "none" || provider == ModelProvider.Compatible || provider == ModelProvider.OpenRouter || provider.localChat) {
                 temperature?.let { put("temperature", it) }
                 topP?.let { put("top_p", it) }
             }

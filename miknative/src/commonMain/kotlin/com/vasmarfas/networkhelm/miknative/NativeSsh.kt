@@ -64,6 +64,8 @@ class NativeSsh private constructor(
 
     override val canForward = false
 
+    override val macTransport = connection.macTransport
+
     override val fileStore = true
 
     override val connected get() = link.connected

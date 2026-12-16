@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,6 +32,15 @@ class HttpUbus(private val user: String, private val password: String, private v
 
     private val lock = Mutex()
     private var session: String? = null
+    private var writableConfigs: Set<String>? = null
+    internal var readGroups: Set<String>? = null
+        private set
+    internal var canEditMagi = false
+        private set
+
+    internal suspend fun writeAccess(config: String): Boolean? = lock.withLock {
+        writableConfigs?.let { "*" in it || config in it }
+    }
 
     override suspend fun call(obj: String, method: String, args: JsonObject): JsonObject = withSession { rpc(it, obj, method, args) }
 
@@ -98,6 +108,18 @@ class HttpUbus(private val user: String, private val password: String, private v
         } catch (e: Denied) {
             throw UbusException(UbusStatus.PERMISSION_DENIED, e.message.orEmpty())
         }
+        val acl = answer["acls"] as? JsonObject
+        val methods = acl?.get("ubus") as? JsonObject
+        canEditMagi = listOf("*", "networkhelm").any { obj ->
+            (methods?.get(obj) as? JsonArray)?.any { it == JsonPrimitive("*") || it == JsonPrimitive("magitrickle_edit") } == true
+        }
+        readGroups = (acl?.get("access-group") as? JsonObject)?.filterValues { rights ->
+            rights is JsonArray && rights.any { it == JsonPrimitive("read") || it == JsonPrimitive("write") || it == JsonPrimitive("*") }
+        }?.keys
+        val configs = acl?.get("uci") as? JsonObject
+        // let rpcd match patterns in custom ACLs
+        writableConfigs = configs?.takeUnless { acl -> acl.keys.any { key -> key != "*" && key.any { it in "*?[" } } }
+            ?.filterValues { rights -> rights is JsonArray && rights.any { it == JsonPrimitive("write") || it == JsonPrimitive("*") } }?.keys
         return answer["ubus_rpc_session"]?.jsonPrimitive?.contentOrNull
             ?: throw UbusException(UbusStatus.UNKNOWN_ERROR, "session login answered without a session")
     }

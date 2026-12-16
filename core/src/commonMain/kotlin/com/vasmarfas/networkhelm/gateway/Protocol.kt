@@ -191,6 +191,10 @@ sealed interface Request {
     class Native(val session: Long) : Request
 
     @Serializable
+    @SerialName("openwrt-panels")
+    class Panels(val session: Long) : Request
+
+    @Serializable
     @SerialName("words")
     class Words(val session: Long) : Request
 
@@ -305,6 +309,7 @@ class Offers(
     val interfaces: List<String> = emptyList(),
     val neighbors: Boolean = false,
     val scan: Boolean = false,
+    val openWrtPanels: Boolean = false,
 )
 
 @Serializable

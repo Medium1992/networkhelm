@@ -2,14 +2,27 @@
 	"networkhelm": {
 		"description": "NetworkHelm client",
 		"read": {
-			"ubus": { "*": [ "*" ] },
-			"uci": [ "*" ],
-			"file": { "/*": [ "read", "list", "stat" ] }
-		},
+			"ubus": {
+				"uci": [ "configs", "get" ],
+				"system": [ "board", "info" ],
+				"networkhelm": [ "magitrickle", "mihomo" ],
+				"file": [ "list", "read" ],
+				"session": [ "access" ]
+			},
+			"file": {
+				"/usr/share/luci/menu.d": [ "list" ],
+				"/usr/share/luci/menu.d/*.json": [ "read" ],
+				"/www/luci-static/resources/view/status/*-services.js": [ "read" ]
+			},
+			"uci": [ "openssl", "ubootenv", "ubihealthd", "snmpd" ]
+		}
+	},
+	"networkhelm-magitrickle": {
+		"description": "Edit MagiTrickle groups and rules",
 		"write": {
-			"ubus": { "*": [ "*" ] },
-			"uci": [ "*" ],
-			"file": { "/*": [ "write", "exec" ] }
+			"ubus": {
+				"networkhelm": [ "magitrickle_edit" ]
+			}
 		}
 	}
 }

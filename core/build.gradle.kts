@@ -136,6 +136,13 @@ val bundleLuci = tasks.register<BundleText>("bundleLuci") {
     output.set(layout.buildDirectory.dir("generated/luci"))
 }
 
+val bundleServices = tasks.register<BundleText>("bundleServices") {
+    text.set(rootProject.layout.projectDirectory.file("app/webApp/openwrt/networkhelm"))
+    packageName.set("com.vasmarfas.networkhelm.openwrt")
+    constant.set("openWrtServiceReader")
+    output.set(layout.buildDirectory.dir("generated/openwrt"))
+}
+
 val bundleMibs = tasks.register<BundleText>("bundleMibs") {
     text.set(layout.projectDirectory.file("schema/snmp-mibs.tsv"))
     packageName.set("com.vasmarfas.networkhelm.snmp")
@@ -243,6 +250,7 @@ kotlin {
         commonMain {
             kotlin.srcDir(bundlePacks.flatMap { it.output })
             kotlin.srcDir(bundleLuci.flatMap { it.output })
+            kotlin.srcDir(bundleServices.flatMap { it.output })
             kotlin.srcDir(bundleFields.flatMap { it.output })
             kotlin.srcDir(bundleAbsent.flatMap { it.output })
             kotlin.srcDir(bundleMibs.flatMap { it.output })

@@ -1,20 +1,25 @@
 package com.vasmarfas.networkhelm.ui.table
 
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.scene.ComposeScenePointer
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
+import com.composeunstyled.Text
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
 import kotlin.test.Test
@@ -39,6 +44,40 @@ class DataTableSelectionTest {
         waitForIdle()
         assertEquals(emptySet(), state.selected)
         assertEquals(null, state.anchor)
+    }
+
+    @Test
+    fun holdingARowOpensItsMenuAndTapsThenChangeTheSelection() = runDesktopComposeUiTest(390, 600) {
+        val state = TableState<String>()
+        val opened = mutableListOf<String>()
+        setContent {
+            NetworkHelmTheme {
+                CompositionLocalProvider(LocalCompact provides true) {
+                    DataTable(
+                        listOf("first", "second"), listOf(TableColumn<String>("name", "Name", 200.dp) { it }),
+                        key = { it }, state = state, onOpen = { opened += it },
+                        menu = { close -> Text("Row menu", Modifier.clickable { close() }) },
+                    )
+                }
+            }
+        }
+        onNodeWithText("first").performTouchInput { down(center) }
+        mainClock.advanceTimeBy(100)
+        onNodeWithText("Row menu").assertDoesNotExist()
+        mainClock.advanceTimeBy(700)
+        onNodeWithText("Row menu").assertIsDisplayed()
+        assertEquals(setOf("first"), state.selected)
+        onNodeWithText("first").performTouchInput { up() }
+        onNodeWithText("Row menu").assertIsDisplayed().performClick()
+        assertEquals(emptyList(), opened)
+        assertEquals(setOf("first"), state.selected)
+        onNodeWithText("second").performTouchInput { click() }
+        assertEquals(setOf("first", "second"), state.selected)
+        onNodeWithText("first").performTouchInput { click() }
+        onNodeWithText("second").performTouchInput { click() }
+        assertEquals(emptySet(), state.selected)
+        onNodeWithText("first").performTouchInput { click() }
+        assertEquals(listOf("first"), opened)
     }
 
     @Test

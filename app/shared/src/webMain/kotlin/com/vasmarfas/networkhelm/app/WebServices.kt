@@ -140,20 +140,27 @@ private suspend fun served(): Served = if (standalone()) Served.Standalone else 
 }
 
 private suspend fun routerServices(): Services {
-    val host = window.location.hostname
+    val host = window.location.hostname.removeSurrounding("[", "]")
     val encrypted = window.location.protocol == "https:"
+    val protocol = if (encrypted) Access.OpenWrtUbusSsl else Access.OpenWrtUbus
+    val port = window.location.port.toIntOrNull() ?: protocol.defaultPort
     val storage = BrowserStorage()
     val saved = SavedRouters(storage).also { it.load() }
-    if (saved.routers.value.isEmpty()) saved.save(SavedRouter(window.location.host, "root", if (encrypted) Access.OpenWrtUbusSsl else Access.OpenWrtUbus))
+    val local = saved.routers.value.firstOrNull { it.address == window.location.host && it.protocol == protocol }
+        ?: SavedRouter(window.location.host, "root", protocol)
+    if (saved.failure == null && saved.routers.value.isEmpty()) saved.save(local)
     return Services(
         storage,
         MemoryTrustStore(),
         neighbors = null,
         scan = null,
         syncLock = null,
+        pageRouter = local,
         connectOpenWrt = { login, _ ->
-            if (login.host != host) throw DeviceException(ErrorCategory.Unsupported, "this page reaches only $host, the router that served it")
-            connectOpenWrt(login.user, login.password, FetchUbusWeb(), encrypted)
+            if (login.host != host || login.port != port || login.protocol != protocol.openWrt) {
+                throw DeviceException(ErrorCategory.Unsupported, "this page reaches only $host, the router that served it")
+            }
+            connectOpenWrt(login.user, login.password, FetchUbusWeb(), encrypted, port)
         },
         connectLogin = { _, _ -> throw DeviceException(ErrorCategory.Unsupported, "this page reaches only $host, the OpenWrt router that served it") },
         connect = { _, _, _ -> throw DeviceException(ErrorCategory.Unsupported, "this page reaches only $host, the OpenWrt router that served it") },

@@ -57,6 +57,13 @@ internal class LiveLists(private val ubus: Ubus, private val uci: Uci, private v
     private val hostapd = objects.filter { it.startsWith("hostapd.") }
     private var offset: Long? = null
     private val lists = mapOf(
+        "status/magitrickle" to Live(listOf("rule", "type", "group", "interface", "enabled", "name", "group-enabled"), {
+            val data = serviceData(ubus, "magitrickle")
+            magiRules(data, shell != null || (ubus as? HttpUbus)?.canEditMagi == true)
+        }, run = { action, values -> changeMagi(ubus, action, values) }, slow = true),
+        "status/mihomo" to Live(listOf("name", "type", "provider", "alive", "delay", "udp", "selected", "count", "kind"), {
+            mihomoServers(serviceData(ubus, "mihomo"))
+        }, slow = true),
         "status/log" to Live(listOf("time", "topics", "message"), ::log),
         "status/dhcp-leases" to Live(
             listOf("address", "mac-address", "host-name", "client-id", "expires"),

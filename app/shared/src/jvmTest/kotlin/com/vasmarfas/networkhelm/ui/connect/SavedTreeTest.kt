@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -43,6 +44,7 @@ import com.vasmarfas.networkhelm.app.Settings
 import com.vasmarfas.networkhelm.app.Snippet
 import com.vasmarfas.networkhelm.app.Snippets
 import com.vasmarfas.networkhelm.app.passwordKey
+import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.routeros.RouterOsLogin
 import com.vasmarfas.networkhelm.ssh.ExecResult
 import com.vasmarfas.networkhelm.ssh.SftpClient
@@ -55,7 +57,9 @@ import com.vasmarfas.networkhelm.ui.table.TableLayout
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.terminal.LocalTerminal
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import javax.imageio.ImageIO
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
@@ -328,6 +332,62 @@ class SavedTreeTest {
     }
 
     @Test
+    fun theMenuAndSavedRoutersCollapseIndependently() = runDesktopComposeUiTest(1400, 800) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        saved(storage, SavedRouter("192.0.2.111", "rd-test", group = "Lab"))
+        lateinit var shell: Shell
+        setContent {
+            val scope = rememberCoroutineScope()
+            shell = remember { Shell(services(storage), scope) }
+            App(shell)
+        }
+        runOnIdle { shell.add(FakeRouter(), "192.0.2.111") }
+        waitUntil(timeoutMillis = 5_000) { shown("tree-folder-Lab") && shown("menu-collapse") }
+        fun width(tag: String) = onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.width
+        val panel = width("connections-panel")
+        val menu = width("left-menu")
+        onNodeWithTag("tree-folder-Lab").performClick()
+        onNodeWithTag("connections-collapse").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("connections-hosts") }
+        assertTrue(width("connections-panel") < panel)
+        assertEquals(menu, width("left-menu"))
+        assertFalse(shown("connections-edge"))
+        onNodeWithTag("menu-collapse").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("menu-find") }
+        assertTrue(width("left-menu") < menu)
+        fun center(tag: String) = onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center.x
+        assertEquals(center("left-menu"), center("menu-find"), 1f)
+        assertEquals(center("left-menu"), center("menu-expand"), 1f)
+        val tab = shell.routers.single()
+        waitUntil(timeoutMillis = 5_000) { tab.menu != null && tab.stage == null }
+        runOnIdle {
+            tab.menu = listOf(
+                MenuEntry("Interfaces", "interface"),
+                MenuEntry("IP", items = listOf(MenuEntry("Addresses", "ip/address"))),
+            )
+        }
+        onNodeWithTag("menu-icon-IP").performClick()
+        onNodeWithText("Addresses").assertExists()
+        val directory = File("build/screenshots").also { it.mkdirs() }
+        ImageIO.write(captureToImage().toAwtImage(), "png", File(directory, "collapsed-panels.png"))
+        onNodeWithText("Addresses").performClick()
+        waitUntil(timeoutMillis = 5_000) { tab.workspace.windows.isNotEmpty() }
+        onNodeWithTag("connections-hosts").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("tree-router-192.0.2.111") }
+        assertEquals(panel, width("connections-panel"))
+        assertTrue(shell.settings.current.menuCollapsed)
+        onNodeWithTag("connections-collapse").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("connections-snippets") }
+        onNodeWithTag("connections-snippets").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("snippets-everywhere") }
+        onNodeWithTag("menu-find").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("menu-search") }
+        assertEquals(menu, width("left-menu"))
+        assertFalse(shell.settings.current.connectionPanelCollapsed)
+    }
+
+    @Test
     fun onAPhoneThePanelIsHiddenAndSlidesOverTheWindow() = runDesktopComposeUiTest(400, 800) {
         Locale.setDefault(Locale.ENGLISH)
         val storage = MemoryStorage()
@@ -360,9 +420,10 @@ class SavedTreeTest {
         val storage = MemoryStorage()
         val saved = saved(storage, SavedRouter("192.0.2.71", "rd-test", comment = "core switch"))
         var mode by mutableStateOf(CommentMode.Above)
+        var order by mutableStateOf(SavedOrder.Address)
         setContent {
             NetworkHelmTheme(dark = true) {
-                CompositionLocalProvider(LocalSettings provides Settings(comments = mode)) {
+                CompositionLocalProvider(LocalSettings provides Settings(comments = mode, savedOrder = order)) {
                     ConnectScreen(services(storage), saved, rememberCoroutineScope(), tree(storage)) { _, _, _ -> }
                 }
             }
@@ -373,6 +434,11 @@ class SavedTreeTest {
         waitForIdle()
         assertFalse(shown("tree-comment"))
         assertTrue(onAllNodes(hasText("core switch") and hasAnyAncestor(hasTestTag("tree-router-192.0.2.71"))).fetchSemanticsNodes().isNotEmpty(), "the comment stands beside the router")
+        fun left(label: String) = onNode(hasText(label) and hasAnyAncestor(hasTestTag("tree-router-192.0.2.71"))).fetchSemanticsNode().boundsInRoot.left
+        assertTrue(left("192.0.2.71") < left("core switch"))
+        order = SavedOrder.Comment
+        waitForIdle()
+        assertTrue(left("core switch") < left("192.0.2.71"))
         mode = CommentMode.Hidden
         waitForIdle()
         assertTrue(onAllNodes(hasText("core switch")).fetchSemanticsNodes().isEmpty())

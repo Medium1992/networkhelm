@@ -336,11 +336,14 @@ class UiQueryTest {
     fun aCommandWindowOfAButtonIsAQueryOfOneCommandWithItsFieldsAndTheIdOfTheRow() {
         val container = "[{name:'Container',c:[{name:'Container',title:'Container',type:'map',path:[146,1],c:[{name:'Name',type:'string',id:'sfe0010',width:100}," +
             "{name:'Repull',type:'contextmenu',link:[{dst:'id'}],open:'Container',tab:'Repull'}]}," +
-            "{title:'Repull',type:'doit',path:[146],cmd:4,hide:1,c:[{name:'id',type:'number',id:'ufe0001',nonpublic:1},{name:'File',type:'string',id:'s1'}]}]}]"
+            "{title:'Repull',type:'doit',path:[146],cmd:4,hide:1,c:[{name:'id',type:'number',id:'ufe0001',nonpublic:1}," +
+            "{name:'File',type:'opt',c:[{type:'string',id:'s1'}]},{name:'File',type:'string',id:'s1',opt:1}," +
+            "{name:'Remote Image',type:'string',id:'s13',opt:1}]}]}]"
         val pack = uiQueries(entries(container), RouterFacts(board = "x86")).single { it.window.title == "Repull" }
         val query = assertNotNull(pack.paths.values.single().native?.query)
         assertEquals(listOf(4L, QUERY_NO_COMMAND, QUERY_NO_COMMAND), listOf(query.start, query.cancel, query.poll))
-        assertEquals(listOf("file", "id"), query.request.map { it.name })
+        assertEquals(listOf("file", "remote-image", "id"), query.request.map { it.name })
+        assertEquals(listOf("file", "remote-image"), query.optional)
         assertTrue(query.close)
         assertTrue(pack.hidden)
     }

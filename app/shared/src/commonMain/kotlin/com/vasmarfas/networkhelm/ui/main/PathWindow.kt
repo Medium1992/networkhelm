@@ -71,6 +71,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.composables.icons.lucide.ArrowDown
 import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.CheckCheck
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronUp
 
@@ -90,6 +91,7 @@ import com.composables.icons.lucide.Monitor
 import com.composables.icons.lucide.RefreshCw
 
 import com.composables.icons.lucide.Settings
+import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledDropdownMenu
@@ -122,6 +124,7 @@ import com.vasmarfas.networkhelm.offline.addsOf
 import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.NATIVE_PATHS
 import com.vasmarfas.networkhelm.packs.PackAction
+import com.vasmarfas.networkhelm.packs.PackFieldsSession
 import com.vasmarfas.networkhelm.packs.PackFill
 import com.vasmarfas.networkhelm.packs.PackLink
 import com.vasmarfas.networkhelm.packs.PackPath
@@ -132,6 +135,7 @@ import com.vasmarfas.networkhelm.packs.packName
 import com.vasmarfas.networkhelm.packs.withCombos
 import com.vasmarfas.networkhelm.packs.withDefaults
 import com.vasmarfas.networkhelm.packs.withRadios
+import com.vasmarfas.networkhelm.routeros.schema.earlyTables
 import com.vasmarfas.networkhelm.routeros.schema.label
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.atMostEvery
@@ -273,6 +277,7 @@ import networkhelm.app.shared.generated.resources.table_tools
 import networkhelm.app.shared.generated.resources.table_select_interface
 import networkhelm.app.shared.generated.resources.table_usage
 import networkhelm.app.shared.generated.resources.table_usage_hint
+import networkhelm.app.shared.generated.resources.list_select
 import networkhelm.app.shared.generated.resources.list_selected
 import networkhelm.app.shared.generated.resources.window_device_mode
 import networkhelm.app.shared.generated.resources.window_loading
@@ -346,15 +351,6 @@ private val JOINED_LINES = Regex(",(?=\\S)")
 
 private class Described(val schema: MenuSchema?, val error: String?, val missing: Boolean = false, val loading: CompletableDeferred<Unit>? = null)
 
-private val earlyTables = setOf(
-    "interface", "interface/bridge", "interface/bridge/host", "interface/bridge/port", "interface/vlan",
-    "interface/wifi/registration-table", "interface/wireless/registration-table",
-    "ip/address", "ip/arp", "ip/route", "ip/dhcp-server/lease", "ip/dns/static", "ip/dns/cache",
-    "ip/neighbor", "ipv6/address", "ipv6/neighbor", "ipv6/route",
-) + listOf("ip", "ipv6").flatMap { family ->
-    listOf("filter", "nat", "raw", "mangle", "address-list", "connection").map { "$family/firewall/$it" }
-}
-
 @Composable
 private fun PathView(
     session: DeviceSession,
@@ -393,9 +389,9 @@ private fun PathView(
     val described by produceState<Described?>(initial, session, path, tab.shown?.native?.handler, defaults, combos, radios, early) {
         value = try {
             // read the rows before asking the console for the syntax of every field
-            if (value == null && session.device.platform == Platform.RouterOs && session.capabilities.menuContents &&
-                path.toString() in earlyTables && !session.nativeStands(path) && !tab.shown?.columns.isNullOrEmpty() &&
-                !tab.shown.isLog && tab.shown.files != true
+            if (value == null && session.device.platform == Platform.RouterOs &&
+                (session.device.version.startsWith("6.") || session.capabilities.menuContents && !tab.shown?.columns.isNullOrEmpty()) &&
+                path.toString() in earlyTables && !session.nativeStands(path) && !tab.shown.isLog && tab.shown?.files != true
             ) {
                 val loaded = CompletableDeferred<Unit>()
                 value = Described(MenuSchema(path, NodeKind.List, emptyList(), emptyList(), emptyList()), null, loading = loaded)
@@ -404,7 +400,11 @@ private fun PathView(
             // a table of the WinBox port needs no dropdowns, which its form reads when it opens; a query keeps them, as the interfaces of Torch. The
             // description is parsed off the thread of the window
             val asked = opening?.outline?.await()?.getOrThrow() ?: withContext(Dispatchers.Default) {
-                if (path.segments.firstOrNull() == NATIVE_PATHS && tab.shown?.native?.let { it.query == null } == true) session.outline(path) else session.describe(path)
+                when {
+                    path.segments.firstOrNull() == NATIVE_PATHS && tab.shown?.native?.let { it.query == null } == true -> session.outline(path)
+                    session is PackFieldsSession && path.toString() in earlyTables -> session.tableSchema(path)
+                    else -> session.describe(path)
+                }
             }
             val schema = asked.withCombos(combos, session.comboCounts(combos))
             recall?.schemas?.set(path, schema)
@@ -630,7 +630,7 @@ private fun ListView(
     var failed by remember(session, path, filter, refresh) { mutableStateOf(false) }
     var lost by remember(session, path, filter, refresh) { mutableStateOf(false) }
     val received = key(session, path, filter, refresh, started) {
-        remember {
+        val source = remember {
             val rows = started?.rows ?: session.watch(path, filter).onEach(timer::record).tableRows(150.milliseconds).flowOn(Dispatchers.Default)
             rows.catch {
                 failed = true
@@ -638,7 +638,11 @@ private fun ListView(
                 problem = (it as? DeviceException)?.message ?: getString(Res.string.list_read_failed)
                 lost = it is DeviceException && it.category == ErrorCategory.ConnectionLost && it.message != LINK_LOST
             }
-        }.collectAsState(started?.initial).value
+        }
+        val web = LocalWebShown.current
+        produceState(started?.initial, source, web) {
+            if (!web) source.collect { value = it }
+        }.value
     }
     val current = key(session, recalled, refresh) { received.heldWhile(paused && received != null) }
     val arrived = current?.items ?: recall?.previous(recalled)
@@ -649,7 +653,7 @@ private fun ListView(
         problem = null
         refresh++
     }
-    if (received != null || failed) SideEffect { loading?.complete(Unit) }
+    if (received != null && received.progress == null || failed) SideEffect { loading?.complete(Unit) }
     val complete = received?.items
     if (complete != null && received.progress == null && !failed) {
         SideEffect(recall, recalled, received) { recall?.keep(recalled, complete) }
@@ -1088,6 +1092,7 @@ private fun ListView(
             val tools = present(session, pack?.menu.orEmpty()).filter { it.window == null || session.ssh != null }
             val labelled = remember(available, schema, tab.labels) { available.groupBy { named(it).lowercase() } }
             fun filled(link: PackLink) = link.fill.all { fill -> fill.from?.let { it == ".id" || labelled[it.lowercase()]?.size == 1 } != false }
+            val rowTools = if (selected.size == 1) tools.filter { !it.global && filled(it) } else emptyList()
             fun valueOf(fill: PackFill, row: Item): String? {
                 val value = when (val from = fill.from) {
                     null -> row["name"] ?: row.id
@@ -1110,7 +1115,7 @@ private fun ListView(
                     act { session.add(path, columns.toMap()) }
                     return
                 }
-                val names = if (link.mergeRows) selection.mapNotNull { item ->
+                val names = if (link.mergeRows || row != null && fill["id"] == row.id) selection.mapNotNull { item ->
                     (item["identity"] ?: item["name"])?.takeIf { it.isNotBlank() }?.let { item.id to it }
                 }.toMap() else emptyMap()
                 onOpenWindow(link.entry(row?.let { it["name"] ?: it.id }, fill, names))
@@ -1168,6 +1173,7 @@ private fun ListView(
                     if (canAdd && session.device.platform == Platform.RouterOs) ToolbarButton(stringResource(Res.string.list_paste), Lucide.ClipboardPaste, { paste() }, iconOnly = true)
                 }
                 when {
+                    compact && rowTools.isNotEmpty() -> RowActions(actions, rowTools, ::available, ::run, ::openLink, iconOnly = true)
                     actions.isEmpty() || side -> {}
                     classic && !compact && !short -> for (action in actions) {
                         val icon = icons["command/${action.command}"]
@@ -1288,7 +1294,7 @@ private fun ListView(
                         }
                         shown.singleOrNull { it.id in state.selected }?.let { row -> MenuLine(stringResource(Res.string.list_open), "Enter") { pick { openRow(row) } } }
                         for (client in clients) MenuLine(client.title, "") { pick { onOpenWindow(client) } }
-                        val offered = if (state.selected.size == 1) (tools.filter { !it.global && filled(it) } + linked.filter { it.argument != null || it.fill.any { fill -> fill.from == ".id" } }).distinctBy { it.title to it.path } else linked.filter { it.mergeRows }
+                        val offered = if (state.selected.size == 1) (rowTools + linked.filter { it.argument != null || it.fill.any { fill -> fill.from == ".id" } }).distinctBy { it.title to it.path } else linked.filter { it.mergeRows }
                         for (link in offered) MenuLine(link.title, "") { pick { openLink(link) } }
                         if (offered.isNotEmpty()) MenuSeparator()
                         if (commandsOf(chosenRows()).isNotEmpty()) {
@@ -1367,7 +1373,21 @@ private fun ListView(
                         Text(rows.size.toString(), Modifier.background(palette.badge).padding(horizontal = 6.dp), style = Theme.type.small)
                     } else CountPill(count)
                     if (!session.capabilities.offline && modernNative) LiveSwitch(!paused) { paused = !it }
-                    if (state.selected.isNotEmpty()) Text(stringResource(Res.string.list_selected, state.selected.size), style = Theme.type.small, color = palette.muted)
+                    if (compact) {
+                        val picking = state.selecting || state.selected.isNotEmpty()
+                        val label = when {
+                            state.selected.isNotEmpty() -> stringResource(Res.string.list_selected, state.selected.size)
+                            picking -> stringResource(Res.string.list_cancel)
+                            else -> stringResource(Res.string.list_select)
+                        }
+                        ToolbarButton(label, if (picking) Lucide.X else Lucide.CheckCheck, {
+                            state.selecting = !picking
+                            state.selected = emptySet()
+                            state.anchor = null
+                        }, Modifier.testTag("select-rows"), enabled = picking || shown.isNotEmpty(), active = picking)
+                    } else if (state.selected.isNotEmpty()) {
+                        Text(stringResource(Res.string.list_selected, state.selected.size), style = Theme.type.small, color = palette.muted)
+                    }
                     if (!compact) {
                         for (property in pack?.totals.orEmpty()) {
                             val sum = remember(shown, property) { total(shown, property) } ?: continue
@@ -1539,6 +1559,24 @@ internal fun present(session: DeviceSession, links: List<PackLink>): List<PackLi
     return if (missing.isEmpty()) links else links.filter { it.path !in missing }
 }
 
+private class RowCommand(val title: String, val icon: ThemeIcon?, val enabled: Boolean, val run: () -> Unit)
+
+@Composable
+internal fun RowActions(
+    actions: List<PackAction>,
+    links: List<PackLink>,
+    available: (PackAction) -> Boolean,
+    run: (PackAction) -> Unit,
+    open: (PackLink) -> Unit,
+    iconOnly: Boolean = false,
+) {
+    val icons = Theme.icons
+    val entries = actions.map { RowCommand(it.title, icons["command/${it.command}"], available(it)) { run(it) } } +
+        links.map { RowCommand(it.title, icons["link/${it.title}"], true) { open(it) } }
+    ActionsMenu(stringResource(Res.string.form_actions), Lucide.Zap, entries, { it.enabled }, { it.title },
+        Modifier.testTag("row-actions"), iconOnly = iconOnly, iconOf = { it.icon }) { it.run() }
+}
+
 @Composable
 internal fun <T> ActionsMenu(
     title: String,
@@ -1585,10 +1623,11 @@ internal fun <T> ActionsMenu(
 
 @Composable
 private fun MenuLine(title: String, keys: String, onClick: () -> Unit) {
+    val compact = LocalCompact.current
     DropdownItem(onClick) {
         Row(Modifier.widthIn(min = 220.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f))
-            Text(keys, Modifier.padding(start = 16.dp), color = Theme.palette.muted, style = Theme.type.small)
+            if (!compact && keys.isNotEmpty()) Text(keys, Modifier.padding(start = 16.dp), color = Theme.palette.muted, style = Theme.type.small)
         }
     }
 }

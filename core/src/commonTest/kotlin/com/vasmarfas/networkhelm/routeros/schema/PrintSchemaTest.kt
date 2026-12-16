@@ -16,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 
 class PrintSchemaTest {
 
@@ -40,6 +41,40 @@ class PrintSchemaTest {
         }
 
         override fun command(words: List<String>, sent: CompletableDeferred<Unit>?): Flow<ApiReply> = error("not used")
+    }
+
+    @Test
+    fun fullSnapshotSuppliesFieldsUntilTheSchemaIsReset() = runTest {
+        val router = Router()
+        val schemas = PrintSchema(router)
+        val path = MenuPath.parse("ip/address")
+        schemas.observe(path, listOf(mapOf(".id" to "*2", "disabled" to "true")))
+        val schema = schemas.describe(path)
+        assertIs<ValueType.YesNo>(schema.argument("disabled")?.type)
+        assertEquals(true, "enable" in schema.commands)
+        assertEquals(emptyList(), router.asked)
+        schemas.forget()
+        assertIs<ValueType.Text>(schemas.describe(path).argument("address")?.type)
+        assertEquals("/ip/address/print", router.asked.last())
+        val dns = MenuPath.parse("ip/dns")
+        schemas.observe(dns, emptyList())
+        assertEquals(NodeKind.Settings, schemas.describe(dns).kind)
+    }
+
+    @Test
+    fun fieldsOfALargeSnapshotIncludeLateValuesAndNewRows() = runTest {
+        val router = Router()
+        val schemas = PrintSchema(router)
+        val path = MenuPath.parse("ip/firewall/address-list")
+        schemas.observe(path, emptyList())
+        val rows = List(2_600) { mapOf(".id" to "*$it", "disabled" to "false", "comment" to "true") }
+        schemas.observe(path, rows + mapOf("comment" to "last", "timeout" to "1d"))
+        val fields = schemas.describe(path)
+        assertIs<ValueType.YesNo>(fields.argument("disabled")?.type)
+        assertIs<ValueType.Text>(fields.argument("comment")?.type)
+        assertIs<ValueType.Text>(fields.argument("timeout")?.type)
+        assertNull(fields.argument(".id"))
+        assertEquals(emptyList(), router.asked)
     }
 
     @Test

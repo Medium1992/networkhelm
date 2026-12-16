@@ -431,6 +431,7 @@ internal class Assistant(
                     val topics = documentation.topics(primary.session.device.platform)
                     if (primary.session.device.platform == Platform.RouterOs) {
                         appendLine("For RouterOS CLI details, use a reference topic like cli:/ip/dns using an exact menu path.")
+                        appendLine("For other RouterOS topics, search the official manual with reference input search:<English keywords>, e.g. search:container mounts. Use public feature names only.")
                     }
                     if (topics.isNotEmpty()) appendLine("""Request {"tool":{"name":"reference","input":"<topic>"}} to check the manual. Available topics: ${topics.joinToString()}. Cite only retrieved sources with URLs.""")
                 }

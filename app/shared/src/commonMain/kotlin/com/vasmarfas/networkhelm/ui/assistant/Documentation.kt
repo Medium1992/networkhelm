@@ -26,6 +26,21 @@ private val sections = Regex("""</?(?:p|tr|li|div|br|h[1-6])\b[^>]*>""", RegexOp
 private val tags = Regex("<[^>]+>")
 private val spaces = Regex("[ \\t]+")
 private val hidden = Regex("""<(script|style|nav|aside)\b[^>]*>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE)
+private val manualEntry = Regex("""^- \[(.+?)\]\(https://manual\.mikrotik\.com/docs/([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)\.md\)""")
+
+private fun manualMatches(index: String, question: String): List<ReferencePage> {
+    val terms = words(question)
+    if (terms.isEmpty()) return emptyList()
+    return index.lineSequence().mapNotNull { line ->
+        val (title, path) = manualEntry.find(line)?.destructured ?: return@mapNotNull null
+        val keys = words("$title $path")
+        val hits = terms.count { it in keys }
+        if (hits == 0) return@mapNotNull null
+        val titleWords = words(title)
+        val score = hits * 10 + terms.count { it in titleWords }
+        ReferencePage(title, "https://manual.mikrotik.com/docs/$path/") to score
+    }.sortedByDescending { it.second }.distinctBy { it.first.url }.take(2).map { it.first }.toList()
+}
 
 private fun pageText(body: String): String {
     val raw = body.trim()
@@ -68,12 +83,22 @@ internal class Documentation(private val online: Boolean = true, private val req
     suspend fun read(platform: Platform?, manual: Manual?, question: String): String {
         if (!online || platform == null && manual == null) return assistantReference(platform, manual, question)
         return withContext(Dispatchers.Default) {
-            val pages = platform?.let { fetch(it, referencePages(it, question), question, false) }
+            val pages = platform?.let {
+                val chosen = referencePages(it, question)
+                val search = it == Platform.RouterOs && chosen.none { page -> page.score(words(question)) > 0 }
+                fetch(it, chosen, question, false, search)
+            }
             assistantReference(platform, manual, question, pages)
         }
     }
 
     suspend fun lookup(platform: Platform, topic: String): String {
+        if (platform == Platform.RouterOs && topic.startsWith("search:")) {
+            val query = topic.removePrefix("search:").trim()
+            require(query.length in 3..160 && words(query).isNotEmpty())
+            if (!online) return "Offline link: https://manual.mikrotik.com/llms.txt"
+            return withContext(Dispatchers.Default) { fetch(platform, emptyList(), query, true, search = true) }
+        }
         val cli = platform == Platform.RouterOs && topic.startsWith("cli:/")
         val page = if (cli) {
             val menu = topic.removePrefix("cli:/")
@@ -84,9 +109,9 @@ internal class Documentation(private val online: Boolean = true, private val req
         return withContext(Dispatchers.Default) { fetch(platform, listOf(page), topic, true) }
     }
 
-    private suspend fun fetch(platform: Platform, pages: List<ReferencePage>, question: String, fresh: Boolean): String {
-        val cli = pages.first().topic.startsWith("cli:/")
-        val url = endpoint.text.toString().trim().takeIf { !cli && mcp && supportsMcp(platform) && validMcpUrl(it) }
+    private suspend fun fetch(platform: Platform, pages: List<ReferencePage>, question: String, fresh: Boolean, search: Boolean = false): String {
+        val cli = pages.firstOrNull()?.topic?.startsWith("cli:/") == true
+        val url = endpoint.text.toString().trim().takeIf { !cli && pages.isNotEmpty() && mcp && supportsMcp(platform) && validMcpUrl(it) }
         val http = lazy { ReferenceClient() }
         val get: ReferenceRequest = request ?: { address, body, protocol, session ->
             if (body == null) http.value.request(address)
@@ -100,26 +125,33 @@ internal class Documentation(private val online: Boolean = true, private val req
             }
         }
         try {
-            if (cli) {
+            var selected = pages
+            if (cli || search) {
                 val index = "https://manual.mikrotik.com/llms.txt"
                 val saved = lock.withLock {
                     cache[index]?.takeIf { it.at.elapsedNow().inWholeSeconds < 600 }
                 }
                 val catalog = saved?.text ?: attempt(3500) {
                     val entries = get(index, null, null, null).text.lineSequence()
-                        .filter { "](https://manual.mikrotik.com/docs/cli-reference/" in it }
-                        .map { it.substringAfter("](").substringBefore(')') }.joinToString("\n")
+                        .mapNotNull { manualEntry.find(it)?.value }.joinToString("\n")
                     require(entries.isNotEmpty())
                     lock.withLock { cache[index] = CachedPage(entries) }
                     entries
-                } ?: return "CLI index unavailable: $index"
-                if (catalog.lineSequence().none { it == pages.single().source }) return "No such menu in the CLI index: $index"
+                }
+                if (cli) {
+                    if (catalog == null) return "CLI index unavailable: $index"
+                    if (catalog.lineSequence().none { it.endsWith("](${pages.single().source})") }) return "No such menu in the CLI index: $index"
+                } else {
+                    if (catalog == null && pages.isEmpty()) return "Manual index unavailable: $index"
+                    selected = manualMatches(catalog.orEmpty(), question).ifEmpty { pages }
+                    if (selected.isEmpty()) return "No matching page in the manual: $index"
+                }
             }
             return coroutineScope {
                 val external = url?.let {
                     async { attempt(6500) { mcpReference(it, platform, pages.first(), get) } }
                 }
-                val results = pages.map { page ->
+                val results = selected.map { page ->
                     async {
                         val cached = lock.withLock {
                             cache[page.url]?.takeIf { !fresh && it.at.elapsedNow().inWholeSeconds < 600 }

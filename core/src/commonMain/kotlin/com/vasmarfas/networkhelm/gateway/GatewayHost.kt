@@ -9,6 +9,7 @@ import com.vasmarfas.networkhelm.model.LinkState
 import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.openwrt.OpenWrtLogin
+import com.vasmarfas.networkhelm.openwrt.OpenWrtPanels
 import com.vasmarfas.networkhelm.packs.NativeMenu
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.routeros.RouterOsLogin
@@ -128,6 +129,7 @@ class GatewayHost(
                 is Request.Link -> stream(id, LinkState.serializer(), session(request.session).link)
                 is Request.Packs -> value(id, ListSerializer(Pack.serializer()), session(request.session).packs(store))
                 is Request.Native -> value(id, NativeMenu.serializer().nullable, session(request.session).nativeMenu())
+                is Request.Panels -> value(id, OpenWrtPanels.serializer().nullable, session(request.session).openWrtPanels())
                 is Request.Words -> value(id, MapSerializer(String.serializer(), String.serializer()), session(request.session).words())
                 is Request.SafeModeActive -> stream(id, Boolean.serializer(), safeMode(request.session).active)
                 is Request.SafeModeActions -> stream(id, Int.serializer(), safeMode(request.session).actions)

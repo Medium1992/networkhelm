@@ -4,9 +4,8 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.ssh.SshSession
 
-// the ACL of LuCI has neither subscriptions nor network.interface up, so root over HTTP needs this group
 suspend fun installAcl(ssh: SshSession) {
-    val script = "cat > $ACL_FILE <<'EOF'\n$ACL\nEOF\n" +
+    val script = "set -e\ncat > $ACL_FILE <<'EOF'\n$ACL\nEOF\n" +
         "grep -qx $ACL_FILE /etc/sysupgrade.conf || echo $ACL_FILE >> /etc/sysupgrade.conf\n" +
         "/etc/init.d/rpcd reload\n"
     val result = ssh.exec(script)
@@ -20,14 +19,27 @@ internal val ACL = """
 	"networkhelm": {
 		"description": "NetworkHelm client",
 		"read": {
-			"ubus": { "*": [ "*" ] },
-			"uci": [ "*" ],
-			"file": { "/*": [ "read", "list", "stat" ] }
-		},
+			"ubus": {
+				"uci": [ "configs", "get" ],
+				"system": [ "board", "info" ],
+				"networkhelm": [ "magitrickle", "mihomo" ],
+				"file": [ "list", "read" ],
+				"session": [ "access" ]
+			},
+			"file": {
+				"/usr/share/luci/menu.d": [ "list" ],
+				"/usr/share/luci/menu.d/*.json": [ "read" ],
+				"/www/luci-static/resources/view/status/*-services.js": [ "read" ]
+			},
+			"uci": [ "openssl", "ubootenv", "ubihealthd", "snmpd" ]
+		}
+	},
+	"networkhelm-magitrickle": {
+		"description": "Edit MagiTrickle groups and rules",
 		"write": {
-			"ubus": { "*": [ "*" ] },
-			"uci": [ "*" ],
-			"file": { "/*": [ "write", "exec" ] }
+			"ubus": {
+				"networkhelm": [ "magitrickle_edit" ]
+			}
 		}
 	}
 }

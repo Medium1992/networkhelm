@@ -487,6 +487,8 @@ class MacTelnetSsh internal constructor(
         register: (MacTelnetSession) -> Unit,
     ) -> MacTelnetSession,
 ) : SshSession {
+    override val macTransport get() = true
+
     override val supportsWritePlan get() = false
 
     private class Login(val key: Int, var session: MacTelnetSession? = null)

@@ -39,6 +39,7 @@ class ErrorTextTest {
 
     @Test
     fun aMessageOfTheAppFindsItsNarrowestTemplateAndATextOfTheRouterNone() {
+        assertEquals("error_openwrt_uci_read" to listOf("snmpd"), found("rpcd denied read access to UCI config snmpd. Check the login ACL and sign in again."))
         assertEquals("error_keenetic_move_one" to emptyList<String>(), found("Keenetic moves one rule at a time"))
         assertEquals("error_host_no_address" to listOf("192.0.2.5/24"), found("the host has no address 192.0.2.5/24"))
         assertEquals("sync_error_sign_in_refused" to listOf("oauth.yandex.ru", "access_denied: the user said no"), found("oauth.yandex.ru refused the sign-in: access_denied: the user said no"))

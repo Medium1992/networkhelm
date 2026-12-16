@@ -71,6 +71,7 @@ class Services(
     val releases: (suspend () -> String?)? = null,
     val changelog: (suspend (version: String) -> String?)? = null,
     val standalone: Boolean = false,
+    val pageRouter: SavedRouter? = null,
     // whether this copy of the app synchronises: of two copies on one data folder of the desktop, the one that holds its lock. Null on a
     // page a router or a gateway serves, which works with the data of that host and never synchronises
     val syncLock: (() -> Boolean)? = { true },

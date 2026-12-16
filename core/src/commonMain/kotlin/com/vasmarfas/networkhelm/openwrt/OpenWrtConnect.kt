@@ -43,15 +43,15 @@ suspend fun connectOpenWrt(login: OpenWrtLogin, trust: TrustPolicy, ssh: SshSess
     val tls = login.protocol.encrypted
     val ubus = HttpUbus(login.host, login.user, login.password) { if (tls) openTlsTrusted(login.host, login.port, trust) else openTcp(login.host, login.port) }
     val facts = readFacts(ubus, null)
-    OpenWrtSession(ubus, RpcdUci(ubus), facts, ssh, encrypted = tls, forms?.invoke(Listed(ubus, facts.objects)))
+    OpenWrtSession(ubus, RpcdUci(ubus), facts, ssh, encrypted = tls, forms?.invoke(Listed(ubus, facts.objects)), webPort = login.port)
 } catch (e: Exception) {
     throw e.toDeviceException()
 }
 
-suspend fun connectOpenWrt(user: String, password: String, web: UbusWeb, encrypted: Boolean): OpenWrtSession = try {
+suspend fun connectOpenWrt(user: String, password: String, web: UbusWeb, encrypted: Boolean, port: Int? = null): OpenWrtSession = try {
     stage(Stage.LoggingIn)
     val ubus = HttpUbus(user, password, web)
-    OpenWrtSession(ubus, RpcdUci(ubus), readFacts(ubus, null), null, encrypted, null)
+    OpenWrtSession(ubus, RpcdUci(ubus), readFacts(ubus, null), null, encrypted, null, webPort = port)
 } catch (e: Exception) {
     throw e.toDeviceException()
 }

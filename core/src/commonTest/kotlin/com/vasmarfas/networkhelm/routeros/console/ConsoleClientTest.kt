@@ -6,6 +6,7 @@ import com.vasmarfas.networkhelm.model.DeviceInfo
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.LinkState
+import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.SafeModeKind
@@ -110,7 +111,8 @@ private class FakeConsole(stale: String = "", banner: Boolean = true, private va
         } else {
             typed(line)
         }
-        val (begin, command, end) = checkNotNull(MARKERS.matchEntire(line)).destructured
+        val script = line.removeSurrounding("{\r", "\r}").replace(";\r", "; ").replace("\r", "")
+        val (begin, command, end) = checkNotNull(MARKERS.matchEntire(script)).destructured
         // a column the handler gives as {word} is the one that word starts at in the typed line
         val text = STOPPED_AT.replace(handler(command)) { "column ${line.indexOf(" " + it.groupValues[1]) + 2}" }
         val asking = text.startsWith("?")
@@ -119,6 +121,10 @@ private class FakeConsole(stale: String = "", banner: Boolean = true, private va
             return
         }
         val silent = text == "~"
+        if (text == "~end") {
+            out.trySend(bytesOf("\r\n$begin\r\n12\r\n$end\r\n"))
+            return
+        }
         val body = when {
             asking -> text.drop(1) + ": "
             silent -> ""
@@ -562,6 +568,40 @@ class ConsoleClientTest {
     private fun classic(handler: suspend (String) -> String) = ConsoleClient(1, Dialect.Classic) { FakeConsole(handler = handler).also { consoles += it } }
 
     @Test
+    fun aClassicListPreviewsOnlyTheFirst128RowsBeforeTheFullRead() = runTest {
+        val sent = mutableListOf<String>()
+        val client = classic { line ->
+            sent += line
+            when {
+                "count-only" in line -> "2600"
+                "system resource get" in line -> "\u0001free-memory\u0002num\u00021000000000\n\u0003"
+                else -> (0 until if (":pick" in line) 128 else 2600).joinToString("\n") { "\u0001.id\u0002id\u0002*$it\n\u0003" }
+            }
+        }
+        val preview = mutableListOf<Int>()
+        val rows = client.table(addresses) { _, _, added -> preview += added.size }
+        assertEquals(listOf(0, 128), preview)
+        assertTrue(" 0 128]" in sent.single { ":pick" in it })
+        assertEquals(2600, rows.size)
+        assertEquals("*2599", rows.last()[".id"])
+    }
+
+    @Test
+    fun classicServicesAndPackagesNeedNoPagingProbe() = runTest {
+        val sent = mutableListOf<String>()
+        val client = classic { command ->
+            sent += command
+            "\u0001name\u0002str\u0002test\n\u0003"
+        }
+        for (path in listOf("ip/service", "system/package", "system/package/update")) {
+            assertEquals("test", client.call(listOf("/$path/print")).rows.single()["name"])
+        }
+        assertEquals(3, sent.size)
+        assertTrue(sent.none { "count-only" in it })
+        assertTrue("find" !in sent.last())
+    }
+
+    @Test
     fun aConsoleOfRouterOs6PrintsTypedRecordsInOneLoop() = runTest {
         val sent = mutableListOf<String>()
         val client = classic { command ->
@@ -590,8 +630,23 @@ class ConsoleClientTest {
         val dns = listOf("/ip/dns/print")
         assertEquals(listOf(mapOf("allow-remote-requests" to "false", "servers" to "")), client.call(dns).rows)
         assertEquals(1, client.call(dns).rows.size)
-        assertEquals(1, sent.count { "find" in it })
+        assertTrue(sent.none { "find" in it })
         assertEquals(2, sent.count { it == recordLine("/ip dns get") })
+        val settings = listOf("/ip/settings/print")
+        repeat(2) { client.call(settings) }
+        assertEquals(1, sent.count { "find" in it })
+        assertEquals(2, sent.count { it == recordLine("/ip settings get") })
+    }
+
+    @Test
+    fun aClassicReadRetriesAStalledEchoAndFinishesWithoutAPrompt() = runTest {
+        var sent = 0
+        val client = classic { if (++sent == 1) "~echo" else "~end" }
+        val result = withTimeout(4_000) { client.call(listOf("/ip/address/print", "=count-only=")) }
+        assertEquals("12", result.done["ret"])
+        assertEquals(2, sent)
+        assertTrue(consoles.first().closed)
+        client.close()
     }
 
     @Test
@@ -1447,10 +1502,38 @@ class ConsoleClientTest {
         val progress = mutableListOf<Int>()
         assertEquals(3_000, client.table(listOf("/ip/address/print")) { read, _, added ->
             progress += read
-            if (read == 2_000) assertEquals("*1999", added.last()[".id"])
+            if (read in 1 until 3_000) assertEquals("*${read - 1}", added.last()[".id"])
         }.size)
-        assertEquals(listOf(0, 2_000, 3_000), progress)
-        assertTrue(":foreach i in=[:pick [/ip address find] 2000 4000] do={" in sent.last())
+        assertEquals(listOf(0, 128, 2_128, 3_000), progress)
+        assertTrue(":foreach i in=[:pick [/ip address find] 2128 4128] do={" in sent.last())
+    }
+
+    @Test
+    fun aClassicMacSessionKeepsReadingShortPagesEvenWhenTheRouterHasMemory() = runTest {
+        val starts = mutableListOf<Int>()
+        val client = ConsoleClient(1, Dialect.Classic, shortPages = true) {
+            FakeConsole { command ->
+                when {
+                    "count-only" in command -> "360"
+                    "free-memory" in command -> "\u0001free-memory\u0002num\u0002100000000\n\u0003"
+                    else -> {
+                        val pick = requireNotNull(PICK.find(command))
+                        val from = pick.groupValues[1].toInt()
+                        val end = pick.groupValues[2].toInt()
+                        starts += from
+                        assertEquals(128, end - from)
+                        (from until minOf(end, 360)).joinToString("\n") { "\u0001.id\u0002id\u0002*$it\n\u0003" }
+                    }
+                }
+            }
+        }
+        val words = listOf("/ip/address/print")
+        val progress = mutableListOf<Int>()
+        val first = client.table(words) { read, _, _ -> progress += read }
+        assertEquals((0 until 360).map { "*$it" }, first.map { it[".id"] })
+        assertEquals(listOf(0, 128, 256, 360), progress)
+        assertEquals(first, client.call(words).rows)
+        assertEquals(listOf(0, 128, 256, 0, 128, 256), starts)
     }
 
     @Test
@@ -1606,11 +1689,62 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun aClassicSettingsProbeKeepsSyntaxErrorsAndRetriesOnlyReads() = runTest {
+        val shell = FakeConsole(stale = "\r\n  MikroTik RouterOS 6.49.23\r\n$PROMPT_TEXT", asks = false) { command ->
+            when {
+                "count-only" in command -> "!expected end of command (line 1 column 33)"
+                "find" in command -> "!bad command name find (line 1 column 30)"
+                " get" in command -> "\u0001servers\u0002str\u0002192.0.2.1\n\u0003"
+                else -> "!failure: read only"
+            }
+        }
+        val client = ConsoleClient(1, Dialect.Classic) { shell }
+        val settings = listOf("/ip/settings/print")
+        val count = assertFailsWith<ApiTrapException> { client.call(settings + "=count-only=") }
+        assertEquals("unknown parameter", count.message)
+        assertTrue(shell.history.single().startsWith(":put "))
+        assertEquals("192.0.2.1", client.call(settings).rows.single()["servers"])
+        assertEquals(2, shell.history.count { "find" in it })
+        assertFailsWith<ApiTrapException> { client.call(listOf("/ip/dns/set", "=servers=192.0.2.2")) }
+        assertEquals(1, shell.history.count { "/ip dns set " in it })
+        client.close()
+    }
+
+    @Test
+    fun aRouterOs6LoginReadsRightsAndEnabledPackagesInOneCall() = runTest {
+        val ssh = loginConsole(asks = false, version = "6.49.23") { command ->
+            when {
+                "/system resource get" in command -> {
+                    assertTrue("/system package find where disabled=no" in command)
+                    assertTrue("/user group get" in command)
+                    "architecture-name=arm;board-name=RB4011;version=6.49.23\nlab\nsoftware-id=test\nread;test;!write\nsystem\nwireless"
+                }
+                "/ip service find" in command -> "\u0001name\u0002str\u0002winbox\n\u0003"
+                else -> error(command)
+            }
+        }
+        val session = assertNotNull(connectRouterOsConsole(ssh, "tester", this, native = side, consoles = 1))
+        try {
+            assertEquals(1, consoles.single().history.size)
+            assertEquals(setOf("system", "wireless"), session.device.packages)
+            assertEquals(setOf("read", "test"), session.device.policies)
+            val rows = session.watch(MenuPath.parse("ip/service")).first { it is ListEvent.Snapshot } as ListEvent.Snapshot
+            assertEquals("winbox", rows.items.single()["name"])
+            val script = consoles.single().history.last()
+            assertTrue(script.startsWith("{\r:put ") && script.endsWith("\r}"))
+            assertTrue(script.split('\r').all { it.length < 80 })
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun aRouterOs6GreetingSkipsSerializationAndReusesTheFirstConsole() = runTest {
         val commands = mutableListOf<String>()
         val ssh = loginConsole(asks = false, version = "6.49.23") { command ->
             commands += command
             when {
+                command.startsWith("{") -> "!no such item"
                 command.startsWith(":put [/system resource get]") ->
                     "architecture-name=arm;board-name=cAP ac;version=6.49.23 (stable)\nlab-ap\nsoftware-id=test"
                 "/system package find" in command -> "system\nwireless"

@@ -14,6 +14,25 @@ import kotlin.test.assertTrue
 
 class DocumentationTest {
     @Test
+    fun searchesTheOfficialIndexLocallyAndOnlyLoadsManualPages() = runBlocking {
+        val index = "https://manual.mikrotik.com/llms.txt"
+        val page = "https://manual.mikrotik.com/docs/network-management/romon.md"
+        val visited = mutableListOf<String>()
+        val docs = Documentation { url, _, _, _ ->
+            visited.add(url)
+            ReferenceReply(when (url) {
+                index -> "- [RoMON](https://example.org/romon.md)\n- [RoMON]($page): example"
+                page -> "RoMON settings"
+                else -> error("Unexpected address")
+            })
+        }
+        assertTrue("RoMON settings" in docs.read(Platform.RouterOs, null, "RoMON private.host"))
+        assertTrue("RoMON settings" in docs.lookup(Platform.RouterOs, "search:RoMON"))
+        assertTrue("No matching page" in docs.lookup(Platform.RouterOs, "search:unknown-feature"))
+        assertEquals(listOf(index, page, page), visited)
+    }
+
+    @Test
     fun cliPathsMustBeInThePublicIndexBeforeFetching() = runBlocking {
         val index = "https://manual.mikrotik.com/llms.txt"
         val page = "https://manual.mikrotik.com/docs/cli-reference/ip/dns.md"

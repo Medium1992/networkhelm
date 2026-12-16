@@ -62,6 +62,7 @@ class OpenWrtSession(
     encrypted: Boolean,
     private val forms: LuciForms? = null,
     private val pollInterval: Duration = 1.seconds,
+    private val webPort: Int? = null,
 ) : DeviceSession {
     override val ssh: SshSession? = ssh?.let(::OpenWrtSsh)
     override val fileChannel: SftpClient? = if ("file" in facts.objects) RpcdFiles(ubus) else null
@@ -83,11 +84,14 @@ class OpenWrtSession(
     private val tools = Tools(ubus, facts.objects)
     private val objects = facts.objects
     private val installed = facts.versions
+    private val apps = facts.apps
     private val lock = Mutex()
     private val reading = Mutex()
+    private var configNames: Pair<TimeMark, Set<String>?>? = null
     private var validation: Map<String, Map<String, Map<String, String>>>? = null
     private var views: Map<String, List<String>>? = null
     private var shown: List<LuciNode>? = null
+    private var noMenuFiles = false
     private val maps = mutableMapOf<String, List<LuciMap>>()
     private val protocols = mutableMapOf<String, List<LuciOption>>()
     private val edits = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -102,7 +106,12 @@ class OpenWrtSession(
                 if (isWireguardPeers(path)) return@deviceErrors describeWireguardPeers(path, all)
                 val sections = all.filter { typed(it, type) }
                 // the handlers of the protocols give the forms of an interface and the types of their options, and are asked once for both
-                val handlers = if (config == "network" && type == "interface") ubus.call("network", "get_proto_handlers") else null
+                val handlers = if (config == "network" && type == "interface") try {
+                    ubus.call("network", "get_proto_handlers")
+                } catch (e: UbusException) {
+                    if (e.status !in optionalUbus) throw e
+                    null
+                } else null
                 val forms = luci(config).filter { it.type == type }
                 val protocols = protocols(handlers, sections)
                 val offering = protocols.flatMap { (proto, options) -> options.mapNotNull { it.name }.map { it to mapOf("proto" to proto) } }.groupBy({ it.first }, { it.second })
@@ -124,34 +133,80 @@ class OpenWrtSession(
                     }
                 }
                 val frequency = forms.firstNotNullOfOrNull { section -> section.options.firstOrNull { it.name == "_freq" }?.let { option -> section.tabs.firstOrNull { it.name == option.tab } } }
-                    ?.let { tab -> radioFields(sections, tab.shown, ofViews.firstOrNull { it.name == "txpower" }, ofViews.firstOrNull { it.name == "country" }) }.orEmpty()
-                val fromForms = (frequency + ofViews + offered).distinctBy { it.name }.sortedBy { argument -> tabs.indexOfFirst { it.shown == argument.tab } }
+                    ?.let { tab -> radioFields(sections, tab.shown, ofViews.firstOrNull { it.name == "txpower" }, ofViews.firstOrNull { it.name == "country" }) }
+                    ?: if (config == "wireless" && type == "wifi-device" && "iwinfo" in objects) {
+                        radioFields(sections, null, Argument("txpower", ValueType.Text()), Argument("country", ValueType.Text()))
+                    } else emptyList()
+                val fromForms = (frequency + ofViews + offered).groupBy { it.name }.values.map { same ->
+                    val first = same.first()
+                    if (same.size == 1 || same.any { it.type != first.type }) first else first.copy(
+                        depends = if (same.any { it.depends.isEmpty() }) emptyList() else same.flatMap { it.depends }.distinct(),
+                        choices = if (first.type == ValueType.Flag) first.choices else same.flatMap { it.choices }.distinct(),
+                    )
+                }.sortedBy { argument -> tabs.indexOfFirst { it.shown == argument.tab } }
                 val (types, handled) = types(config, type, handlers)
                 val wireless = if (config == "wireless") wirelessTypes(type, sections, all) else emptyMap()
-                val names = (types.keys + sections.flatMap { it.options.keys + it.lists.keys }).distinct() - fromForms.map { it.name }.toSet()
+                val basic = if (fromForms.isEmpty()) basicFields(config, type) else emptyList()
+                val names = (basic + types.keys + sections.flatMap { it.options.keys + it.lists.keys }).distinct() - fromForms.map { it.name }.toSet()
                 val tabbed = fromForms.any { it.tab != null }
                 val labels = fromForms.mapNotNull { it.label }.toSet()
                 val arguments = (fromForms + names.map { name ->
-                    val argument = (types[name] ?: wireless[name])?.let { uciArgument(name, it) }
-                        ?: uciSwitch(name, sections.mapNotNull { it.options[name] })
-                        ?: Argument(name, if (sections.any { name in it.lists }) ValueType.Many(ValueType.Text(), LIST) else ValueType.Text())
-                    argument.copy(label = name.takeIf { label(name) in labels } ?: argument.label, tab = OTHER.takeIf { tabbed }, depends = handled[name].orEmpty().map { mapOf("proto" to it) }, optional = true)
-                }).let { if (config == "wireless" && type == "wifi-iface") withRadio(it, tabs.firstOrNull()?.shown, all) else it }
+                    val argument = basicArgument(config, type, name, sections, types[name] ?: wireless[name])
+                    val depends = when {
+                        config == "network" && type == "interface" && name in listOf("device", "auto", "proto", "disabled") -> emptyList()
+                        config == "network" && type == "interface" && name in listOf("ipaddr", "netmask", "gateway") && name !in handled -> listOf(mapOf("proto" to "static"))
+                        else -> handled[name].orEmpty().map { mapOf("proto" to it) }
+                    }
+                    val field = argument.copy(label = name.takeIf { label(name) in labels } ?: argument.label, tab = OTHER.takeIf { tabbed }, depends = depends, optional = true)
+                    if (fromForms.isEmpty()) field.grouped(config, type) else field
+                }).map { raw ->
+                    val arg = raw.protectedField(config)
+                    val source = fieldSource(config, type, arg.name)
+                    val options = when {
+                        arg.name == "proto" && handlers != null -> (arg.choices + handlers.keys + sections.mapNotNull { it.options["proto"] }).distinct()
+                        source != null && arg.choices.isEmpty() -> picked.getOrPut(source) { picks(source) }
+                        else -> arg.choices
+                    }
+                    if (options == arg.choices) arg else arg.copy(choices = options)
+                }.let { if (config == "wireless" && type == "wifi-iface") withRadio(it, tabs.firstOrNull()?.shown ?: it.firstOrNull()?.tab, all) else it }
                 if (forms.isNotEmpty() && forms.all { it.single && it.config == null } && sections.size <= 1) {
-                    MenuSchema(path, NodeKind.Settings, emptyList(), listOf("print", "set"), arguments)
+                    MenuSchema(path, NodeKind.Settings, emptyList(), uciCommands(config, settings = true), arguments)
                 } else {
                     val named = listOf(Argument(NAME, ValueType.Text(), fixed = true)).takeUnless { forms.isNotEmpty() && forms.all { it.anonymous == true && it.named != true } }.orEmpty()
-                    MenuSchema(path, NodeKind.List, emptyList(), listOf("print", "add", "set", "remove", "move"), named + arguments, prefill = forms.fold(emptyMap()) { values, form -> values + form.added })
+                    MenuSchema(path, NodeKind.List, emptyList(), uciCommands(config), named + arguments, prefill = forms.fold(emptyMap()) { values, form -> values + form.added })
                 }
             }
         }
+    }
+
+    private suspend fun uciCommands(config: String, settings: Boolean = false): List<String> = when {
+        ubus is HttpUbus && !ubus.canWriteConfig(config) -> listOf("print")
+        settings -> listOf("print", "set")
+        else -> listOf("print", "add", "set", "remove", "move")
     }
 
     // the menu asks only whether a config is there, without the forms of LuCI and the choices that describe reads
     override suspend fun has(path: MenuPath): Boolean = when {
         path.segments.firstOrNull() == "status" -> live.has(path)
         isWireguardPeers(path) -> hasWireguard()
-        else -> live.has(path) || tools.schema(path) != null || path.segments.isEmpty() || path.segments.size <= 2 && present { deviceErrors { uci.sections(path.segments[0]) } }
+        live.has(path) || tools.schema(path) != null || path.segments.isEmpty() -> true
+        path.segments.size > 2 -> false
+        else -> {
+            val name = path.segments.first()
+            deviceErrors { menuConfigs() }?.contains(name) ?: present { deviceErrors { uci.sections(name) } }
+        }
+    }
+
+    private suspend fun menuConfigs(): Set<String>? = reading.withLock {
+        configNames?.takeIf { it.first.elapsedNow() < 3.seconds }?.let { return@withLock it.second }
+        val names = try {
+            uci.configs().toSet()
+        } catch (e: UbusException) {
+            if (e.status !in listOf(UbusStatus.PERMISSION_DENIED, UbusStatus.METHOD_NOT_FOUND, UbusStatus.NOT_SUPPORTED, UbusStatus.NOT_FOUND)) throw e
+            null
+        }
+        configNames = TimeSource.Monotonic.markNow() to names
+        names
     }
 
     override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> =
@@ -291,7 +346,7 @@ class OpenWrtSession(
         false
     }
 
-    private fun describeWireguardPeers(path: MenuPath, all: List<UciSection>): MenuSchema {
+    private suspend fun describeWireguardPeers(path: MenuPath, all: List<UciSection>): MenuSchema {
         val interfaces = wireguardInterfaces(all)
         val sections = all.filter { it.type.startsWith(WIREGUARD_PREFIX) }
         val base = listOf(
@@ -321,7 +376,7 @@ class OpenWrtSession(
             path,
             NodeKind.List,
             emptyList(),
-            listOf("print", "add", "set", "remove", "move"),
+            uciCommands("network"),
             base + extra,
             prefill = interfaces.singleOrNull()?.let { mapOf("interface" to it) }.orEmpty(),
         )
@@ -393,19 +448,56 @@ class OpenWrtSession(
         luciMenu(shownMenu(forms)) { maps(forms, it) }
     }
 
-    private suspend fun shownMenu(forms: LuciForms): List<LuciNode> {
+    override suspend fun openWrtPanels(): OpenWrtPanels = deviceErrors {
+        val nodes = panelNodes(shownMenu(forms))
+        val configs = menuConfigs().orEmpty()
+        val pages = nodes.mapNotNull { node ->
+            val title = node.title ?: return@mapNotNull null
+            val names = node.configs.toMutableSet()
+            val app = node.app.removePrefix("luci-app-")
+            if (app in configs) names += app
+            val view = node.view
+            var anchors = false
+            if (view != null && view.startsWith("status/") && view.endsWith("-services") && view.matches(serviceView)) {
+                val js = panelFile("/www/luci-static/resources/view/$view.js").orEmpty()
+                names += serviceConfigs(js, configs)
+                anchors = "location.hash" in js
+            }
+            OpenWrtPanel(title, node.path, names.toList(), anchors)
+        }
+        val groups = (ubus as? HttpUbus)?.readGroups
+        val available = if (noMenuFiles && groups != null) standardPanels(groups, configs) else pages
+        OpenWrtPanels(capabilities.encrypted, webPort, available)
+    }
+
+    private suspend fun panelFile(path: String): String? = try {
+        readFile(ubus, objects, ssh, path, 512 * 1024)
+    } catch (e: UbusException) {
+        if (e.status !in optionalUbus) throw e
+        null
+    }
+
+    private suspend fun shownMenu(forms: LuciForms?): List<LuciNode> {
         reading.withLock { shown }?.let { return it }
-        val nodes = forms.menu()
+        val menu = forms?.menu() ?: apps.filter { it.matches(menuFile) }.flatMap { app ->
+            panelFile("$MENUS/$app.json")?.let { menuNodes(app, it) }.orEmpty()
+        }
+        noMenuFiles = menu.isEmpty()
+        val groups = (ubus as? HttpUbus)?.readGroups
+        val nodes = allowedLuciNodes(menu) { node -> groups == null || "*" in groups || node.acl.all { it in groups } }
         val files = fileKinds(ubus, objects, nodes.flatMap { conditionPaths(it.fs) }.toSet())
-        val configs = nodes.flatMap { conditionConfigs(it.uci) }.toSet().associateWith { config ->
+        val names = menuConfigs()
+        val configs = nodes.flatMap { conditionConfigs(it.uci) }.toSet().filter { names == null || it in names }.associateWith { config ->
             try {
                 uci.sections(config)
             } catch (e: UbusException) {
-                if (e.status != UbusStatus.NOT_FOUND) throw e
+                if (e.status != UbusStatus.NOT_FOUND && e.status != UbusStatus.PERMISSION_DENIED) throw e
                 emptyList()
             }
         }
-        return nodes.filter { satisfied(it.fs, it.uci, files) { config -> configs[config] } }.also { reading.withLock { shown = it } }
+        return allowedLuciNodes(nodes) { node ->
+            satisfied(node.fs, node.uci, files) { config -> configs[config] }
+        }.also { reading.withLock { shown = it } }
     }
 
     // a wireless network added without a radio never comes up, so the radio is a choice given as it is added
@@ -424,7 +516,7 @@ class OpenWrtSession(
                 ubus.call("network.wireless", "get_validate", JsonObject(mapOf("device" to JsonPrimitive(radio))))[radio]?.jsonObject?.get(kind)?.jsonObject.orEmpty()
                     .map { (option, datatype) -> option to datatype.jsonPrimitive.content }
             } catch (e: UbusException) {
-                if (e.status != UbusStatus.METHOD_NOT_FOUND && e.status != UbusStatus.NOT_FOUND && e.status != UbusStatus.PERMISSION_DENIED) throw e
+                if (e.status !in optionalUbus && e.status != UbusStatus.INVALID_ARGUMENT && e.status != UbusStatus.NO_DATA) throw e
                 emptyList()
             }
         }.toMap()
@@ -467,7 +559,7 @@ class OpenWrtSession(
             else -> emptyList()
         }
     } catch (e: UbusException) {
-        if (e.status != UbusStatus.NOT_FOUND && e.status != UbusStatus.PERMISSION_DENIED) throw e
+        if (e.status !in optionalUbus) throw e
         emptyList()
     }
 
@@ -486,7 +578,7 @@ class OpenWrtSession(
                     types.jsonObject.mapValues { (_, options) -> options.jsonObject.mapValues { it.value.jsonPrimitive.content } }
                 }
             } catch (e: UbusException) {
-                if (e.status != UbusStatus.PERMISSION_DENIED) throw e
+                if (e.status !in optionalUbus) throw e
                 emptyMap()
             }.also { validation = it }
         }
@@ -574,6 +666,9 @@ class OpenWrtSession(
         val keptJson = Json { ignoreUnknownKeys = true }
     }
 }
+
+private val menuFile = Regex("[a-zA-Z0-9_][a-zA-Z0-9._-]*")
+private val serviceView = Regex("status/[a-zA-Z0-9_-]+")
 
 private inline fun <T> deviceErrors(block: () -> T): T = try {
     block()

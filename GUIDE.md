@@ -136,7 +136,9 @@ The button with a terminal icon next to "Import" takes the hosts of an OpenSSH c
 
 Click the chat icon above the connection form or on the router toolbar. On a computer the assistant opens on the right. Drag the left edge to resize it. The window button moves the chat into the workspace. You can move, minimize and maximize the window, or dock it again with the side panel icon. Devices has the same controls. On narrow screens the assistant opens as a regular window when connected to a router. Tap Assistant to return to the chat from a diagnostic result.
 
-Create a profile for each key, even with the same provider. Verify the full API URL. For a local OpenAI-compatible service, include /v1/chat/completions. Plain HTTP outside loopback is limited to private IP addresses without a key. Browser access also depends on the server CORS policy. The browser keeps profiles and keys in memory until you reload or close the page.
+Create a profile for each key, even with the same provider. Check the server address before sending messages. Plain HTTP outside loopback is limited to private IP addresses without a key. Browser access also depends on the server CORS policy. The browser keeps profiles and keys in memory until you reload or close the page.
+
+Start your local server, choose it in the profile and load the model list. The llama.cpp, LM Studio and vLLM profiles accept a server URL with a port, a URL ending in `/v1` or the full chat URL. For example, use `http://127.0.0.1:1234` for LM Studio on the same computer. The llama.cpp and vLLM profiles default to ports 8080 and 8000. On a phone, 127.0.0.1 refers to the phone itself. For another compatible service, enter the full URL including `/v1/chat/completions`.
 
 Load available models or enter their names separated by commas. Enter Azure deployment names manually. Choose the model and supported reasoning level above the conversation. The adjacent button opens generation settings. Switching models takes effect on your next message in the same chat.
 
@@ -263,6 +265,8 @@ The windows behave as in WinBox:
 - Conditions from the descriptions hide a field or make it grey. A grey field waits for the field it depends on, as the ports of a rule wait for a protocol with ports.
 - A field the router leaves unset opens with a plus button.
 - A new entry starts with the values from the descriptions.
+- On a phone, tap a row to open it. Press and hold for its menu. To select several rows, tap Select at the bottom, then tap each row. You can also tap outside the menu and continue selecting. Tap the X next to the count to clear the selection.
+- In Container, press and hold a row and choose Repull, or open the row and choose Repull under Actions. Check the settings and tap Start. Shell opens a terminal in a running container. Available commands depend on the RouterOS version and connection.
 - The buttons and command windows of the router are there too: Upload Backup in Cloud Backup, the Connections tab in Firewall, Password... in the row menu of a user. A command window, for example Reboot or Repull of a container, sends the command once with the fields of the form and shows the answer.
 
 The windows and additions of NetworkHelm are not there in this mode: its log, the files and updates windows, copying as commands, quick filters, charts, links between windows and the rest.
@@ -306,7 +310,15 @@ Pick the OpenWrt platform. There are two ways:
 - SSH, port 22. It needs the root password or a key. On a freshly flashed router the password is set in LuCI, under System, Administration.
 - ubus over HTTP (port 80) or HTTPS (port 443). It needs LuCI with the ubus module of the web server and rpcd, the login is root with its password.
 
-A login through ubus gets only what the LuCI ACL (the list of rights of the web interface) allows. The windows of DHCP leases, ARP and Wi-Fi clients then answer "Permission denied", forms show parameters without the types and hints of LuCI, and sections whose config has no LuCI app installed are missing from the menu. The ACL file from the [package for OpenWrt](server/README.md#directly-on-an-openwrt-router) lifts these limits, and so does a login over SSH.
+With ubus, rpcd checks the permissions of the login. The [OpenWrt package](app/webApp/README.md#on-an-openwrt-router) includes a read-only ACL for selected configs and menu files. It grants no write access. Individual tables can still require additional permissions.
+
+Open Interfaces and choose Web to see the router's own LuCI page. Sign in there separately. Choose NH to return to the table. The current tab determines the page. For example, Servers opens DNS where available, and Pools opens DHCP. To find a page directly, use OpenWrt panels in the menu or search for its name.
+
+NH keeps your draft while you view LuCI. Save LuCI edits before leaving Web or covering its window. Over SSH the client forwards port 80 of the router. For HTTPS select Direct. With ubus it uses the protocol and port of the connection. If verification fails, the native client can accept any certificate for this window. This may let another device impersonate the router. Closing the window clears the exception. In the web client the browser handles certificates.
+
+Open Services and select Mihomo. NH lists servers, groups and providers. Latency comes from the last measurement by the controller. In MagiTrickle search by domain, group or interface. Groups shows the rule count. Settings opens the UCI form where available. Over ubus these lists need the [package with the rpcd module](app/webApp/README.md). In Web choose LuCI or the service dashboard. The browser button needs direct access to the router.
+
+In MagiTrickle, create, edit or remove rules and groups on the Domains and IPs and Groups tabs. Select a row and click Edit or double-click it. Move rules out of a group before deleting it. Saving applies changes immediately. If the list has changed, cancel and refresh. Editing over ubus requires write access to networkhelm-magitrickle.
 
 The view of the menu is switched at the top of the main window: "OpenWrt view", "Unified view" (the menus the program has for any router) and "LuCI view".
 

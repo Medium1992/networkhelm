@@ -229,8 +229,12 @@ private class Rates(val name: String, val received: String, val sent: String)
 
 private fun trafficOf(tab: RouterTab, named: String, received: Series, sent: Series): Flow<Rates> = flow {
     val name = named.ifEmpty { uplink(tab.session) } ?: return@flow
+    val arguments = mapOf("interface" to name)
+    val traffic = if (tab.session.device.platform == Platform.OpenWrt) {
+        tab.session.run(MenuPath.parse("tool"), "traffic", arguments)
+    } else tab.session.run(INTERFACES, "monitor-traffic", arguments)
     emitAll(
-        tab.session.run(INTERFACES, "monitor-traffic", mapOf("interface" to name)).mapNotNull { row ->
+        traffic.mapNotNull { row ->
             row["rx-bits-per-second"]?.let { rx -> row["tx-bits-per-second"]?.let { tx -> Rates(name, rx, tx) } }
         },
     )
@@ -241,6 +245,12 @@ private fun trafficOf(tab: RouterTab, named: String, received: Series, sent: Ser
 
 // without an interface of its own the route names it in the gateway: after the %, or as the bare name
 private suspend fun uplink(session: DeviceSession): String? {
+    if (session.device.platform == Platform.OpenWrt) {
+        val interfaces = session.watch(MenuPath.parse("status/interfaces")).filterIsInstance<ListEvent.Snapshot>().first().items
+        return listOf("wan", "wan6").firstNotNullOfOrNull { name ->
+            interfaces.firstOrNull { it["name"] == name && it["running"] == "true" }?.get("l3-device")?.takeIf { it.isNotBlank() }
+        }
+    }
     val routes = session.watch(ROUTES, Filter.Equals("dst-address", "0.0.0.0/0")).filterIsInstance<ListEvent.Snapshot>().first().items
     val route = routes.firstOrNull { it["active"] == "true" } ?: routes.firstOrNull() ?: return null
     route["interface"]?.takeIf { it.isNotEmpty() }?.let { return it }

@@ -52,7 +52,7 @@ If the connection is not encrypted (the API on port 8728, HTTP, SNMP v2c), the a
 
 **Device management.** Create [dashboards](GUIDE.md#device-management) for groups and platforms. Check health, resource usage, interfaces and neighbors or save configuration exports using address book entries without opening device tabs. Client details open in a separate window. The overview shows the address, port and sources. Switch to the field view to inspect individual values.
 
-**Testing 2.0.** EVA has light and dark variants. The Linux dashboard links to services, disks and logs. Network tools compare IPv4 sets and calculate tunnel MTU. The optional [assistant](GUIDE.md#assistant-and-magi) supports separate profiles, local models and a three-model MAGI vote. The chat lives in app/shared under ui/assistant and the API clients in core under assistant.
+**Testing 2.0.** EVA has light and dark variants. The Linux dashboard links to services, disks and logs. Network tools compare IPv4 sets and calculate tunnel MTU. The optional [assistant](GUIDE.md#assistant-and-magi) supports separate profiles, local servers (llama.cpp, LM Studio, vLLM and Ollama) and a three-model MAGI vote. The chat lives in app/shared under ui/assistant and the API clients in core under assistant.
 
 **Windows like on the router.** A menu with search (Alt+F), windows with tabs, Apply and OK buttons. Fields, tabs and columns come from the router, so the sections of a new RouterOS version show up without an update of the app. Settings has a mode Menu and windows as in WinBox: the router itself builds the menu, the windows and their buttons, as it does for WinBox.
 
@@ -67,6 +67,10 @@ The [table tools](GUIDE.md#table-tools) menu saves named views, compares complet
 **Terminal and files.** An SSH terminal with snippets in folders, the files of the router over SFTP with an editor, SSH tunnels, connecting through another router (ProxyJump, also from `~/.ssh/config`) or RoMON, keys from ssh-agent. The page in a browser has the terminal too.
 
 **Many routers.** Saved connections in a tree of folders, with a panel of them beside the window of a router. The tabs of other routers keep working in the background. One search across all connected routers: by address, network, MAC or text. Comparing configurations. Import of CSV, of the WinBox address book (`Addresses.cdb`, the export of WinBox 3) and of `~/.ssh/config`, export under a master password. On a computer a router tab goes to a window of its own. MikroTik routers on the local network show up by themselves on the Neighbors tab, and a subnet can be scanned.
+
+**OpenWrt.** Open Services, then choose Mihomo or MagiTrickle. In NH, search Mihomo servers and providers or MagiTrickle rules by domain, group and interface. Choose Web for LuCI or the service dashboard in the same window. An SSH connection can carry the page through the router. LuCI has its own sign-in. The NH draft stays in the window. Save web edits before covering or minimizing it. See [hosting on OpenWrt](app/webApp/README.md).
+
+The app uses WebView2 on Windows, WebKit on macOS and iOS, and Android WebView on Android. On Linux the embedded view needs X11, Python 3, PyGObject, GTK 3 and WebKitGTK 4.1. In a browser the page and LuCI must share an origin. If embedding is unavailable, use the browser button. The device must be reachable from the client even when connected through a gateway.
 
 **A configuration without the router.** A RouterOS `/export`, an OpenWrt backup, a UCI file or a Keenetic running-config opens in the same windows, and two of them can be compared.
 

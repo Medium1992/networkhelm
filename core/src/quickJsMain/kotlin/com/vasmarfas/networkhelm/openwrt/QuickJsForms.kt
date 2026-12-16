@@ -48,7 +48,12 @@ class QuickJsForms(
 
     override suspend fun menu(): List<LuciNode> {
         lock.withLock { menu?.let { return it } }
-        val files = listFiles(ubus, objects(), ssh, MENUS).filter { it.endsWith(".json") }
+        val files = try {
+            listFiles(ubus, objects(), ssh, MENUS).filter { it.endsWith(".json") && '/' !in it }
+        } catch (e: UbusException) {
+            if (e.status !in optionalUbus) throw e
+            emptyList()
+        }
         val nodes = files.flatMap { name -> file("$MENUS/$name")?.let { menuNodes(name.removeSuffix(".json"), it) }.orEmpty() }
         lock.withLock { menu = nodes }
         return nodes
@@ -112,7 +117,7 @@ class QuickJsForms(
     private suspend fun file(path: String): String? = try {
         readFile(ubus, objects(), ssh, path, sourceLimit)
     } catch (e: UbusException) {
-        if (e.status != UbusStatus.PERMISSION_DENIED) throw e
+        if (e.status !in optionalUbus) throw e
         null
     }?.also {
         if (it.encodeToByteArray().size > sourceLimit) throw DeviceException(ErrorCategory.Api, "a form source exceeds $sourceLimit bytes")

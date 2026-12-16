@@ -1,0 +1,195 @@
+#!/bin/sh
+
+case "$1:$2" in
+    list:) echo '{"mihomo":{},"magitrickle":{},"magitrickle_edit":{"action":"","kind":"","revision":"","id":"","name":"","enabled":"","group":"","interface":"","type":"","rule":""}}'; exit 0 ;;
+    call:mihomo|call:magitrickle|call:magitrickle_edit) ;;
+    *) exit 1 ;;
+esac
+
+unavailable() {
+    echo '{"unavailable":true}'
+    exit 0
+}
+
+local_controller() {
+    host=$1
+    case "$host" in
+        ''|0.0.0.0|localhost|127.0.0.1) host=127.0.0.1 ;;
+        '[::]'|'[::1]') host='[::1]' ;;
+        *)
+            echo "$host" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || return 1
+            ip -o -4 addr show | awk '{split($4,a,"/"); print a[1]}' | grep -Fxq "$host" || return 1 ;;
+    esac
+}
+
+magi() {
+    command -v curl >/dev/null && command -v flock >/dev/null || return 1
+    listen=$(awk '/^    httpWeb:/ { web=1; next }
+        /^    [^ ]/ { web=0 }
+        web && /^        host:/ { host=1; next }
+        web && /^        [^ ]/ { host=0 }
+        web && host && $1=="address:" { addr=$2 }
+        web && host && $1=="port:" { print addr ":" $2; exit }' "$config")
+    port=${listen##*:}
+    case "$port" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$port" -gt 0 ] && [ "$port" -le 65535 ] || return 1
+    local_controller "${listen%:*}" || return 1
+    export NH_MAGI="http://$host:$port/api/v1/groups"
+    export NH_ACTION="$2"
+    flock -n 9 || return 1
+    ucode -e '
+        import { stdin, popen, readfile } from "fs";
+        import { sha256 } from "digest";
+        function done(answer) {
+            printf("%J\n", answer);
+            exit(0);
+        }
+        let url = getenv("NH_MAGI");
+        let curl = "curl -q --noproxy \\* -fs --max-time 5 --max-filesize 4194304 ";
+        let proc = popen(curl + url + "?with_rules=true", "r");
+        let raw = proc.read("all");
+        if (proc.close() != 0 || !length(raw)) exit(1);
+        let groups = json(raw).groups;
+        if (type(groups) != "array") exit(1);
+        for (let group in groups) {
+            if (type(group) != "object" || type(group.id) != "string" ||
+                (group.rules != null && type(group.rules) != "array")) exit(1);
+        }
+        let revision = sha256(raw);
+        if (getenv("NH_ACTION") == "magitrickle") {
+            let rows = [];
+            for (let group in groups) {
+                let rules = [];
+                for (let rule in group.rules)
+                    push(rules, [rule.id, rule.type, rule.rule, rule.name, rule.enable]);
+                push(rows, [group.id, group.name, group.interface, group.enable, rules]);
+            }
+            done({ revision, rows });
+        }
+        let args = json(stdin.read("all"));
+        if (args.revision !== revision) done({ error: "conflict" });
+        let op = args.action;
+        let id = args.id;
+        let create = op == "create";
+        let remove = op == "delete";
+        if (!create && !remove && op != "edit") done({ error: "invalid" });
+        if (create) id = substr(readfile("/proc/sys/kernel/random/uuid"), 0, 8);
+        if (!match(id, /^[0-9a-f]{8}$/)) done({ error: "invalid" });
+        let group, parent, rule, index;
+        for (let g in groups) {
+            if (g.id == id) {
+                if (parent) done({ error: "invalid" });
+                parent = g;
+            }
+            for (let i = 0; i < length(g.rules); i++) {
+                let r = g.rules[i];
+                if (r.id != id) continue;
+                if (rule || parent) done({ error: "invalid" });
+                rule = r;
+                index = i;
+                group = g;
+            }
+        }
+        let isGroup = args.kind == "group";
+        if (args.kind != "rule" && !isGroup) done({ error: "invalid" });
+        if (create ? (parent || rule) : (isGroup ? (!parent || rule) : (!rule || parent)))
+            done({ error: "conflict" });
+        if (remove) {
+            if (isGroup) {
+                if (length(parent.rules)) done({ error: "not-empty" });
+                groups = filter(groups, g => g.id != id);
+            } else {
+                splice(group.rules, index, 1);
+            }
+        } else {
+            if (type(args.name) != "string" || length(args.name) > 512 || (args.enabled != "true" && args.enabled != "false"))
+                done({ error: "invalid" });
+            if (isGroup) {
+                if (!length(trim(args.name)) || !match(args.interface, /^[a-zA-Z0-9._:-]{1,63}$/)) done({ error: "invalid" });
+                if (create) {
+                    parent = { id, color: "#3a7bd5", rules: [] };
+                    push(groups, parent);
+                }
+                parent.interface = args.interface;
+                parent.name = args.name;
+                parent.enable = args.enabled == "true";
+            } else {
+                if (!match(args.type, /^(domain|namespace|wildcard|regex|subnet)$/) ||
+                    type(args.rule) != "string" || !length(trim(args.rule)) || length(args.rule) > 4096 ||
+                    match(args.rule, /[\r\n]/)) done({ error: "invalid" });
+                let target = filter(groups, g => g.id == args.group)[0];
+                if (!target) done({ error: "invalid" });
+                if (create) rule = { id };
+                if (!create && group.id != target.id) splice(group.rules, index, 1);
+                if (create || group.id != target.id) {
+                    if (!target.rules) target.rules = [];
+                    push(target.rules, rule);
+                }
+                rule.name = args.name;
+                rule.type = args.type;
+                rule.rule = args.rule;
+                rule.enable = args.enabled == "true";
+            }
+        }
+        let body = sprintf("%J", { groups });
+        proc = popen(curl + "-X PUT -H Content-Type:application/json --data-binary @- " + url + "?save=true >/dev/null", "w");
+        let written = proc.write(body);
+        let status = proc.close();
+        done(status == 0 && written == length(body) ? { saved: id } : { error: "save" });
+    ' 2>/dev/null
+}
+
+command -v ucode >/dev/null || unavailable
+if [ "$2" != mihomo ]; then
+    config=/etc/magitrickle/state/config.yaml
+    [ -r "$config" ] || unavailable
+    magi "$@" 9<"$config" && exit 0
+    [ "$2" = magitrickle ] || unavailable
+    awk '
+        /^groups:[[:space:]]*($|\[\])/ { groups = 1; print; next }
+        /^[^[:space:]#]/ { groups = 0 }
+        groups && /^[ ]+(- +)?(id|name|interface|enable|rules|rule|type):/ { print }
+    ' "$config" | ucode -e '
+        import { stdin } from "fs";
+        printf("%J\n", { groups: stdin.read("all") });
+    '
+    exit $?
+fi
+
+config=/etc/mihomo/config.yaml
+[ -r "$config" ] && command -v curl >/dev/null || unavailable
+scalar() {
+    sed -n "s/^$1:[[:space:]]*//p" "$config" | head -n 1 |
+        sed "s/[[:space:]]*$//;s/^'\(.*\)'$/\1/;s/^\"\(.*\)\"$/\1/"
+}
+controller=$(scalar external-controller)
+port=${controller##*:}
+case "$port" in ''|*[!0-9]*) unavailable ;; esac
+[ "$port" -gt 0 ] && [ "$port" -le 65535 ] || unavailable
+host=${controller%:*}
+local_controller "$host" || unavailable
+
+secret=$(scalar secret)
+get() {
+    printf 'Authorization: Bearer %s\n' "$secret" |
+        curl -q --noproxy '*' -fs --max-time 4 --max-filesize 8388608 -H @- "http://$host:$port/$1" |
+        ucode -e '
+            import { stdin } from "fs";
+            let data = json(stdin.read("all"));
+            let rows = [];
+            function add(p, provider) {
+                let last = p.history?.[-1];
+                push(rows, [p.name, p.type, provider, p.alive, last?.delay, p.udp, p.now, length(p.all)]);
+            }
+            for (let key, p in data.proxies)
+                add(p, p["provider-name"]);
+            for (let key, provider in data.providers)
+                if (provider.vehicleType != "Compatible")
+                    for (let p in provider.proxies)
+                        add(p, key);
+            printf("%J\n", rows);
+        ' 2>/dev/null
+}
+proxies=$(get proxies) || unavailable
+providers=$(get providers/proxies) || providers=null
+printf '{"proxies":%s,"providers":%s}\n' "$proxies" "$providers"

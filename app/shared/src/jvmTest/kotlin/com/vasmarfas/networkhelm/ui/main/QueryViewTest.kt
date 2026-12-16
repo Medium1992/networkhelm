@@ -37,6 +37,7 @@ import com.vasmarfas.networkhelm.packs.PackPath
 import com.vasmarfas.networkhelm.packs.PackQuery
 import com.vasmarfas.networkhelm.packs.PackTab
 import com.vasmarfas.networkhelm.packs.PackWindow
+import com.vasmarfas.networkhelm.packs.QUERY_NO_COMMAND
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.QUERY_END
@@ -119,6 +120,23 @@ class QueryViewTest {
 
     private fun router(made: Pack, output: List<Item>, endless: Boolean = true, refused: Set<String> = emptySet(), shown: MenuSchema = schema, gone: Set<String> = emptySet()) =
         FakeRouter(schemas = mapOf(key to shown), made = listOf(made), output = mapOf("$key/start" to output), endless = endless, refused = refused, gone = gone)
+
+    @Test
+    fun repullShowsTheTargetAndWaitsForStartWithoutAPollingTable() = runDesktopComposeUiTest(390, 750) {
+        val id = PackNativeField("id", 0xFE0001, "number", letter = "u", writable = true)
+        val query = PackQuery(false, listOf(id), 4, QUERY_NO_COMMAND, QUERY_NO_COMMAND, required = listOf("id"), close = true)
+        val path = PackPath(native = PackNative(listOf(146), emptyList(), query = query))
+        val tab = WindowTab("Repull", schema.path, path, prefill = mapOf("id" to "*9"), targetNames = mapOf("*9" to "test-web"))
+        val router = FakeRouter()
+        var closed = false
+        setContent { NetworkHelmTheme { QueryView(router, tab, schema) { closed = true } } }
+        onNodeWithTag("query-target").assertTextEquals("test-web (*9)")
+        onNodeWithTag("query-count").assertDoesNotExist()
+        onNodeWithTag("query-stop").assertDoesNotExist()
+        onNodeWithTag("query-results").assertDoesNotExist()
+        onNodeWithTag("query-start").assertIsEnabled()
+        assertTrue(!closed)
+    }
 
     @Test
     fun aToolThatTurnsFastTrackOffSaysSoBeforeItStarts() = runDesktopComposeUiTest(1100, 700) {

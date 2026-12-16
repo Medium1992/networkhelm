@@ -129,7 +129,10 @@ class PackFieldsTest {
     @Test
     fun aFieldOfAnotherListOffersTheNamesTheRouterHas() = runTest {
         val session = PackFieldsSession(PrintedSession(), emptyList())
-        val port = session.describe(MenuPath.parse("interface/bridge/port"))
+        val path = MenuPath.parse("interface/bridge/port")
+        val table = session.tableSchema(path)
+        assertTrue(assertNotNull(table.argument("interface")).choices.isEmpty())
+        val port = session.describe(path)
         assertEquals(ValueType.Text(), port.argument("interface")?.type)
         assertEquals(listOf("bridge1", "ether1"), port.argument("interface")?.choices)
         assertEquals(listOf("bridge1"), port.argument("bridge")?.choices)

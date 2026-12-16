@@ -18,6 +18,18 @@
         </circle>
     </svg>
     <script type="application/javascript">
+        // Compose can restore the old range after the browser replaces selected text.
+        const selection = window.getSelection();
+        if (selection?.setBaseAndExtent) {
+            const setRange = selection.setBaseAndExtent;
+            selection.setBaseAndExtent = function (anchor, start, focus, end) {
+                if (anchor === focus && anchor?.nodeType === Node.TEXT_NODE &&
+                    (start > anchor.length || end > anchor.length) &&
+                    anchor.parentElement?.classList.contains("compose-backing-field")) return;
+                return setRange.call(this, anchor, start, focus, end);
+            };
+        }
+
         // uhttpd of OpenWrt sends .wasm as application/octet-stream, which instantiateStreaming refuses
         const streaming = WebAssembly.instantiateStreaming;
         WebAssembly.instantiateStreaming = async (source, imports, options) => {

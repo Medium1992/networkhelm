@@ -1,0 +1,13 @@
+name: Build the OpenWrt package
+description: Build the WebAssembly client and verify its rpcd ACL before upload
+runs:
+  using: composite
+  steps:
+    - name: Assemble OpenWrt
+      shell: bash
+      env:
+        BINARYEN_CORES: '2'
+      run: sh tools/release/gradle.sh --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process :app:webApp:openWrtPackage
+    - name: Check the package
+      shell: bash
+      run: python3 tools/release/openwrt.py

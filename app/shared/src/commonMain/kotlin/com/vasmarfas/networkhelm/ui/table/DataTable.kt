@@ -149,6 +149,7 @@ class TableState<K> {
     internal var displayed: List<K> = emptyList()
     var sort by mutableStateOf<List<SortKey>>(emptyList())
     var selected by mutableStateOf<Set<K>>(emptySet())
+    internal var selecting by mutableStateOf(false)
     var anchor by mutableStateOf<K?>(null)
     val widths = mutableStateMapOf<String, Dp>()
 
@@ -526,6 +527,12 @@ fun <T, K : Any> DataTable(
                                         up != null -> {
                                             up.consume()
                                             focus.requestFocus()
+                                            if (state.selecting) {
+                                                val picked = if (id in selection()) selection() - id else selection() + id
+                                                choose(picked, id)
+                                                state.selecting = picked.isNotEmpty()
+                                                return@awaitEachGesture
+                                            }
                                             val again = id == lastRow && down.uptimeMillis - lastPress < viewConfiguration.doubleTapTimeoutMillis
                                             lastPress = up.uptimeMillis
                                             lastRow = id
@@ -534,8 +541,18 @@ fun <T, K : Any> DataTable(
                                             if (phone || again) currentRows.getOrNull(currentKeys.indexOf(id))?.let { openRow(it, cells, down.position.x) }
                                         }
                                         !scrolled -> {
-                                            choose(if (id in selection()) selection() - id else selection() + id, id)
-                                            waitForUpOrCancellation()?.consume()
+                                            if (id !in currentKeys) return@awaitEachGesture
+                                            if (!withMenu) {
+                                                choose(if (id in selection()) selection() - id else selection() + id, id)
+                                            } else {
+                                                lastRow = null
+                                                focus.requestFocus()
+                                                if (!state.selecting || id !in selection()) choose(setOf(id), id)
+                                                state.selecting = true
+                                                pointed(sourceKey(id), columnAt(down.position.x))
+                                                menuAt = down.position
+                                            }
+                                            waitForUpOrCancellation(PointerEventPass.Initial)?.consume()
                                         }
                                     }
                                     return@awaitEachGesture
@@ -625,8 +642,7 @@ fun <T, K : Any> DataTable(
                                     if (detail) {
                                         Row(Modifier.fillMaxWidth().heightIn(min = metrics.row).then(background).padding(vertical = 3.dp)) {
                                             if (flags != null) Flags(flags(row), flagWidth)
-                                            // the compact density shows the first two lines of a row, the selected one whole
-                                            val limited = collapseDetails && dense && !selected
+                                            val limited = collapseDetails && dense && (!selected || state.selecting)
                                             FlowRow(Modifier.weight(1f).padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), maxLines = if (limited) 2 else Int.MAX_VALUE) {
                                                 for (column in columns) {
                                                     val value = column.shown(column.value(row))

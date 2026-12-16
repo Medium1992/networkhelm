@@ -57,6 +57,15 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class ContextLinksTest {
 
+    @Test
+    fun aContainerShellUsesTheNameAsOneArgumentAndKeepsAmbiguousIds() {
+        val shell = PackLink("Shell", "container", "terminal")
+        fun command(name: String): String? = shell.entry(name, mapOf("name" to name, "command" to "/container/shell *975")).fill["command"]
+        assertEquals("/container/shell number=adguardhome:latest", command("adguardhome:latest"))
+        assertEquals("/container/shell number=\"web \\\"test\\\"; x\"", command("web \"test\"; x"))
+        for (name in listOf("", "10", "*A", "web\rtest")) assertEquals("/container/shell *975", command(name))
+    }
+
     // a console of RouterOS greets with its prompt, and a line typed before it would lose its Enter
     private class Console : ShellChannel {
         val written = StringBuilder()

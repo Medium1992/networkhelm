@@ -24,7 +24,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -211,22 +210,10 @@ private fun DashboardWidget(shell: Shell, widget: Widget, scope: List<SavedRoute
                     val time = widget == Widget.Time
                     val label = if (time) stringResource(Res.string.fleet_ms, number.toLong()) else number.toInt().toString() + "%"
                     val color = if (!time && number >= f.limit) p.danger else p.accent
-                    MetricLine(router.label, label, color) { shell.profile(router) }
                     val history = samples[router]?.sample?.history.orEmpty().mapNotNull { it.metric(widget) }
-                    if (history.size > 1) {
-                        val peak = if (time) history.max().coerceAtLeast(1.0) else 100.0
-                        Canvas(Modifier.fillMaxWidth().height(15.dp)) {
-                            val width = size.width / history.size
-                            for ((i, n) in history.withIndex()) {
-                                val height = size.height * (n / peak).toFloat().coerceIn(0.06f, 1f)
-                                val tone = if (!time && n >= f.limit) p.danger else p.accent
-                                drawRect(tone, Offset(width * i, size.height - height), Size(width * 0.8f, height))
-                            }
-                        }
-                    } else {
-                        val peak = if (time) top.first().second.coerceAtLeast(1.0) else 100.0
-                        Meter((number / peak).toFloat(), Modifier.fillMaxWidth().height(if (eva) 13.dp else 3.dp), color)
-                    }
+                    val peak = if (time) top.first().second.coerceAtLeast(1.0) else 100.0
+                    MetricLine(router.label, label, color, history, if (time) null else f.limit) { shell.profile(router) }
+                    Meter((number / peak).toFloat(), Modifier.fillMaxWidth().height(if (eva) 13.dp else 3.dp), color)
                 }
             }
             Widget.Status -> Unit
@@ -248,10 +235,31 @@ private fun Shell.profile(router: SavedRouter) {
 }
 
 @Composable
-private fun MetricLine(title: String, value: String, color: Color, open: (() -> Unit)? = null) {
+private fun MetricLine(
+    title: String,
+    value: String,
+    color: Color,
+    history: List<Double> = emptyList(),
+    limit: Int? = null,
+    open: (() -> Unit)? = null,
+) {
     val action = if (open != null) Modifier.clickable(onClick = open).hand() else Modifier
     Row(Modifier.fillMaxWidth().then(action), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, Modifier.weight(1f), style = Theme.type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (history.isNotEmpty()) {
+            val palette = Theme.palette
+            val peak = if (limit == null) history.max().coerceAtLeast(1.0) else 100.0
+            Canvas(Modifier.width(48.dp).height(12.dp)) {
+                if (history.size < 2) return@Canvas
+                val step = size.width / history.lastIndex
+                val stroke = 1.dp.toPx()
+                fun point(i: Int) = Offset(step * i, stroke / 2 + (size.height - stroke) * (1f - (history[i] / peak).toFloat().coerceIn(0f, 1f)))
+                for (i in 1..history.lastIndex) {
+                    val tone = if (limit != null && history[i] >= limit) palette.danger else palette.accent
+                    drawLine(tone, point(i - 1), point(i), stroke)
+                }
+            }
+        }
         Text(value, Modifier.widthIn(max = 160.dp), style = Theme.type.small, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

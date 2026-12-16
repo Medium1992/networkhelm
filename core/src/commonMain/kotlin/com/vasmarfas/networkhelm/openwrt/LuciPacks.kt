@@ -57,7 +57,7 @@ internal suspend fun luciMenu(menu: List<LuciNode>, maps: suspend (String) -> Li
 }
 
 // LuCI 23.05 and later name some of these pages differently
-private val luciPages = mapOf(
+internal val luciPages = mapOf(
     "admin/status/overview" to "status/resource",
     "admin/status/routes" to "status/routes",
     "admin/status/routesj" to "status/routes",
@@ -102,6 +102,6 @@ private class SectionTab(config: String, type: String, val section: LuciSection,
     }
 }
 
-private val luciOrder = compareBy<LuciNode>({ it.order ?: 1000 }, { it.path.substringAfterLast('/') })
+internal val luciOrder = compareBy<LuciNode>({ it.order ?: 1000 }, { it.path.substringAfterLast('/') })
 
 private val places = mapOf("services" to "Services", "system" to "System", "network" to "IP", "vpn" to "VPN", "status" to "Status")

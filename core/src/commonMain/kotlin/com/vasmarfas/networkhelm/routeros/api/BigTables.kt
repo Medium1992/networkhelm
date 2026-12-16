@@ -28,7 +28,9 @@ internal fun ApiTrapException.gone() = message.orEmpty().substringAfterLast('\n'
 
 // the console and the web server of the router hold a whole answer in memory, so a table over a portion goes a part at a time,
 // unless the router has the memory for it: every portion looks through the whole table again
-internal class BigTables {
+internal class BigTables(private val earlyPreview: Boolean = false, private val shortPages: Boolean = false) {
+    private val limit = if (shortPages) PREVIEW else PORTION
+
     // menus that fit one answer or have no list to count
     private val small = MutableStateFlow(emptySet<String>())
 
@@ -49,16 +51,16 @@ internal class BigTables {
         if (menu == null) return whole(words)
         // rows asked for by their ids are no table to take in parts: a part would ask for rows a second time
         if (words.any { it.startsWith("=from=") }) return tried { whole(words) }
-        val total = size(words, menu, whole) ?: return printed(words, whole, portion).also { if (it.rows.size > PORTION) small.update { menus -> menus - menu } }
+        val total = size(words, menu, whole) ?: return printed(words, whole, portion).also { if (it.rows.size > limit) small.update { menus -> menus - menu } }
         val rows = LinkedHashMap<String, Map<String, String>>()
         progress?.invoke(0, total, emptyList())
-        val preview = progress != null && total > PORTION * PORTIONS
+        val preview = progress != null && (earlyPreview || total > PORTION * PORTIONS)
         val known = widths.value[menu]
         if (!preview && known != null && menu !in restless.value && fits(known, total, whole)) {
             unlessGone(atOnce)?.let { return ApiResult(it, emptyMap()) }
             restless.update { it + menu }
         }
-        val size = if (preview) (total - PREVIEW - 1) / (PORTIONS - 1) + 1 else maxOf(PORTION, total / PORTIONS)
+        val size = if (shortPages) PREVIEW else maxOf(PORTION, if (preview) (total - PREVIEW - 1) / (PORTIONS - 1) + 1 else total / PORTIONS)
         var from = 0
         while (from < total) {
             val count = if (from == 0 && preview) PREVIEW else size
@@ -69,7 +71,7 @@ internal class BigTables {
                 return tried { whole(words) }
             }
             progress?.invoke(read, total, if (read < total) part else emptyList())
-            if (from == 0 && (preview || known == null) && part.isNotEmpty()) {
+            if (!shortPages && from == 0 && (preview || known == null) && part.isNotEmpty()) {
                 val width = part.sumOf { row -> row.entries.sumOf { (name, value) -> name.length + value.length + 6 } } / part.size
                 widths.update { it + (menu to width) }
                 if (menu !in restless.value && fits(width, total, whole)) {
@@ -133,7 +135,7 @@ internal class BigTables {
         } catch (e: ApiTrapException) {
             null
         }
-        if (count != null && count > PORTION) return count
+        if (count != null && count > limit) return count
         if (count == null || query.isEmpty()) small.update { it + menu }
         return null
     }

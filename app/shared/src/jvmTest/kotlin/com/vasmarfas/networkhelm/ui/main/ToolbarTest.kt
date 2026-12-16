@@ -616,8 +616,8 @@ class ToolbarTest {
         waitUntil(timeoutMillis = 5_000) { tab.menu?.map { it.title } == listOf("Services") }
         onNodeWithText("Services").performClick()
         onNodeWithText("Mihomo").performClick()
-        assertEquals(listOf("http://192.0.2.1/cgi-bin/luci/admin/services/mihomo"), opened)
-        assertEquals("http://[2001:db8::1]/cgi-bin/luci/admin/x", RouterTab(router, "[2001:db8::1]:22", bundledPacks().values, storage, TableLayouts(storage)).webPage("admin/x"))
+        assertEquals(listOf("https://192.0.2.1/cgi-bin/luci/admin/services/mihomo"), opened)
+        assertEquals("https://[2001:db8::1]/cgi-bin/luci/admin/x", RouterTab(router, "[2001:db8::1]:22", bundledPacks().values, storage, TableLayouts(storage)).webPage("admin/x"))
     }
 
     @Test

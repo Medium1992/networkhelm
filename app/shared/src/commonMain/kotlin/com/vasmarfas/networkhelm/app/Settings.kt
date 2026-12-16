@@ -62,6 +62,8 @@ data class Settings(
     // null until the user shows or hides it: then the panel stands in a window wide enough for it and the toolbar of a router
     val connectionPanel: Boolean? = null,
     val connectionPanelWidth: Float? = null,
+    val connectionPanelCollapsed: Boolean = false,
+    val menuCollapsed: Boolean = false,
     val assistantWindow: Boolean = false,
     val assistantAccess: String = "Diagnostics",
     val assistantConfig: Boolean = true,
@@ -277,7 +279,7 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
         // newer version
         val DEVICE_SETTINGS = setOf(
             "scale", "probe", "tablesAsTabs", "rowSpacing", "density", "columnLines", "listsBelow", "menuBelow", "connectSplit", "resourceBar", "barAbove",
-            "connectionPanel", "connectionPanelWidth",
+            "connectionPanel", "connectionPanelWidth", "connectionPanelCollapsed", "menuCollapsed",
             "assistantWindow", "fleetWindow", "assistantWidth", "fleetWidth",
             "assistantAccess", "assistantConfig", "assistantDocs", "assistantMcp", "assistantTools",
             "barOrder", "barHidden", "barInterface", "terminalLines", "snippetPanel", "snippetPanelLeft", "snippetPanelWidth", "softwareRendering",

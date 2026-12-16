@@ -121,10 +121,21 @@ private fun queryPack(entry: UiNode, tool: UiNode, handled: UiReferences, facts:
         }
     }
     val only = ArrayList<PackCondition>()
-    for ((field, name) in placed) {
+    val strings = HashSet<Pair<Int, String>>()
+    val items = placed.iterator()
+    while (items.hasNext()) {
+        val (field, name) = items.next()
+        val native = request[name]
         val depends = dependsOn(field.needs, byNode)
+        if (once && depends.isEmpty() && native?.kind == "string" && native.letter == "s" &&
+            native.flag == null && native.negation == null && !strings.add(native.key to field.label)
+        ) {
+            items.remove()
+            request.remove(name)
+            continue
+        }
         if (depends.isEmpty()) continue
-        request[name]?.let { request[name] = it.dependingOn(depends) }
+        if (native != null) request[name] = native.dependingOn(depends)
         gate(name, depends)?.let { only += it }
     }
     val labels = LinkedHashMap<String, String>()

@@ -41,6 +41,7 @@ import com.vasmarfas.networkhelm.model.duration
 import com.vasmarfas.networkhelm.model.lacks
 import com.vasmarfas.networkhelm.packs.GROUP_LINE
 import com.vasmarfas.networkhelm.packs.PackFallback
+import com.vasmarfas.networkhelm.packs.QUERY_NO_COMMAND
 import com.vasmarfas.networkhelm.packs.hides
 import com.vasmarfas.networkhelm.routeros.RouterOsVersion
 import com.vasmarfas.networkhelm.routeros.schema.label
@@ -99,6 +100,7 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
     val palette = Theme.palette
     val pack = tab.shown ?: return
     val query = pack.native?.query ?: return
+    val once = query.close && query.poll == QUERY_NO_COMMAND && query.cancel == QUERY_NO_COMMAND
     val scope = rememberCoroutineScope()
     val form = remember(tab.path) { FormState().apply { tab.prefill.forEach { (name, value) -> edit(name, value) } } }
     var rows by remember(tab) { mutableStateOf(tab.samples.orEmpty()) }
@@ -179,7 +181,8 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
     val scrolled = rememberScrollState()
     val density = LocalDensity.current
     val labelColumn = remember(tab.path) { LabelColumn() }
-    val targets = query.selectedRows || query.request.any { it.kind == "tags" && it.name in query.required }
+    val single = once && "id" in query.required
+    val targets = single || query.selectedRows || query.request.any { it.kind == "tags" && it.name in query.required }
     val ready = (!targets || session.device.canWrite && session.device.lacks(tab.path).isEmpty() && query.missingTarget(arguments()) == null) &&
         query.required.all { hidden(it) || !form.value(it).isNullOrBlank() }
     LaunchedEffect(tab.path) { if (tab.start && ready && !pack.confirm) start() }
@@ -256,7 +259,11 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            if (query.selectedRows) {
+            if (single) {
+                form.value("id")?.let { id ->
+                    Text(tab.targetNames[id]?.let { "$it ($id)" } ?: id, Modifier.padding(12.dp).testTag("query-target"), style = Theme.type.strong)
+                }
+            } else if (query.selectedRows) {
                 val value = form.value("id")
                 val ids = remember(value) { value.orEmpty().split(',') }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 112.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -271,6 +278,7 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
+                    once -> inputs()
                     sections.isEmpty() -> outputs()
                     query.action && query.results.isEmpty() -> inputs()
                     else -> VerticalSplit(split, Modifier.fillMaxSize(), first = inputs, second = outputs)
@@ -292,13 +300,13 @@ private fun QueryBody(session: DeviceSession, tab: WindowTab, schema: MenuSchema
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!query.action) {
+                if (!query.action && !once) {
                     CountPill(pluralStringResource(Res.plurals.list_items, rows.size, rows.size), Modifier.testTag("query-count"))
                 }
                 Box(Modifier.weight(1f)) {
                     if (!compact) notice(2)
                 }
-                Button(stringResource(Res.string.command_stop), { running?.cancel() }, Modifier.testTag("query-stop"), enabled = running != null, danger = true)
+                if (!once) Button(stringResource(Res.string.command_stop), { running?.cancel() }, Modifier.testTag("query-stop"), enabled = running != null, danger = true)
                 Button(stringResource(Res.string.command_start), { if (pack.confirm) asking = true else start() }, Modifier.testTag("query-start"), enabled = running == null && ready, primary = true)
             }
         }

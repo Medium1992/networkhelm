@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HttpUbusTest {
@@ -32,6 +33,23 @@ class HttpUbusTest {
         val opened = mutableListOf<CannedStream>()
         private val answers = ArrayDeque(answers.toList())
         suspend fun open() = answers.removeFirst().also { opened += it }
+    }
+
+    @Test
+    fun writeAccessDependsOnTheConfigAndTheCurrentLogin() = runTest {
+        val server = Server(
+            ok("""{"result":[0,{"ubus_rpc_session":"a","acls":{"uci":{"network":["read","write"],"snmpd":["read"]}}}]}"""), ok(done),
+            ok(denied), ok(denied), ok("""{"result":[0,{"ubus_rpc_session":"b","acls":{"uci":{"*":["read","write"]}}}]}"""), ok(done),
+        )
+        val ubus = HttpUbus("192.0.2.1", "root", "secret", server::open)
+        ubus.call("system", "board")
+        assertTrue(ubus.canWriteConfig("network"))
+        assertFalse(ubus.canWriteConfig("snmpd"))
+        assertFalse(ubus.canWriteConfig("ubootenv"))
+        assertEquals(2, server.opened.size)
+        ubus.call("system", "board")
+        assertTrue(ubus.canWriteConfig("snmpd"))
+        assertEquals(6, server.opened.size)
     }
 
     @Test

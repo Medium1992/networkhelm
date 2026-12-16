@@ -92,6 +92,8 @@ interface SshSession : TerminalSession {
 
     val canForward: Boolean get() = true
 
+    val macTransport: Boolean get() = false
+
     val connected: Boolean get() = true
 
     val supportsWritePlan: Boolean get() = true

@@ -28,6 +28,7 @@ import com.vasmarfas.networkhelm.model.LINK_LOST
 import com.vasmarfas.networkhelm.model.LinkState
 import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
+import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.TextStore
@@ -117,6 +118,20 @@ class ResourceBarTest {
     private fun SkikoComposeUiTest.picture(name: String) {
         val directory = File("build/screenshots").also { it.mkdirs() }
         ImageIO.write(captureToImage().toAwtImage(), "png", File(directory, "$name.png"))
+    }
+
+    @Test
+    fun openWrtUsesTheDeviceOfTheActiveWan() = runDesktopComposeUiTest(1300, 60) {
+        val router = FakeRouter(
+            mapOf("status/interfaces" to listOf(
+                Item("wan", mapOf("name" to "wan", "running" to "false", "l3-device" to "eth0")),
+                Item("wan6", mapOf("name" to "wan6", "running" to "true", "l3-device" to "eth1")),
+            )),
+            output = mapOf("tool/traffic" to listOf(Item("eth1", mapOf("rx-bits-per-second" to "23400000", "tx-bits-per-second" to "1850000")))),
+            platform = Platform.OpenWrt,
+        )
+        bar(emptyMap(), router = router)
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("eth1 \u2193 23.4 Mbps \u2191 1.9 Mbps")).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test

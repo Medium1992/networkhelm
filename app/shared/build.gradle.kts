@@ -154,6 +154,7 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation(project(":server"))
+            compileOnly("net.java.dev.jna:jna:5.19.1")
             implementation("com.risaboss:bossterm-compose:${libs.versions.bossterm.get()}") {
                 exclude(group = "io.modelcontextprotocol")
                 exclude(group = "io.github.jan-tennert.supabase")

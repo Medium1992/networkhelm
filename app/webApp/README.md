@@ -14,19 +14,36 @@ This file is about the last two. Without a gateway a browser sends only HTTP, so
 
 An OpenWrt router with LuCI (uhttpd with its ubus module, and rpcd) can serve NetworkHelm itself. The page reaches only that router, through `/ubus` of the same address, with the router's own login. The connection list already holds this router with the user root.
 
-Build the package and install it on the router:
+Download `networkhelm-openwrt-<version>.tar.gz` from [Releases](https://github.com/vasmarfas/networkhelm/releases) or the `openwrt` CI artifact. If that release has no package, run `./gradlew :app:webApp:openWrtPackage` to build it in `app/webApp/build/openwrt/`.
+
+Version 2.0.0-rc2 takes about 10 MB in `/tmp` and 31 MB unpacked. Check free space on the flash and in `/tmp`. Your browser needs WebAssembly GC.
+
+When upgrading, back up the old site and unpack into an empty `/www/networkhelm` directory. Extracting over an existing installation leaves Wasm files from previous builds on the router.
+
+In the folder with the archive, substitute your version and router address and run the following commands.
 
 ```bash
-./gradlew :app:webApp:openWrtPackage
-scp -O app/webApp/build/openwrt/networkhelm-openwrt-<version>.tar.gz root@192.168.1.1:/tmp/
-ssh root@192.168.1.1 'rm -rf /www/networkhelm && tar -xzf /tmp/networkhelm-openwrt-<version>.tar.gz -C / && rm /tmp/networkhelm-openwrt-<version>.tar.gz && /etc/init.d/rpcd reload'
+archive=networkhelm-openwrt-VERSION.tar.gz
+ssh root@192.168.1.1 'df -h /overlay /tmp'
+scp -O "$archive" root@192.168.1.1:/tmp/networkhelm.tar.gz
+ssh root@192.168.1.1 'tar -xzf /tmp/networkhelm.tar.gz -C / && /etc/init.d/rpcd reload'
 ```
 
-Then open `http://192.168.1.1/networkhelm/` or `https://192.168.1.1/networkhelm/`.
+Open `https://192.168.1.1/networkhelm/` and sign in again. HTTP sends the password in plain text. The page uses the host and protocol from the browser address bar.
 
-The package takes 19 MB of flash, 6 MB to copy. Check the free space first: `df -h /overlay`. A router with 16 MB of flash in total has no room for it. The package carries only the WebAssembly build, without the JavaScript fallback, so the browser needs WebAssembly GC support.
+The archive contains the site in `/www/networkhelm`, the access groups in `/usr/share/rpcd/acl.d/networkhelm.json` and the rpcd module in `/usr/libexec/rpcd/networkhelm`. To keep them across firmware upgrades, list all three paths in `/etc/sysupgrade.conf`.
 
-The package also installs the ACL file `/usr/share/rpcd/acl.d/networkhelm.json`. It gives root over `/ubus` what root has over SSH: every ubus object with its subscriptions, UCI and files. Without it the login gets only what the LuCI ACL allows, and some windows answer "Permission denied". A firmware upgrade keeps the page and the ACL if `/www/networkhelm` and the ACL file are listed in `/etc/sysupgrade.conf`.
+The `networkhelm` group grants read access. Mihomo needs `ucode`, `curl` and a local HTTP controller in `/etc/mihomo/config.yaml`. The controller key stays on the router. MagiTrickle uses the local HTTP API configured in `/etc/magitrickle/state/config.yaml`. If the API is unavailable, the module reads the rules from that file.
+
+To edit MagiTrickle rules and groups over ubus, grant the login write access to `networkhelm-magitrickle`. This only grants `networkhelm.magitrickle_edit`. Over SSH the same module runs without installation. Editing requires `curl`, `flock`, `ucode` with `fs` and `digest`, and a local API without a separate sign-in. Save applies immediately. Refresh the list if another user has saved changes. Move rules out of a group before deleting it.
+
+The browser handles certificate exceptions itself. In the native client a direct HTTPS page can accept any certificate for that window after a warning. Only do this on a trusted network. Over SSH, Web uses local forwarding to the router's HTTP port 80. Select Direct if the router only serves HTTPS.
+
+OpenWrt panels use the router's own LuCI menu. The group can list `/usr/share/luci/menu.d`, read its `*.json` files and read `/www/luci-static/resources/view/status/*-services.js` to match service pages to UCI configs. Without these files the app uses known pages for the login's LuCI groups. Web opens LuCI under its own login.
+
+The `networkhelm` group lets a user read four UCI configs (`openssl`, `ubootenv`, `ubihealthd`, `snmpd`), list configs, see system information and check their permissions. It grants no writes, arbitrary file reads or command execution. Other permissions depend on the login groups in `/etc/config/rpcd`. The archive leaves that file intact. If rpcd denies access to a config, check the login groups and the ACL file. Reload rpcd after changes and sign in again.
+
+An upgrade replaces the previous `networkhelm.json`. If you edited it, keep a copy and put your own rules in a separate group.
 
 What such a page does not have:
 

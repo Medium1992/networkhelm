@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
@@ -36,6 +37,7 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -65,6 +67,8 @@ import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.ValueType
 import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.PackAction
+import com.vasmarfas.networkhelm.packs.PackFill
+import com.vasmarfas.networkhelm.packs.PackLink
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackOpen
 import com.vasmarfas.networkhelm.packs.PackPath
@@ -122,6 +126,56 @@ class ListWindowTest {
         val layouts = mutableListOf<TextLayoutResult>()
         val _ = onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
         return layouts.firstOrNull()?.layoutInput?.text?.text.orEmpty()
+    }
+
+    @Test
+    fun aPhoneOpensRepullForTheSelectedContainerFromTheListAndItsForm() = runDesktopComposeUiTest(390, 800) {
+        Locale.setDefault(Locale.ENGLISH)
+        val path = MenuPath.parse("container")
+        val row = Item("*9", mapOf("name" to "test-web"))
+        val schema = MenuSchema(path, NodeKind.List, emptyList(), listOf("print", "set", "stop"), listOf(Argument("name", ValueType.Text())))
+        val router = FakeRouter(mapOf("container" to listOf(row)), schemas = mapOf("container" to schema))
+        val pack = PackPath(
+            columns = listOf("name"),
+            actions = listOf(PackAction("Stop", "stop", selection = true)),
+            menu = listOf(PackLink("Repull", "native/146/q4", fill = listOf(PackFill("id", ".id")))),
+        )
+        val spec = WindowSpec("Container", listOf(WindowTab("Container", path, pack)), 0)
+        val tables = TableLayouts(MemoryStorage())
+        val item = ItemSpec("Container", path, row.id, pack, null, emptyMap(), listed = row.values)
+        var form by mutableStateOf(false)
+        val opened = mutableListOf<MenuEntry>()
+        setContent {
+            NetworkHelmTheme {
+                CompositionLocalProvider(LocalCompact provides true) {
+                    if (form) ItemForm(router, item, {}, {}, {}, { opened += it }, described = schema)
+                    else PathWindow(router, spec, tables, { _, _, _, _, _, _, _ -> }, { opened += it }) {}
+                }
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("test-web", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("row-actions").assertDoesNotExist()
+        onNodeWithTag("select-rows").performClick()
+        onNodeWithText("test-web", substring = true).performTouchInput { click() }
+        onNodeWithTag("row-actions").assertExists()
+        onNodeWithTag("select-rows").performClick()
+        onNodeWithTag("row-actions").assertDoesNotExist()
+        onNodeWithTag("select-rows").performClick()
+        onNodeWithText("test-web", substring = true).performTouchInput { click() }
+        assertTrue(opened.isEmpty())
+        repeat(2) { index ->
+            waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("row-actions")).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("row-actions").performClick()
+            onNodeWithText("Stop").assertExists()
+            onNodeWithText("Repull").performClick()
+            waitUntil(timeoutMillis = 5_000) { opened.size == index + 1 }
+            assertEquals("native/146/q4", opened.last().path)
+            assertEquals(mapOf("id" to row.id), opened.last().fill)
+            assertEquals(mapOf(row.id to "test-web"), opened.last().targetNames)
+            assertEquals(false, opened.last().start)
+            form = true
+            waitForIdle()
+        }
     }
 
     @Test
@@ -203,19 +257,35 @@ class ListWindowTest {
 
     @Test
     fun rulesAppearBeforeTheFormIsReadyAndStayOnTheSameWatch() = runDesktopComposeUiTest(1000, 620) {
+        checkEarlyRules("7.26")
+    }
+
+    @Test
+    fun routerOs6ShowsRulesBeforeDescribingTheirFields() = runDesktopComposeUiTest(1000, 620) {
+        checkEarlyRules("6.49.23")
+    }
+
+    private fun SkikoComposeUiTest.checkEarlyRules(version: String) {
         Locale.setDefault(Locale.ENGLISH)
-        val router = FakeRouter(mapOf("ip/firewall/filter" to rules))
+        val router = FakeRouter(mapOf("ip/firewall/filter" to rules), version = version)
         val form = CompletableDeferred<Unit>()
+        val remaining = CompletableDeferred<Unit>()
+        val describing = CompletableDeferred<Unit>()
         var watches = 0
         val session = object : DeviceSession by router {
+            override val capabilities = router.capabilities.copy(menuContents = !version.startsWith("6."))
             override fun nativeStands(path: MenuPath) = false
             override suspend fun describe(path: MenuPath): MenuSchema {
+                describing.complete(Unit)
                 form.await()
                 return router.describe(path)
             }
-            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> {
+            override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
                 watches++
-                return router.watch(path, filter, properties)
+                emit(ListEvent.Progress(1, rules.size, rules.take(1)))
+                remaining.await()
+                emit(ListEvent.Snapshot(rules))
+                awaitCancellation()
             }
         }
         val storage = MemoryStorage()
@@ -223,6 +293,9 @@ class ListWindowTest {
         tab.open(MenuEntry("Firewall", "ip/firewall/filter"))
         val spec = tab.specs.values.single()
         setContent { NetworkHelmTheme { PathWindow(session, spec, tab.tables, tab::openItem, tab::open) {} } }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("accept")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(!describing.isCompleted)
+        remaining.complete(Unit)
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("drop")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
         form.complete(Unit)

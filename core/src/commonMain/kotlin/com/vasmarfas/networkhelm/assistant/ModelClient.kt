@@ -41,7 +41,7 @@ class ModelClient internal constructor(factory: () -> HttpClient) {
         if (closed) throw ModelException(ModelError.Network)
         settings.validate(key)
         val provider = settings.provider
-        val endpoint = settings.endpoint
+        val endpoint = settings.requestEndpoint
         val url = when {
             provider == ModelProvider.AzureOpenAi -> throw ModelException(ModelError.Endpoint)
             provider == ModelProvider.Gemini -> endpoint.substringBefore("/{model}") + "?pageSize=1000"
@@ -73,7 +73,7 @@ class ModelClient internal constructor(factory: () -> HttpClient) {
                     }
                     if (identifier !is JsonPrimitive || !identifier.isString) return@mapNotNull null
                     val name = if (provider == ModelProvider.Gemini) identifier.content.removePrefix("models/") else identifier.content
-                    name.takeIf { it.length in 1..256 && it.all { c -> c in '!'..'~' && c != ',' } }
+                    name.takeIf { ',' !in it && provider.acceptsModel(it) }
                 }.distinct().take(2048)
             }
         } catch (_: CancellationException) {

@@ -60,6 +60,7 @@ private fun reads(json: String): Boolean {
 
 // what is not listed counts as a change: a repeat of it could do the work twice
 private val readCalls = mapOf(
+    "networkhelm" to setOf("magitrickle", "mihomo"),
     "file" to setOf("read", "list", "stat"),
     "uci" to setOf("get", "state", "configs", "changes"),
     "session" to setOf("list", "access", "login"),

@@ -66,6 +66,10 @@ import networkhelm.app.shared.generated.resources.assistant_ephemeral
 import networkhelm.app.shared.generated.resources.assistant_invalid
 import networkhelm.app.shared.generated.resources.assistant_key
 import networkhelm.app.shared.generated.resources.assistant_key_hint
+import networkhelm.app.shared.generated.resources.assistant_llama
+import networkhelm.app.shared.generated.resources.assistant_llama_hint
+import networkhelm.app.shared.generated.resources.assistant_lm_studio
+import networkhelm.app.shared.generated.resources.assistant_lm_studio_hint
 import networkhelm.app.shared.generated.resources.assistant_login
 import networkhelm.app.shared.generated.resources.assistant_logout
 import networkhelm.app.shared.generated.resources.assistant_models
@@ -80,6 +84,8 @@ import networkhelm.app.shared.generated.resources.assistant_responses
 import networkhelm.app.shared.generated.resources.assistant_signed
 import networkhelm.app.shared.generated.resources.assistant_signed_out
 import networkhelm.app.shared.generated.resources.assistant_unsafe
+import networkhelm.app.shared.generated.resources.assistant_vllm
+import networkhelm.app.shared.generated.resources.assistant_vllm_hint
 import networkhelm.app.shared.generated.resources.fleet_cancel
 import networkhelm.app.shared.generated.resources.fleet_delete
 import networkhelm.app.shared.generated.resources.fleet_reading
@@ -227,7 +233,13 @@ internal fun ProfileEditor(assistant: Assistant, existing: Profile?, saved: (Str
                     TextField(model, Modifier.fillMaxWidth().heightIn(max = 112.dp).testTag("assistant-model"), enabled = !busy, mono = true,
                         placeholder = if (subscription) stringResource(Res.string.assistant_default) else null, wrap = true)
                 }
-                HintLine(stringResource(Res.string.assistant_catalog_hint))
+                val hint = when (provider) {
+                    ModelProvider.LlamaCpp -> Res.string.assistant_llama_hint
+                    ModelProvider.LmStudio -> Res.string.assistant_lm_studio_hint
+                    ModelProvider.Vllm -> Res.string.assistant_vllm_hint
+                    else -> Res.string.assistant_catalog_hint
+                }
+                HintLine(stringResource(hint))
             }
             if (!subscription) {
                 Labeled(stringResource(Res.string.assistant_endpoint)) {
@@ -391,6 +403,9 @@ internal fun ModelProvider?.label(): String = when (this) {
     ModelProvider.OpenAiChat -> stringResource(Res.string.assistant_completions)
     ModelProvider.AzureOpenAi -> stringResource(Res.string.assistant_azure)
     ModelProvider.Compatible -> stringResource(Res.string.assistant_compatible)
+    ModelProvider.LlamaCpp -> stringResource(Res.string.assistant_llama)
+    ModelProvider.LmStudio -> stringResource(Res.string.assistant_lm_studio)
+    ModelProvider.Vllm -> stringResource(Res.string.assistant_vllm)
     null -> stringResource(Res.string.assistant_chatgpt)
     else -> name
 }
