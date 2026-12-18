@@ -29,7 +29,7 @@ private fun described(bundled: Pack, made: List<Pack>): Pack {
             val wanted = said.form?.let(source.forms::get)
             val key = have?.form ?: said.form
             if (key != null && wanted != null) forms[key] = forms[key]?.let { mergedForm(it, wanted) } ?: wanted
-            paths[path] = if (have == null) said else mergedPath(have, said, key)
+            paths[path] = if (have == null) said else mergedPath(path, have, said, key)
         }
     }
     val primary = made.firstOrNull { it.menu == bundled.menu }
@@ -60,13 +60,14 @@ private fun mergedTabs(have: List<PackTab>, all: List<PackTab>): List<PackTab> {
     }
 }
 
-private fun mergedPath(have: PackPath, said: PackPath, form: String?) = have.copy(
+private fun mergedPath(path: String, have: PackPath, said: PackPath, form: String?) = have.copy(
     ordered = have.ordered || said.ordered,
     columns = mergedColumns(have.columns, said.columns),
     readonly = (have.readonly + said.readonly).distinct(),
     form = form,
     actions = have.actions + said.actions.filter { action ->
-        have.actions.none { it.command == action.command && it.selection == action.selection && it.beside == action.beside && it.below == action.below }
+        have.actions.none { it.command == action.command && it.beside == action.beside && it.below == action.below } &&
+            have.links.none { it.path == "$path/${action.command}" && it.title == action.title && it.beside == action.beside && it.below == action.below }
     },
     // a link of the router with the title of a bundled one is that button, and the bundled one knows where it goes
     links = have.links + said.links.filter { link -> have.links.none { it.path == link.path || it.title == link.title } },

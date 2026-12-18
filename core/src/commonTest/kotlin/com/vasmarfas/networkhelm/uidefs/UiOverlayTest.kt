@@ -49,6 +49,33 @@ class UiOverlayTest {
     private val merged get() = routerFirst(listOf(bundled), listOf(made)).single()
 
     @Test
+    fun aTableCommandDoesNotGainASecondButtonRequiringSelection() {
+        val menu = listOf("IP", "DNS")
+        val flush = PackAction("Flush Cache", "flush", confirm = true)
+        val reset = PackAction("Reset Counters", "reset-counters", selection = true)
+        val beside = reset.copy(beside = "bytes")
+        val own = pack(menu, PackPath(actions = listOf(flush, reset)))
+        val router = pack(menu, PackPath(actions = listOf(
+            PackAction("Flush Cache", "flush", selection = true),
+            reset.copy(selection = false), beside,
+        )))
+        val path = routerFirst(listOf(own), listOf(router)).single().paths.getValue("ip/gadget")
+        assertEquals(listOf(flush, reset, beside), path.actions)
+    }
+
+    @Test
+    fun aLinkToTheCommandFormTakesPrecedenceOverRunningItWithoutArguments() {
+        val menu = listOf("Tools", "Gadget")
+        val link = PackLink("Import", "ip/gadget/import")
+        val other = PackAction("Import", "import-key")
+        val own = pack(menu, PackPath(links = listOf(link)))
+        val router = pack(menu, PackPath(actions = listOf(PackAction("Import", "import"), other)))
+        val path = routerFirst(listOf(own), listOf(router)).single().paths.getValue("ip/gadget")
+        assertEquals(listOf(link), path.links)
+        assertEquals(listOf(other), path.actions)
+    }
+
+    @Test
     fun theTabsAndTheFieldsComeInTheOrderOfTheRouterAndAFieldOnlyTheBundledFormHasStaysBehindItsPredecessor() {
         val tabs = merged.forms.getValue("ip/gadget").tabs
         assertEquals(listOf("General", "status", "Advanced", "Traffic"), tabs.map { it.title })
