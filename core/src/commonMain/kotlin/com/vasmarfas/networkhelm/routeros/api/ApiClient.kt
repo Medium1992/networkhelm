@@ -58,6 +58,8 @@ class ApiClient(
 
     override suspend fun call(words: List<String>): ApiResult = connection().call(words)
 
+    internal suspend fun comments(words: List<String>, value: ByteArray? = null) = connection().comments(words, value)
+
     override suspend fun table(words: List<String>, progress: TableProgress) = connection().table(words, progress)
 
     override fun command(words: List<String>, sent: CompletableDeferred<Unit>?): Flow<ApiReply> =

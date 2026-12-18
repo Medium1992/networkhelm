@@ -14,6 +14,7 @@ import com.vasmarfas.networkhelm.openwrt.OpenWrtLogin
 import com.vasmarfas.networkhelm.openwrt.OpenWrtPanels
 import com.vasmarfas.networkhelm.packs.NativeMenu
 import com.vasmarfas.networkhelm.packs.Pack
+import com.vasmarfas.networkhelm.routeros.RouterComments
 import com.vasmarfas.networkhelm.routeros.RouterOsLogin
 import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.Login
@@ -258,6 +259,14 @@ class RemoteDeviceSession internal constructor(private val client: GatewayClient
     private val session = opened.session
     override val device = opened.device
     override val capabilities = opened.capabilities
+
+    override val routerComments = if (!opened.comments) null else object : RouterComments {
+        override suspend fun read(path: String) =
+            client.call(Request.Comments(session, path), MapSerializer(String.serializer(), String.serializer()))
+
+        override suspend fun replace(path: String, id: String, expected: String, replacement: String) =
+            client.call(Request.ReplaceComment(session, path, id, expected, replacement), Boolean.serializer())
+    }
 
     override fun supportsWritePlan(path: MenuPath) = false
 

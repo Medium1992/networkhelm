@@ -118,6 +118,14 @@ class GatewayHost(
                 is Request.ForgetStructure -> value(id, Unit.serializer(), session(request.session).forgetStructure())
                 is Request.Watch -> stream(id, ListEvent.serializer(), session(request.session).watch(request.path, request.filter, request.properties))
                 is Request.Get -> value(id, Item.serializer().nullable, session(request.session).get(request.path, request.id, request.properties))
+                is Request.Comments -> {
+                    val comments = offered(session(request.session).routerComments, "read raw comments")
+                    value(id, MapSerializer(String.serializer(), String.serializer()), comments.read(request.path))
+                }
+                is Request.ReplaceComment -> {
+                    val comments = offered(session(request.session).routerComments, "write raw comments")
+                    value(id, Boolean.serializer(), comments.replace(request.path, request.id, request.expected, request.replacement))
+                }
                 is Request.Count -> value(id, Int.serializer(), session(request.session).count(request.path, request.filter))
                 is Request.Add -> value(id, String.serializer(), session(request.session).add(request.path, request.values))
                 is Request.Change -> value(id, Unit.serializer(), session(request.session).set(request.path, request.id, request.changes))
@@ -178,7 +186,7 @@ class GatewayHost(
             throw e
         }
         val ssh = session.ssh
-        return Opened(id, session.device, session.capabilities, session.safeMode != null, ssh != null, ssh?.fileStore == true, ssh?.canForward != false, session.fileChannel != null)
+        return Opened(id, session.device, session.capabilities, session.safeMode != null, ssh != null, ssh?.fileStore == true, ssh?.canForward != false, session.fileChannel != null, session.routerComments != null)
     }
 
     private fun <T : Any> offered(part: T?, what: String): T = part ?: throw DeviceException(ErrorCategory.Unsupported, "this gateway cannot $what")

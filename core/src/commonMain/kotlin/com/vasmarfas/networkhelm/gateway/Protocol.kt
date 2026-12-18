@@ -147,6 +147,14 @@ sealed interface Request {
     class Get(val session: Long, val path: MenuPath, val id: String?, val properties: List<String>? = null) : Request
 
     @Serializable
+    @SerialName("comments")
+    class Comments(val session: Long, val path: String) : Request
+
+    @Serializable
+    @SerialName("replace-comment")
+    class ReplaceComment(val session: Long, val path: String, val id: String, val expected: String, val replacement: String) : Request
+
+    @Serializable
     @SerialName("count")
     class Count(val session: Long, val path: MenuPath, val filter: Filter? = null) : Request
 
@@ -301,6 +309,7 @@ class Opened(
     val fileStore: Boolean = false,
     val canForward: Boolean = true,
     val fileChannel: Boolean = false,
+    val comments: Boolean = false,
 )
 
 @Serializable

@@ -37,6 +37,7 @@ class ApiConnection(
     private val writeLock = Mutex()
     private val stateLock = Mutex()
     private val pending = HashMap<String, Channel<ApiReply>>()
+    private val rawComments = mutableSetOf<String>()
     private var nextTag = 0L
     private var closedBy: Throwable? = null
     private val closed = CompletableDeferred<ApiConnectionClosedException>()
@@ -91,16 +92,25 @@ class ApiConnection(
         reader.cancel()
     }
 
+    internal suspend fun comments(words: List<String>, value: ByteArray? = null): List<Map<String, String>> {
+        val rows = mutableListOf<Map<String, String>>()
+        exchange(words, comments = true, value = value).collect { if (it.type == "!re") rows += it.attributes }
+        return rows
+    }
+
     // locks are taken on the connection's dispatcher: a Mutex waiter on a busy UI thread would stall the reader
-    private fun exchange(words: List<String>, sent: CompletableDeferred<Unit>? = null): Flow<ApiReply> = flow {
+    private fun exchange(words: List<String>, sent: CompletableDeferred<Unit>? = null, comments: Boolean = false, value: ByteArray? = null): Flow<ApiReply> = flow {
         val replies = Channel<ApiReply>(Channel.UNLIMITED)
         val tag = stateLock.withLock {
             closedBy?.let { throw ApiConnectionClosedException("connection closed", it) }
-            (nextTag++).toString().also { pending[it] = replies }
+            (nextTag++).toString().also {
+                pending[it] = replies
+                if (comments) rawComments += it
+            }
         }
         var finished = false
         try {
-            send(words + ".tag=$tag")
+            send(words + ".tag=$tag", value)
             sent?.complete(Unit)
             for (reply in replies) {
                 when (reply.type) {
@@ -125,6 +135,7 @@ class ApiConnection(
             withContext(NonCancellable) {
                 val open = stateLock.withLock {
                     pending.remove(tag)
+                    rawComments.remove(tag)
                     closedBy == null
                 }
                 if (!finished && open) { val _ = runCatching { send(listOf("/cancel", "=tag=$tag")) } }
@@ -132,9 +143,10 @@ class ApiConnection(
         }
     }.flowOn(dispatcher)
 
-    private suspend fun send(words: List<String>) {
+    private suspend fun send(words: List<String>, value: ByteArray? = null) {
         val bytes = try {
-            encodeSentence(words.map(encoding::encode))
+            val encoded = words.map(encoding::encode)
+            encodeSentence(if (value == null) encoded else encoded + ("=comment=".encodeToByteArray() + value))
         } catch (e: IllegalArgumentException) {
             throw DeviceException(ErrorCategory.ArgumentValue, e.message.orEmpty(), e)
         }
@@ -155,11 +167,17 @@ class ApiConnection(
         var cause: Throwable? = null
         try {
             while (true) {
-                val reply = parseReply(sentences.next()?.map(encoding::decode) ?: break, names)
+                val words = sentences.next() ?: break
+                val reply = parseReply(words.map(encoding::decode), names)
                 heard++
-                val target = reply.tag?.let { tag -> stateLock.withLock { pending[tag] } }
+                var raw = false
+                val target = reply.tag?.let { tag -> stateLock.withLock {
+                    raw = tag in rawComments
+                    pending[tag]
+                } }
                 if (target != null) {
-                    target.trySend(reply)
+                    val field = if (raw) words.firstOrNull { it.size >= 9 && it.decodeToString(0, 9) == "=comment=" } else null
+                    target.trySend(if (field == null) reply else reply.copy(attributes = reply.attributes + ("comment" to field.toHexString(9))))
                 } else if (reply.type == "!fatal") {
                     cause = ApiConnectionClosedException(reply.attributes["message"].orEmpty())
                     break

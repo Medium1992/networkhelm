@@ -166,6 +166,12 @@ class ConsoleClient internal constructor(
 
     override suspend fun call(words: List<String>): ApiResult = read(words, null)
 
+    internal suspend fun comments(line: String, changes: Boolean): String {
+        val answer = run(ConsoleCall(line, Reply.Text, changes = changes, quick = !changes && dialect == Dialect.Classic))
+        if (!answer.ok) throw trap(answer.text)
+        return answer.text.trim()
+    }
+
     override fun printTakes(menu: MenuPath, words: Collection<String>) {
         if ("as-value" !in words) return
         val key = "/" + menu.segments.joinToString("/")

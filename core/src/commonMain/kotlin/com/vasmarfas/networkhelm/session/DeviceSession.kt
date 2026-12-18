@@ -14,6 +14,7 @@ import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.openwrt.OpenWrtPanels
 import com.vasmarfas.networkhelm.packs.NativeMenu
 import com.vasmarfas.networkhelm.packs.Pack
+import com.vasmarfas.networkhelm.routeros.RouterComments
 import com.vasmarfas.networkhelm.ssh.SftpClient
 import com.vasmarfas.networkhelm.ssh.SshSession
 import com.vasmarfas.networkhelm.ssh.TerminalSession
@@ -27,6 +28,8 @@ interface DeviceSession {
     val device: DeviceInfo
 
     val capabilities: Capabilities
+
+    val routerComments: RouterComments? get() = null
 
     suspend fun describe(path: MenuPath): MenuSchema
 

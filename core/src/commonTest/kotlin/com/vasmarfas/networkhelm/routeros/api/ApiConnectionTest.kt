@@ -18,6 +18,24 @@ class ApiConnectionTest {
     private fun tagOf(sentence: List<String>) = sentence.single { it.startsWith(".tag=") }.substring(5)
 
     @Test
+    fun rawCommentsStayOnTheirOwnTag() = runTest {
+        val router = FakeRouterStream()
+        val api = ApiConnection(router, ApiEncoding.Utf8, backgroundScope)
+        val path = "/ip/address/print"
+        val raw = async { api.comments(listOf(path)) }
+        val rawTag = tagOf(router.nextSent())
+        val normal = async { api.call(path).rows }
+        val normalTag = tagOf(router.nextSent())
+        val comment = "=comment=".encodeToByteArray() + "bcadbfef".hexToByteArray()
+        router.replyBytes(listOf("!re".encodeToByteArray(), comment, ".tag=$rawTag".encodeToByteArray()))
+        router.reply("!re", "=comment=서울", ".tag=$normalTag")
+        router.reply("!done", ".tag=$normalTag")
+        router.reply("!done", ".tag=$rawTag")
+        assertEquals("서울", normal.await().single()["comment"])
+        assertEquals("bcadbfef", raw.await().single()["comment"])
+    }
+
+    @Test
     fun plainLoginSendsNameAndPassword() = runTest {
         val router = FakeRouterStream()
         val api = ApiConnection(router, ApiEncoding.Utf8, backgroundScope)

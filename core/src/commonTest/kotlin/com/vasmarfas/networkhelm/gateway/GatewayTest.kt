@@ -24,6 +24,7 @@ import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.NativeMenu
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.packs.bundledPacks
+import com.vasmarfas.networkhelm.routeros.RouterComments
 import com.vasmarfas.networkhelm.routeros.RouterOsLogin
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 import com.vasmarfas.networkhelm.session.DeviceSession
@@ -144,6 +145,28 @@ class GatewayTest {
 
         val without = gateway()
         assertEquals(ErrorCategory.Unsupported, assertFailsWith<DeviceException> { without.readDocument("routers.json") }.category)
+    }
+
+    @Test
+    fun originalCommentBytesSurviveTheGateway() = runTest {
+        val router = object : DeviceSession by LabSession() {
+            override val routerComments = object : RouterComments {
+                var comment = "bcadbfef"
+                override suspend fun read(path: String) = mapOf("*AB" to comment)
+                override suspend fun replace(path: String, id: String, expected: String, replacement: String): Boolean {
+                    if (path != "ip/address" || id != "*AB" || comment != expected) return false
+                    comment = replacement
+                    return true
+                }
+            }
+        }
+        assertNull(gateway().connect(login, trust).routerComments)
+        val raw = assertNotNull(gateway(router).connect(login, trust).routerComments)
+        assertEquals("bcadbfef", raw.read("ip/address")["*AB"])
+        val utf = "서울".encodeToByteArray().toHexString()
+        assertTrue(raw.replace("ip/address", "*AB", "bcadbfef", utf))
+        assertFalse(raw.replace("ip/address", "*AB", "bcadbfef", "00"))
+        assertEquals(utf, raw.read("ip/address")["*AB"])
     }
 
     @Test

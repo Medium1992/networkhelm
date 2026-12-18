@@ -452,6 +452,8 @@ class RouterOsSession(
 
     private fun touch(path: MenuPath) = touched.update { it + (path.toString() to (it[path.toString()] ?: 0) + 1) }
 
+    override val routerComments: RouterComments? = if (client is ApiClient || client is ConsoleClient) RawComments(client, device.canWrite, ::touch) else null
+
     override fun run(path: MenuPath, command: String, arguments: Map<String, String>): Flow<Item> {
         val requested = path.apiCommand(command)
         // RouterOS 7.12 lists /tool/ping but answers /ping over API and REST
