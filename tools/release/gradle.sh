@@ -17,8 +17,11 @@ for attempt in 2 3; do
         kill "$pid" 2> /dev/null || taskkill //F //PID "$pid" > /dev/null 2>&1
     done
     rm -rf "$gradle_home/.tmp"
-    if [ "$attempt" -eq 3 ]; then
-        rm -rf "$gradle_home"/caches/modules-2/metadata-*
+    if [ "$attempt" -eq 3 ] && [ -n "$RUNNER_TEMP" ]; then
+        # a partial Gradle home can reference dependencies evicted from the runner cache
+        GRADLE_USER_HOME=$(mktemp -d "$RUNNER_TEMP/nh-gradle.XXXXXXXX") || exit 1
+        export GRADLE_USER_HOME
+        echo "::notice::Retrying with an empty Gradle user home"
     fi
     sleep $((attempt * 15))
     ./gradlew $serial "$@" && exit 0
