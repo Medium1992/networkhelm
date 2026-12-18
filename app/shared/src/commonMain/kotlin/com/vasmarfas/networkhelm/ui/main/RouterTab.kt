@@ -54,8 +54,10 @@ import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.Stage
 import com.vasmarfas.networkhelm.session.Stages
 import com.vasmarfas.networkhelm.session.keep
+import com.vasmarfas.networkhelm.session.peek
 import com.vasmarfas.networkhelm.session.stage as reportStage
 import com.vasmarfas.networkhelm.session.watchSettings
+import com.vasmarfas.networkhelm.sync.recordId
 import com.vasmarfas.networkhelm.ui.chart.ChartWindows
 import com.vasmarfas.networkhelm.ui.files.FILE_WINDOW
 import com.vasmarfas.networkhelm.ui.files.FileSpec
@@ -94,6 +96,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -1222,8 +1226,18 @@ class RouterTab(
         }
     }
 
+    private val sectionsFile by lazy {
+        val device = base.device
+        if (device.platform != Platform.RouterOs || running?.major != 6 || base.capabilities.menuContents) null else {
+            val key = listOf(address, device.id, device.identity, device.version, device.architecture, device.board,
+                device.packages.sorted(), device.policies.sorted(), login?.user, login?.protocol)
+            "sections-${recordId(key.joinToString("\n"))}.txt"
+        }
+    }
+
     suspend fun reloadStructure() {
         base.forgetStructure()
+        sectionsFile?.let { storage.keep(it, "") }
         loadMenu()
     }
 
@@ -1337,8 +1351,8 @@ class RouterTab(
             val siblings = path.parent?.let { known[it] } ?: return entry.takeIf { path !in lacking }
             return entry.takeIf { path.segments.last() in siblings }
         }
-        suspend fun missing(path: MenuPath) = try {
-            path.takeUnless { session.has(it) }
+        suspend fun available(path: MenuPath) = try {
+            session.has(path)
         } catch (e: DeviceException) {
             null
         }
@@ -1346,17 +1360,32 @@ class RouterTab(
         if (!native && base.device.platform == Platform.RouterOs && !session.capabilities.menuContents) {
             // leave the other consoles free for a window opened while the router checks the bundled menu
             if (menu == null) menu = entries.mapNotNull(::visible)
-            for ((index, path) in paths.withIndex()) {
+            val file = sectionsFile
+            val now = Clock.System.now().epochSeconds
+            val cached = file?.let { storage.peek(it) }?.lines().orEmpty()
+            val checkedAt = cached.firstOrNull()?.toLongOrNull()?.takeIf { now - it in 0L until 600L }
+            val confirmed = if (checkedAt == null) mutableSetOf() else cached.drop(1).toMutableSet()
+            val before = confirmed.size
+            val pending = paths.filterNot { it.toString() in confirmed }
+            for ((index, path) in pending.withIndex()) {
                 if (load != loads) return
                 val began = TimeSource.Monotonic.markNow()
-                missing(path)?.let { lacking += it }
-                reportStage(Stage.Checking(index + 1, paths.size))
-                if (running?.major == 6) delay(began.elapsedNow() * WARM_REST)
+                when (available(path)) {
+                    true -> confirmed += path.toString()
+                    false -> lacking += path
+                    null -> Unit
+                }
+                if (load != loads) return
+                reportStage(Stage.Checking(index + 1, pending.size))
+                if (file != null && index < pending.lastIndex) delay(minOf(began.elapsedNow() * WARM_REST, 80.milliseconds))
+            }
+            if (file != null && load == loads && confirmed.size > before) {
+                storage.keep(file, (listOf(checkedAt ?: now) + confirmed).joinToString("\n"))
             }
         } else {
             lacking += coroutineScope {
                 paths.filter { path -> path.parent?.let { known[it] } == null }.map { path ->
-                    async { missing(path) }
+                    async { path.takeIf { available(it) == false } }
                 }.awaitAll().filterNotNull()
             }
         }

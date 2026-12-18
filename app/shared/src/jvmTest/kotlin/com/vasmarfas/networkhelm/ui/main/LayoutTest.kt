@@ -26,6 +26,7 @@ import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.NodeKind
 import com.vasmarfas.networkhelm.model.Platform
+import com.vasmarfas.networkhelm.packs.Menu
 import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.Pack
 import com.vasmarfas.networkhelm.packs.PackNative
@@ -357,6 +358,37 @@ class LayoutTest {
         val spec = tab.specs.values.single()
         runBlocking { tab.expand(spec) }
         assertEquals(listOf("Services", "Webserver"), spec.tabs.map { it.title })
+    }
+
+    @Test
+    fun routerOs6OnlyReusesConfirmedSectionsOfTheSameDeviceAndBuild() = runBlocking {
+        val storage = MemoryStorage()
+        val asked = mutableListOf<String>()
+        val menu = Menu(items = listOf(MenuEntry("Interfaces", "interface"), MenuEntry("ARP", "ip/arp"), MenuEntry("Routes", "ip/route")))
+        suspend fun checkMenu(version: String, host: String) {
+            asked.clear()
+            val router = FakeRouter(version = version)
+            val session = object : DeviceSession by router {
+                override val capabilities = router.capabilities.copy(menuContents = false)
+                override suspend fun has(path: MenuPath): Boolean {
+                    asked += path.toString()
+                    if (path.toString() == "ip/route") throw DeviceException(ErrorCategory.ConnectionLost, "timeout")
+                    return path.toString() == "interface"
+                }
+            }
+            val tab = RouterTab(session, host, emptyList(), storage, TableLayouts(storage))
+            tab.loadMenu(menu)
+            assertEquals(listOf("interface", "ip/route"), tab.menu.orEmpty().map { it.path })
+        }
+        val all = menu.items.map { it.path }
+        checkMenu("6.49.23", "192.0.2.1")
+        assertEquals(all, asked)
+        checkMenu("6.49.23", "192.0.2.1")
+        assertEquals(listOf("ip/arp", "ip/route"), asked)
+        checkMenu("6.49.23", "192.0.2.2")
+        assertEquals(all, asked)
+        checkMenu("6.49.24", "192.0.2.1")
+        assertEquals(all, asked)
     }
 
     @Test
