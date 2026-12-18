@@ -132,6 +132,17 @@ The button with a terminal icon next to "Import" takes the hosts of an OpenSSH c
 
 "Export" writes the saved routers and their passwords to a file sealed with a master password. Without the master password the file does not open.
 
+### Encoding Migration
+
+If comments look wrong after switching from WinBox 3, open Tools, then Encoding Migration. Connect over TCP 8291, SSH or the RouterOS API. In the browser, use a gateway with migration support. REST cannot guarantee access to the original bytes.
+
+1. Scan one section or all listed sections. The window lists only comments that fail UTF-8 validation. Valid UTF-8 is left alone. If a previous edit already saved question marks in place of letters, the original text cannot be recovered from them.
+2. Pick the Windows code page used when entering the comments. Common choices are CP1251 for Russian, CP949 for Korean, CP932 for Japanese, CP936 or CP950 for Chinese. Check the preview and override individual rows as needed. Stop here to read without writing.
+3. Select rows and confirm. Before the first write, the app saves a copy of the selected comments in its storage. In gateway mode the copy is kept on the gateway. Avoid editing these records in another client during migration.
+4. To roll back, open Backups on the same connection, choose a timestamp and rows, then confirm. Changed or missing comments are skipped. After a disconnect, scan again to check the result.
+
+Only the comment field changes. Names, passwords and script contents stay intact. Check scripts that find rows by comment. Older clients may misread UTF-8.
+
 ### Assistant and MAGI
 
 Click the chat icon above the connection form or on the router toolbar. On a computer the assistant opens on the right. Drag the left edge to resize it. The window button moves the chat into the workspace. You can move, minimize and maximize the window, or dock it again with the side panel icon. Devices has the same controls. On narrow screens the assistant opens as a regular window when connected to a router. Tap Assistant to return to the chat from a diagnostic result.

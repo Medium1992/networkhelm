@@ -187,6 +187,7 @@ import networkhelm.app.shared.generated.resources.compare_platforms
 import networkhelm.app.shared.generated.resources.compare_title
 import networkhelm.app.shared.generated.resources.compare_window
 import networkhelm.app.shared.generated.resources.error_not_config
+import networkhelm.app.shared.generated.resources.migration_title
 import networkhelm.app.shared.generated.resources.link_closed
 import networkhelm.app.shared.generated.resources.link_lost
 import networkhelm.app.shared.generated.resources.main_about
@@ -546,6 +547,7 @@ private fun NativeWindowContent(tab: RouterTab, window: WindowState, onSecure: (
     if (window.id == tab.topologyWindow) TopologyView(tab)
     if (window.id == tab.vpnPanelWindow) LinuxVpnPanelView(tab)
     if (window.id == tab.nardyWindow) NardyView(tab.nardy)
+    if (window.id == tab.encodingWindow) CommentMigrationView(tab)
     tab.comparisons[window.id]?.let { CompareView(tab, it) }
     if (window.id == tab.prepareWindow) PrepareView(tab.session, onSecure)
     if (window.id == tab.dhcpSetupWindow) DhcpSetupView(tab.session)
@@ -991,8 +993,18 @@ private fun LeftMenu(
             listOf(MenuEntry(title, items = items))
         }
     }
-    val entries = remember(tab.menu, pages) {
-        tab.menu?.let { items -> withServicePages(items, pages.map { it.path }) }
+    val encoding = stringResource(Res.string.migration_title)
+    val entries = remember(tab.menu, pages, encoding, tab.session) {
+        tab.menu?.let { items ->
+            val menu = withServicePages(items, pages.map { it.path })
+            if (tab.session.device.platform != Platform.RouterOs) menu else {
+                val entry = MenuEntry(encoding, window = "encoding")
+                val tools = menu.firstOrNull { it.title == "Tools" && it.items.isNotEmpty() }
+                if (tools == null) menu + MenuEntry("Tools", items = listOf(entry)) else menu.map {
+                    if (it === tools) MenuEntry(it.title, it.path, it.items + entry, it.requires, prio = it.prio, icon = it.icon) else it
+                }
+            }
+        }
     }
     val menu = entries?.filter { it.window != "terminal" || terminal }?.filter { it.window != "tunnels" || tab.session.ssh?.canForward == true && tcpListening }?.plus(panels)
     val typed = remember(text) { consolePath(text) }

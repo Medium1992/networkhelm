@@ -390,6 +390,12 @@ class RouterTab(
     var topologyWindow by mutableStateOf<Long?>(null)
     var vpnPanelWindow by mutableStateOf<Long?>(null)
     var nardyWindow by mutableStateOf<Long?>(null)
+    var encodingWindow by mutableStateOf<Long?>(null)
+        private set
+    internal val migration by lazy {
+        val device = base.device
+        CommentMigration(storage, recordId(address, device.id.orEmpty(), device.identity, device.board, login?.user.orEmpty()))
+    }
     val tunnels = Tunnels()
     val nardy = NardyGame()
     var savedTunnels by mutableStateOf(emptyList<SavedTunnel>())
@@ -430,6 +436,10 @@ class RouterTab(
     }
 
     fun open(entry: MenuEntry) {
+        if (entry.window == "encoding" && session.device.platform == Platform.RouterOs) {
+            encodingWindow = single(encodingWindow, entry.title, DpSize(820.dp, 560.dp))
+            return
+        }
         val page = entry.page
         if (page != null && panels != null) {
             val panel = panels?.pages?.firstOrNull { it.path == page } ?: return

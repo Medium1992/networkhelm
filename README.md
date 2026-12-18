@@ -50,9 +50,11 @@ If the connection is not encrypted (the API on port 8728, HTTP, SNMP v2c), the a
 
 ## What it does
 
+**RouterOS comments.** [Encoding Migration](GUIDE.md#encoding-migration) previews old Windows text, converts selected comments to UTF-8 and keeps the original bytes for rollback. There are 13 code pages, including Korean, Japanese and Chinese.
+
 **Device management.** Create [dashboards](GUIDE.md#device-management) for groups and platforms. Check health, resource usage, interfaces and neighbors or save configuration exports using address book entries without opening device tabs. Client details open in a separate window. The overview shows the address, port and sources. Switch to the field view to inspect individual values.
 
-**Testing 2.0.** EVA has light and dark variants. The Linux dashboard links to services, disks and logs. Network tools compare IPv4 sets and calculate tunnel MTU. The optional [assistant](GUIDE.md#assistant-and-magi) supports separate profiles, local servers (llama.cpp, LM Studio, vLLM and Ollama) and a three-model MAGI vote. The chat lives in app/shared under ui/assistant and the API clients in core under assistant.
+**Version 2.0.** EVA has light and dark variants. The Linux dashboard links to services, disks and logs. Network tools compare IPv4 sets and calculate tunnel MTU. The optional [assistant](GUIDE.md#assistant-and-magi) supports separate profiles, local servers (llama.cpp, LM Studio, vLLM and Ollama) and a three-model MAGI vote. The chat lives in app/shared under ui/assistant and the API clients in core under assistant.
 
 **Windows like on the router.** A menu with search (Alt+F), windows with tabs, Apply and OK buttons. Fields, tabs and columns come from the router, so the sections of a new RouterOS version show up without an update of the app. Settings has a mode Menu and windows as in WinBox: the router itself builds the menu, the windows and their buttons, as it does for WinBox.
 
