@@ -8,6 +8,7 @@
     <string name="error_request_outcome_unknown">Соединение потеряно после отправки команды. Результат неизвестен; проверьте состояние роутера перед повтором.</string>
     <string name="connect_address">Адрес</string>
     <string name="connect_address_hint">имя или IP, можно с портом</string>
+    <string name="connect_address_default">%1$s (по умолчанию)</string>
     <string name="connect_port">Порт</string>
     <string name="error_port">Порт — число от 1 до 65535.</string>
     <string name="connect_user">Пользователь</string>
@@ -234,9 +235,10 @@
     <string name="error_through_missing">Роутера %1$s, через который нужно пройти, нет в сохранённых</string>
     <string name="error_through_circle">Роутеры, через которые нужно пройти, ведут по кругу</string>
     <string name="error_romon_find_six">Поиску нужна RouterOS 7 на агенте: консоль RouterOS 6 не перечисляет роутеры, до которых достаёт RoMON. Введите RoMON ID роутера, /tool romon print на нём показывает его в поле current-id.</string>
-    <string name="error_no_snmp">%1$s не ответил по SNMP: неверная community или у неё нет права чтения, агент выключен или закрыт UDP 161</string>
-    <string name="error_no_snmp3">%1$s не ответил по SNMPv3: агент выключен, понимает только v1 и v2c или закрыт UDP 161</string>
-    <string name="error_snmp_through">SNMP идёт по UDP, а туннели SSH через другие роутеры его не пропускают</string>
+    <string name="error_no_snmp">%1$s не ответил по SNMP. Проверьте community, право чтения и доступ к агенту по UDP %2$s.</string>
+    <string name="error_no_snmp3">%1$s не ответил по SNMPv3. Проверьте поддержку v3 и доступ к агенту по UDP %2$s.</string>
+    <string name="error_snmp_through">Не удалось запустить SNMP через SSH. Проверьте Python 3, право запуска команд и адрес устройства на последнем узле SSH.</string>
+    <string name="connect_via_snmp">На последнем узле SSH нужен Python 3. Этот узел определяет адрес устройства и отправляет ему запросы SNMP по UDP.</string>
     <string name="error_no_upnp">%1$s не ответил по UPnP: UPnP выключен, или в адресе нужен порт описания, например 192.168.1.1:49000</string>
     <string name="error_upnp_through">SSDP идёт по UDP, а туннели SSH его не пропускают: укажите адрес с портом описания, например 192.168.1.1:5000</string>
     <string name="connect_ssh_key">Ключ SSH</string>

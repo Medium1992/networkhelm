@@ -1,7 +1,9 @@
 package com.vasmarfas.networkhelm.ssh
 
 import com.vasmarfas.networkhelm.session.DeviceSession
+import com.vasmarfas.networkhelm.snmp.SnmpRelay
 import com.vasmarfas.networkhelm.transport.TrustPolicy
+import com.vasmarfas.networkhelm.transport.UdpLink
 import com.vasmarfas.networkhelm.transport.listenTcp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -14,6 +16,9 @@ class Jump private constructor(private val scope: CoroutineScope) {
     private val ends = mutableMapOf<Int, Pair<String, Int>>()
 
     val leads: Map<Int, Pair<String, Int>> get() = ends
+
+    suspend fun snmp(host: String, port: Int): UdpLink =
+        SnmpRelay.open(sessions.last().process(SnmpRelay.COMMAND), host, port)
 
     suspend fun tunnel(host: String, port: Int): Int {
         val forwarding = Forwarding(sessions.last(), listenTcp(LOOPBACK, 0), host, port)
@@ -49,7 +54,10 @@ class Jump private constructor(private val scope: CoroutineScope) {
 
 class JumpedSession(private val session: DeviceSession, private val jump: Jump) : DeviceSession by session {
     override fun close() {
-        session.close()
-        jump.close()
+        try {
+            session.close()
+        } finally {
+            jump.close()
+        }
     }
 }

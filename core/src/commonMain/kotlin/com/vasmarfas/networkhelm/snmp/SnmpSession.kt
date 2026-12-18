@@ -25,6 +25,7 @@ import com.vasmarfas.networkhelm.session.TextStore
 import com.vasmarfas.networkhelm.session.polled
 import com.vasmarfas.networkhelm.session.stage
 import com.vasmarfas.networkhelm.ssh.SshSession
+import com.vasmarfas.networkhelm.transport.UdpLink
 import com.vasmarfas.networkhelm.transport.openUdp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -38,9 +39,9 @@ import kotlin.time.TimeSource
 
 class SnmpLogin(val host: String, val community: String, val port: Int = 161, val user: SnmpUser? = null, val swOs: Boolean = false)
 
-suspend fun connectSnmp(login: SnmpLogin): SnmpSession {
+suspend fun connectSnmp(login: SnmpLogin, open: suspend (String, Int) -> UdpLink = ::openUdp): SnmpSession {
     stage(Stage.LoggingIn)
-    val client = SnmpClient(openUdp(login.host, login.port), login.community, user = login.user)
+    val client = SnmpClient(open(login.host, login.port), login.community, user = login.user)
     try {
         return openSnmp(client, login.host, v3 = login.user != null, swOs = login.swOs)
     } catch (e: Exception) {

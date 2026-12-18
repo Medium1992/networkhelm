@@ -8,6 +8,7 @@
     <string name="error_request_outcome_unknown">The connection was lost after sending the command. Its outcome is unknown; check the router before trying again.</string>
     <string name="connect_address">Address</string>
     <string name="connect_address_hint">name or IP, with a port if needed</string>
+    <string name="connect_address_default">%1$s (default)</string>
     <string name="connect_port">Port</string>
     <string name="error_port">The port is a number from 1 to 65535.</string>
     <string name="connect_user">User</string>
@@ -234,9 +235,10 @@
     <string name="error_through_missing">%1$s, the router to go through, is not in the saved list</string>
     <string name="error_through_circle">The routers to go through lead back to one of them</string>
     <string name="error_romon_find_six">Find needs RouterOS 7 on the agent: the console of RouterOS 6 does not list the routers RoMON reaches. Type the RoMON ID of the router, /tool romon print on it shows the ID as current-id.</string>
-    <string name="error_no_snmp">No SNMP answer from %1$s: the community is wrong or is not allowed to read, the agent is off or UDP 161 is closed</string>
-    <string name="error_no_snmp3">No SNMPv3 answer from %1$s: the agent is off, takes only v1 and v2c, or UDP 161 is closed</string>
-    <string name="error_snmp_through">SNMP goes over UDP, which the SSH tunnels through other routers do not carry</string>
+    <string name="error_no_snmp">No SNMP reply from %1$s. Check the community, read access and connectivity to the agent on UDP port %2$s.</string>
+    <string name="error_no_snmp3">No SNMPv3 reply from %1$s. Check v3 support and connectivity to the agent on UDP port %2$s.</string>
+    <string name="error_snmp_through">Cannot start SNMP over SSH. Check Python 3, command execution and the target address on the last SSH host.</string>
+    <string name="connect_via_snmp">The last SSH host needs Python 3. It resolves the address and sends SNMP over UDP to the device.</string>
     <string name="error_no_upnp">No UPnP answer from %1$s: UPnP is off, or the address needs the port of the description, as 192.168.1.1:49000</string>
     <string name="error_upnp_through">SSDP goes over UDP, which the SSH tunnels do not carry: give the address with the port of the description, as 192.168.1.1:5000</string>
     <string name="connect_ssh_key">SSH key</string>

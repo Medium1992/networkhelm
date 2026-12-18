@@ -33,6 +33,8 @@ enum class Access(val routerOs: RouterOsProtocol?, val openWrt: OpenWrtProtocol?
 
     val community: Boolean get() = this == Snmp || this == SwOs
 
+    val snmp: Boolean get() = community || this == Snmp3
+
     val kind: DeviceKind get() = DeviceKind.entries.first { this in it.protocols }
 }
 

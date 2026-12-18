@@ -1087,6 +1087,63 @@ class ConnectScreenTest {
     }
 
     @Test
+    fun aNewRouterHasADefaultAddressAndSnmpKeepsTheSshHop() = runBlocking {
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets())
+        val state = ConnectState(services, saved, this, TrustQuestions())
+        assertEquals("192.168.88.1", state.fullAddress())
+        assertTrue(state.address.text.isEmpty())
+        state.port.setTextAndPlaceCursorAtEnd("8335")
+        assertEquals("192.168.88.1:8335", state.fullAddress())
+        state.pick(Access.MacTelnet)
+        assertEquals("", state.fullAddress())
+        state.pick(Access.Snmp)
+        assertEquals("", state.fullAddress())
+        val hop = "192.0.2.12:2202"
+        saved.save(SavedRouter(hop, "operator", Access.Ssh))
+        state.pickVia(hop, false)
+        for (access in listOf(Access.Snmp, Access.Snmp3, Access.SwOs, Access.Tcp8291, Access.ApiSsl)) {
+            state.pick(access)
+            assertEquals(hop, state.via)
+            assertEquals("", state.fullAddress())
+        }
+        state.pick(Access.Snmp3)
+        state.fillAddress("192.0.2.44:1161")
+        state.save()
+        val profile = saved.routers.value.single { it.protocol == Access.Snmp3 }
+        assertEquals(hop, profile.via)
+        state.pickVia("", false)
+        state.fill(profile).join()
+        assertEquals(hop, state.via)
+        assertEquals("192.0.2.44:1161", state.fullAddress())
+        assertFalse(profile.canJump)
+        state.password.setTextAndPlaceCursorAtEnd("test-auth")
+        state.privacy.setTextAndPlaceCursorAtEnd("test-privacy")
+        state.pick(Access.ApiSsl)
+        assertTrue(state.password.text.isEmpty())
+        assertTrue(state.privacy.text.isEmpty())
+        assertEquals(hop, state.via)
+    }
+
+    @Test
+    fun missingSnmpReplyNamesThePortOfTheAgent() = runDesktopComposeUiTest(1100, 760) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets(), connectLogin = { _, _ ->
+            throw DeviceException(ErrorCategory.ConnectionLost, "timeout")
+        })
+        setContent { NetworkHelmTheme(dark = true) { ConnectScreen(services, saved, rememberCoroutineScope(), TableLayouts(storage)) { _, _, _ -> } } }
+        onNodeWithTag("platform").performClick()
+        onAllNodes(hasText("Other device: SNMP, UPnP")).onLast().performClick()
+        onNodeWithTag("address").performTextInput("192.0.2.44:1161")
+        onNodeWithText("Connect").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("problem")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("problem").assertTextContains("UDP port 1161", substring = true)
+    }
+
+    @Test
     fun aUserOfSnmpV3GoesWithItsProtocolsAndPrivacyPassword() = runDesktopComposeUiTest(1100, 760) {
         Locale.setDefault(Locale.ENGLISH)
         val storage = MemoryStorage()

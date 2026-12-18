@@ -70,14 +70,14 @@ The fields of the window:
 
 | Field | What to enter |
 | --- | --- |
-| Address | the name or IP address of the router. A non-standard port goes after a colon |
+| Address | the name or IP address of the router. A blank address on a new direct RouterOS IP connection defaults to `192.168.88.1`. Enter a different address or port if needed |
 | Platform | the type of device. The program recognizes it by itself and shows "recognized" next to it |
 | Protocol | the way to connect. Ports that did not answer are grey |
 | Port | change it only if the service on the router listens on a non-standard port |
 | User, Password | the account on the router |
 | Remember the password | keeps the password in the protected storage of the system |
 | Group, Comment | for order in the list of saved routers. A group with `/` in it is a path of folders, for example `Moscow/Center/Office 3` |
-| Via (ProxyJump) | connect through the SSH of another saved router when the one you need cannot be reached directly, as `ssh -J` does. A saved MikroTik can also be the agent of [RoMON](#romon) |
+| Via (ProxyJump) | connect through the SSH of another saved router when the one you need cannot be reached directly, as `ssh -J` does. A saved MikroTik can also be the agent of [RoMON](#romon). For SNMP v2c, v3 and SwOS the last SSH host needs Python 3. It resolves the name and sends UDP to the agent port. With v2c the last hop to the device is unencrypted |
 
 While the login runs, the connection window shows its stages and the time of each in milliseconds: connection, login, opening the console, device info. If the login is slow, you see the stage it is stuck at. After the login a loading bar runs under the menu: reading the menu, window descriptions, warming up the windows, each stage with the number done out of the total.
 

@@ -56,6 +56,7 @@ import com.vasmarfas.networkhelm.session.recognize
 import com.vasmarfas.networkhelm.snmp.AuthProtocol
 import com.vasmarfas.networkhelm.snmp.PrivProtocol
 import com.vasmarfas.networkhelm.snmp.SnmpUser
+import com.vasmarfas.networkhelm.snmp.connectSnmp
 import com.vasmarfas.networkhelm.ssh.Hop
 import com.vasmarfas.networkhelm.ssh.Jump
 import com.vasmarfas.networkhelm.ssh.JumpedSession
@@ -157,7 +158,7 @@ sealed interface Problem {
     class Unreadable(val file: String, val message: String) : Problem
 
     // an SNMP agent answers a wrong community with silence, the same as no agent at all
-    class NoSnmp(val host: String, val v3: Boolean) : Problem
+    class NoSnmp(val host: String, val port: Int, val v3: Boolean) : Problem
 
     data object SnmpThrough : Problem
 
@@ -210,13 +211,15 @@ class TrustQuestions {
     }
 }
 
+internal val SavedRouter.canJump: Boolean get() = !romon && protocol != Access.MacTelnet && !protocol.snmp
+
 internal fun SavedRouter.unattendedRoute(book: List<SavedRouter>): List<SavedRouter>? {
     if (this !in book) return null
     val route = mutableListOf(this)
     var address = if (protocol == Access.MacTelnet) "" else via
     while (address.isNotEmpty()) {
         val next = book.singleOrNull { it.address == address } ?: return null
-        if (next in route) return null
+        if (!next.canJump || next in route) return null
         route.add(next)
         address = next.via
     }
@@ -256,14 +259,15 @@ class ConnectState(
         set(value) {
             if (value == selectedProtocol) return
             val firewall = value == Access.Pfsense || value == Access.Opnsense
-            if (firewall || selectedProtocol == Access.Pfsense || selectedProtocol == Access.Opnsense || value.community != selectedProtocol.community) {
+            if (firewall || selectedProtocol == Access.Pfsense || selectedProtocol == Access.Opnsense ||
+                value.community != selectedProtocol.community || value.snmp != selectedProtocol.snmp
+            ) {
                 clearLogin(if (firewall || value.community) "" else if (value.kind == DeviceKind.OpenWrt) "root" else "admin")
                 pfsenseKey = value == Access.Pfsense
             } else if (value.kind != selectedProtocol.kind && recalled == null && password.text.isEmpty() && key == null && !agent) {
                 if (value.kind == DeviceKind.OpenWrt && user.text.toString() == "admin") user.setTextAndPlaceCursorAtEnd("root")
                 if (selectedProtocol.kind == DeviceKind.OpenWrt && user.text.toString() == "root") user.setTextAndPlaceCursorAtEnd("admin")
             }
-            if (value.community || value == Access.Snmp3) pickVia("", false)
             selectedProtocol = value
         }
     var pfsenseKey by mutableStateOf(false)
@@ -335,9 +339,12 @@ class ConnectState(
     private val chosenPort: Int? get() = port.text.toString().toIntOrNull()?.takeIf { it in 1..65535 }
     val portInvalid: Boolean get() = protocol != Access.MacTelnet && !romon && port.text.isNotEmpty() && chosenPort == null
     val portHint: Int get() = parseAddress(address.text.toString())?.port ?: protocol.defaultPort
+    val defaultAddress: String? get() = if (protocol.kind == DeviceKind.RouterOs && protocol != Access.MacTelnet &&
+        !romon && pageRouter == null && !unattended && recalled == null && via.isEmpty()
+    ) "192.168.88.1" else null
 
     fun fullAddress(): String {
-        val typed = address.text.toString().trim()
+        val typed = address.text.toString().trim().ifEmpty { defaultAddress.orEmpty() }
         val target = parseAddress(typed)
         val chosen = chosenPort
         return if (target == null || chosen == null || protocol == Access.MacTelnet) typed else formatAddress(target.host, chosen)
@@ -510,7 +517,7 @@ class ConnectState(
         if (services.standalone || pageRouter != null) return
         try {
             snapshotFlow {
-                if (protocol == Access.MacTelnet || romon) null else address.text.toString() to port.text.toString()
+                if (protocol == Access.MacTelnet || via.isNotEmpty()) null else address.text.toString() to port.text.toString()
             }.collectLatest { targetAddress ->
                 shut = emptySet()
                 detected = null
@@ -529,7 +536,7 @@ class ConnectState(
                     return@collectLatest
                 }
                 delay(700)
-                val ports = Access.entries.filter { !it.community && it != Access.Snmp3 && it != Access.Upnp && it != Access.MacTelnet }.map { it.defaultPort }.distinct()
+                val ports = Access.entries.filter { !it.snmp && it != Access.Upnp && it != Access.MacTelnet }.map { it.defaultPort }.distinct()
                 val answered = coroutineScope { ports.map { port -> async { port to answers(target.host, port) } }.awaitAll() }
                 shut = answered.filter { it.second == false }.map { it.first }.toSet()
                 val found = recognize(target.host, answered.filter { it.second == true }.map { it.first }.toSet(), PROBE_TIMEOUT)?.let { DeviceKind.of(it) }
@@ -663,7 +670,6 @@ class ConnectState(
         val job = formScope.launch(Stages(::enter)) {
             var jump: Jump? = null
             try {
-                if ((access.community || access == Access.Snmp3) && through.isNotEmpty()) throw ThroughFailure(Problem.SnmpThrough)
                 if (access == Access.Upnp && port == Access.Upnp.defaultPort && through.isNotEmpty()) throw ThroughFailure(Problem.UpnpThrough)
                 val trust = TrustPolicy(services.trust, ::ask)
                 var agentPassword: String? = null
@@ -673,8 +679,8 @@ class ConnectState(
                 }
                 jump = if (through.isEmpty()) null else Jump.open(hops(through), trust, scope + Dispatchers.Default)
                 val reach = jump?.let { trust.through(it.leads) } ?: trust
-                val toHost = if (jump == null) host else Jump.LOOPBACK
-                val toPort = jump?.tunnel(host, port) ?: port
+                val toHost = if (jump == null || access.snmp) host else Jump.LOOPBACK
+                val toPort = if (jump == null || access.snmp) port else jump.tunnel(host, port)
                 val sshBeside = access.routerOs != null || access == Access.OpenWrtUbus || access == Access.OpenWrtUbusSsl
                 val sshPort = if (jump == null || !sshBeside) 22 else jump.tunnel(host, 22)
                 val routerOs = access.routerOs
@@ -702,7 +708,20 @@ class ConnectState(
                         }
                         login != null -> services.connect(login, reach, scope + Dispatchers.Default)
                         openWrt != null -> services.connectOpenWrt(OpenWrtLogin(toHost, name, password, openWrt, toPort, chosen?.second, byAgent, sshPort, phrase), reach)
-                        else -> services.connectLogin(other(access, toHost, toPort, name, password, chosen?.second, byAgent, phrase, snmp), reach)
+                        else -> {
+                            val targetLogin = other(access, toHost, toPort, name, password, chosen?.second, byAgent, phrase, snmp)
+                            if (jump != null && targetLogin is Login.Snmp) {
+                                connectSnmp(targetLogin.settings) { agentHost, agentPort ->
+                                    try {
+                                        jump.snmp(agentHost, agentPort)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: DeviceException) {
+                                        throw ThroughFailure(Problem.SnmpThrough)
+                                    }
+                                }
+                            } else services.connectLogin(targetLogin, reach)
+                        }
                     }
                 }
                 val began = TimeSource.Monotonic.markNow()
@@ -743,6 +762,7 @@ class ConnectState(
                 jump?.close()
                 throw e
             } catch (e: ThroughFailure) {
+                jump?.close()
                 problem = e.problem
             } catch (e: Exception) {
                 jump?.close()
@@ -794,7 +814,8 @@ class ConnectState(
         val chain = mutableListOf<SavedRouter>()
         var next = via
         while (next.isNotEmpty()) {
-            val entry = (unattendedPath ?: saved.routers.value).firstOrNull { it.address == next } ?: throw ThroughFailure(Problem.ThroughMissing(next))
+            val entry = (unattendedPath ?: saved.routers.value).firstOrNull { it.address == next && it.canJump }
+                ?: throw ThroughFailure(Problem.ThroughMissing(next))
             if (entry in chain) throw ThroughFailure(Problem.ThroughCircle)
             chain += entry
             next = entry.via
@@ -804,7 +825,7 @@ class ConnectState(
 
     private suspend fun hop(entry: SavedRouter): Hop {
         val target = parseAddress(entry.address) ?: throw ThroughFailure(Problem.ThroughMissing(entry.address))
-        val sshAlone = entry.protocol == Access.Ssh || entry.protocol == Access.OpenWrtSsh
+        val sshAlone = entry.protocol.defaultPort == 22
         var password: String? = null
         var key: ByteArray? = null
         var phrase: String? = null
@@ -1174,8 +1195,8 @@ class ConnectState(
         // a connection the platform does not let out only times out, so the permission is looked at first
         if (!services.localNetwork()) return Problem.LocalNetwork
         val causes = generateSequence<Throwable>(e) { it.cause }.mapNotNull { it::class.simpleName }.toList()
-        if ((access.community || access == Access.Snmp3) && (e is DeviceException && e.category == ErrorCategory.ConnectionLost || "PortUnreachableException" in causes)) {
-            return Problem.NoSnmp(host, access == Access.Snmp3)
+        if (access.snmp && (e is DeviceException && e.category == ErrorCategory.ConnectionLost || "PortUnreachableException" in causes)) {
+            return Problem.NoSnmp(host, port, access == Access.Snmp3)
         }
         if (access == Access.Upnp && (e is DeviceException && e.category in setOf(ErrorCategory.ConnectionLost, ErrorCategory.MissingItem) || "PortUnreachableException" in causes)) {
             return Problem.NoUpnp(host)

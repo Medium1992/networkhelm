@@ -147,6 +147,7 @@ import networkhelm.app.shared.generated.resources.connect_secrets_software
 import networkhelm.app.shared.generated.resources.connect_secrets_system
 import networkhelm.app.shared.generated.resources.connect_secrets_unavailable
 import networkhelm.app.shared.generated.resources.connect_address
+import networkhelm.app.shared.generated.resources.connect_address_default
 import networkhelm.app.shared.generated.resources.connect_address_hint
 import networkhelm.app.shared.generated.resources.connect_comment
 import networkhelm.app.shared.generated.resources.connect_connecting
@@ -234,6 +235,7 @@ import networkhelm.app.shared.generated.resources.connect_keenetic_ssh_hint
 import networkhelm.app.shared.generated.resources.connect_via
 import networkhelm.app.shared.generated.resources.connect_via_direct
 import networkhelm.app.shared.generated.resources.connect_via_hint
+import networkhelm.app.shared.generated.resources.connect_via_snmp
 import networkhelm.app.shared.generated.resources.connect_via_romon
 import networkhelm.app.shared.generated.resources.connect_via_ssh
 import networkhelm.app.shared.generated.resources.connect_vyos_key
@@ -602,7 +604,10 @@ private fun Form(
             Labeled(stringResource(Res.string.connect_platform)) { Text(kindLabel(state.kind)) }
         } else {
             Labeled(stringResource(Res.string.connect_address)) {
-                TextField(state.address, field.testTag("address"), placeholder = if (mac || state.romon) "aa:bb:cc:dd:ee:ff" else stringResource(Res.string.connect_address_hint))
+                val hint = if (mac || state.romon) "aa:bb:cc:dd:ee:ff" else {
+                    state.defaultAddress?.let { stringResource(Res.string.connect_address_default, it) } ?: stringResource(Res.string.connect_address_hint)
+                }
+                TextField(state.address, field.testTag("address"), placeholder = hint)
             }
             Labeled(stringResource(Res.string.connect_platform)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -728,12 +733,11 @@ private fun Form(
         if (showSsh && state.keyEncrypted) {
             Labeled(stringResource(Res.string.connect_ssh_passphrase)) { SecretField(state.passphrase, field.testTag("ssh-passphrase")) }
         }
-        // a router saved by its MAC address or RoMON id is reached neither over SSH nor over RoMON
         val target = state.fullAddress()
-        val through = remember(saved, target) { saved.filter { it.address != target && it.protocol != Access.MacTelnet && !it.romon } }
-        val agents = if (state.romonAvailable) remember(through) { through.filter { it.protocol.kind == DeviceKind.RouterOs } } else emptyList()
+        val through = remember(saved, target) { saved.filter { it.address != target && it.canJump } }
+        val agents = if (state.kind == DeviceKind.RouterOs && state.romonAvailable) remember(through) { through.filter { it.protocol.kind == DeviceKind.RouterOs } } else emptyList()
         val jumps = if (mac) emptyList() else through
-        if (state.pageRouter == null && tcpListening && !community && state.protocol != Access.Snmp3 && (jumps.isNotEmpty() || agents.isNotEmpty() || state.via.isNotEmpty())) {
+        if (state.pageRouter == null && tcpListening && (jumps.isNotEmpty() || agents.isNotEmpty() || state.via.isNotEmpty())) {
             Labeled(stringResource(Res.string.connect_via)) {
                 val choices = remember(jumps, agents) { (listOf("" to false) + jumps.map { it.address to false } + agents.map { it.address to true }).distinct() }
                 Select(
@@ -750,7 +754,12 @@ private fun Form(
                     field.testTag("via"),
                 )
             }
-            Labeled("") { Text(stringResource(if (mac || state.romon) Res.string.connect_romon_hint else Res.string.connect_via_hint), color = palette.muted, style = Theme.type.small) }
+            val hint = when {
+                mac || state.romon -> Res.string.connect_romon_hint
+                state.protocol.snmp -> Res.string.connect_via_snmp
+                else -> Res.string.connect_via_hint
+            }
+            Labeled("") { Text(stringResource(hint), color = palette.muted, style = Theme.type.small) }
             if (state.romon) RomonFound(state, onFind)
         }
         if (state.kind == DeviceKind.Keenetic && state.protocol != Access.KeeneticSsh) {
@@ -1381,7 +1390,7 @@ internal fun problemText(problem: Problem): String = when (problem) {
     is Problem.ThroughMissing -> stringResource(Res.string.error_through_missing, problem.address)
     Problem.ThroughCircle -> stringResource(Res.string.error_through_circle)
     Problem.RomonFindSix -> stringResource(Res.string.error_romon_find_six)
-    is Problem.NoSnmp -> stringResource(if (problem.v3) Res.string.error_no_snmp3 else Res.string.error_no_snmp, problem.host)
+    is Problem.NoSnmp -> stringResource(if (problem.v3) Res.string.error_no_snmp3 else Res.string.error_no_snmp, problem.host, problem.port.toString())
     Problem.SnmpThrough -> stringResource(Res.string.error_snmp_through)
     is Problem.NoUpnp -> stringResource(Res.string.error_no_upnp, problem.host)
     Problem.UpnpThrough -> stringResource(Res.string.error_upnp_through)

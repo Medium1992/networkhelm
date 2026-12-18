@@ -64,7 +64,7 @@ If the connection is not encrypted (the API on port 8728, HTTP, SNMP v2c), the a
 
 The [table tools](GUIDE.md#table-tools) menu saves named views, compares complete reads and shows load times. On RouterOS, open client details from a lease or an ARP row. Select an interface to see which entries refer to it.
 
-**Terminal and files.** An SSH terminal with snippets in folders, the files of the router over SFTP with an editor, SSH tunnels, connecting through another router (ProxyJump, also from `~/.ssh/config`) or RoMON, keys from ssh-agent. The page in a browser has the terminal too.
+**Terminal and files.** An SSH terminal with snippets in folders, the files of the router over SFTP with an editor, SSH tunnels, connecting through another router (ProxyJump, also from `~/.ssh/config`) or RoMON, keys from ssh-agent. The browser also has a terminal. For SNMP over SSH, the last hop needs Python 3 and UDP access to the agent.
 
 **Many routers.** Saved connections in a tree of folders, with a panel of them beside the window of a router. The tabs of other routers keep working in the background. One search across all connected routers: by address, network, MAC or text. Comparing configurations. Import of CSV, of the WinBox address book (`Addresses.cdb`, the export of WinBox 3) and of `~/.ssh/config`, export under a master password. On a computer a router tab goes to a window of its own. MikroTik routers on the local network show up by themselves on the Neighbors tab, and a subnet can be scanned.
 

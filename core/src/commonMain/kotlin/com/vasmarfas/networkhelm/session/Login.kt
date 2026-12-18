@@ -62,7 +62,8 @@ sealed interface Login {
     @Serializable
     @SerialName("snmp")
     class Snmp(override val host: String, val community: String, val port: Int, val user: SnmpUser? = null, val swOs: Boolean = false) : Login {
-        override suspend fun connect(trust: TrustPolicy) = connectSnmp(SnmpLogin(host, community, port, user, swOs))
+        val settings get() = SnmpLogin(host, community, port, user, swOs)
+        override suspend fun connect(trust: TrustPolicy) = connectSnmp(settings)
     }
 
     @Serializable
