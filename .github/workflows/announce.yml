@@ -41,20 +41,19 @@ jobs:
           # the notes of the release form keep their lines, a markdown body wraps on its own
           if [ -n "$NOTES" ]; then printf '%b\n' "$NOTES" | sed 's/$/  /'; else printf '%s\n' "$BODY"; fi > notes.md
           {
-            printf '## NetworkHelm %s\n\n' "$TAG"
-            if [ "$(wc -m < notes.md)" -gt 500 ]; then
+            title=$TAG
+            if [ "$TAG" = v2.0.0 ]; then title=2.0; fi
+            printf '## NetworkHelm %s\n\n' "$title"
+            if [ -s notes.md ]; then
               printf '<details><summary>Что нового / What is new</summary>\n\n'
               cat notes.md
               printf '\n</details>\n\n'
-            else
-              cat notes.md
-              printf '\n'
             fi
             case "$TAG" in
               *-*) printf '[Скачать / Download](https://github.com/%s/releases/tag/%s)' "$GITHUB_REPOSITORY" "$TAG" ;;
-              *) printf '[Скачать / Download](https://networkhelm.vasmarfas.com/download) | [Выпуск / Release](https://github.com/%s/releases/tag/%s)' "$GITHUB_REPOSITORY" "$TAG" ;;
+              *) printf '[Скачать / Download](https://networkhelm.vasmarfas.com/download) · [Выпуск / Release](https://github.com/%s/releases/tag/%s)' "$GITHUB_REPOSITORY" "$TAG" ;;
             esac
-            printf ' | [Демо / Demo](https://networkhelm.vasmarfas.com)\n'
+            printf ' · [Демо / Demo](https://networkhelm.vasmarfas.com)\n'
           } > message.md
           jq -n --rawfile markdown message.md '{chat_id: "@vasmarfas_chat", message_thread_id: 17, rich_message: {markdown: $markdown}}' \
             | curl -fsS --retry 3 --retry-delay 15 "https://api.telegram.org/bot$TG_BOT_TOKEN/sendRichMessage" -H 'Content-Type: application/json' -d @- > /dev/null

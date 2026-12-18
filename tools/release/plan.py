@@ -100,9 +100,6 @@ def main():
     google_play, rustore, app_store, mac_app_store = (flag(n) for n in ("google_play", "rustore", "app_store", "mac_app_store"))
     stores = google_play or rustore or app_store or mac_app_store
     pages = flag("pages")
-    if pages and prerelease and (github != "skip" or stores):
-        print(f"::notice::To deploy {version} to GitHub Pages, run Release with GitHub set to skip, Pages on and all stores off")
-        pages = False
     if pages and os.environ.get("GITHUB_REF") != "refs/heads/master":
         print("::notice::GitHub Pages takes only a run from master, the page is not published")
         pages = False

@@ -54,7 +54,7 @@ on:
         options: [publish after approval, submit only, upload only]
         default: publish after approval
       pages:
-        description: 'GitHub Pages from master. For a prerelease, run separately with GitHub set to skip and all stores off'
+        description: 'Deploy the web demo from master to GitHub Pages, including prereleases when checked'
         type: boolean
         default: true
       docker:

@@ -16,7 +16,7 @@ An OpenWrt router with LuCI (uhttpd with its ubus module, and rpcd) can serve Ne
 
 Download `networkhelm-openwrt-<version>.tar.gz` from [Releases](https://github.com/vasmarfas/networkhelm/releases) or the `openwrt` CI artifact. If that release has no package, run `./gradlew :app:webApp:openWrtPackage` to build it in `app/webApp/build/openwrt/`.
 
-Version 2.0.0-rc2 takes about 10 MB in `/tmp` and 31 MB unpacked. Check free space on the flash and in `/tmp`. Your browser needs WebAssembly GC.
+Version 2.0.0 takes about 10 MB in `/tmp` and 31 MB unpacked. Check free space on the flash and in `/tmp`. Your browser needs WebAssembly GC.
 
 When upgrading, back up the old site and unpack into an empty `/www/networkhelm` directory. Extracting over an existing installation leaves Wasm files from previous builds on the router.
 
@@ -102,7 +102,7 @@ The page synchronises the same way as the app: "Settings", "Synchronisation...".
 
 ### Publishing
 
-`.github/workflows/build_web.yml` builds the bundle. The release publishes it on GitHub Pages, except for prereleases, and attaches `NetworkHelm-web-<version>.zip` to the release. The archive holds the same bundle. Unpacked on any static host over HTTPS, it gives the same page. The service worker runs only over HTTPS or on `localhost`. The repository's Pages settings must deploy from GitHub Actions.
+`.github/workflows/build_web.yml` builds the bundle. Release deploys it to GitHub Pages when `pages` is checked on `master` and attaches `NetworkHelm-web-<version>.zip` to the release. The archive holds the same bundle. Unpacked on any static host over HTTPS, it gives the same page. The service worker runs only over HTTPS or on `localhost`. The repository's Pages settings must deploy from GitHub Actions.
 
 The paths in the bundle are relative, so the page also works at an address like `https://<user>.github.io/<repository>/`.
 
