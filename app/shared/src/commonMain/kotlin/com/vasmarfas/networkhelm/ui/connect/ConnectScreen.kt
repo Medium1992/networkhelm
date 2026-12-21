@@ -43,6 +43,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
@@ -77,6 +88,7 @@ import com.vasmarfas.networkhelm.app.SavedRouter
 import com.vasmarfas.networkhelm.app.SavedRouters
 import com.vasmarfas.networkhelm.app.Services
 import com.vasmarfas.networkhelm.app.canSeal
+import com.vasmarfas.networkhelm.app.folderOf
 import com.vasmarfas.networkhelm.app.swOsPage
 import com.vasmarfas.networkhelm.discovery.Found
 import com.vasmarfas.networkhelm.discovery.MndpSighting
@@ -160,7 +172,6 @@ import networkhelm.app.shared.generated.resources.connect_import_hint
 import networkhelm.app.shared.generated.resources.connect_import_ssh
 import networkhelm.app.shared.generated.resources.connect_imported
 import networkhelm.app.shared.generated.resources.connect_in_groups
-import networkhelm.app.shared.generated.resources.connect_tree
 import networkhelm.app.shared.generated.resources.connect_interface
 import networkhelm.app.shared.generated.resources.connect_keenetic_token
 import networkhelm.app.shared.generated.resources.connect_keenetic_tunnel
@@ -214,6 +225,9 @@ import networkhelm.app.shared.generated.resources.connect_remove
 import networkhelm.app.shared.generated.resources.connect_romon_hint
 import networkhelm.app.shared.generated.resources.connect_save
 import networkhelm.app.shared.generated.resources.connect_saved
+import networkhelm.app.shared.generated.resources.connect_saved_filter
+import networkhelm.app.shared.generated.resources.connect_tree
+import networkhelm.app.shared.generated.resources.connect_tree_nothing
 import networkhelm.app.shared.generated.resources.connect_snmp3_auth
 import networkhelm.app.shared.generated.resources.connect_snmp3_plain
 import networkhelm.app.shared.generated.resources.connect_snmp3_privacy
@@ -402,7 +416,14 @@ fun ConnectScreen(
             store?.arrange { it.copy(connectSplit = height?.value) }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(palette.workspace).fileDrop { files -> ui.launch { state.openFiles(files, onConnected) } }, contentAlignment = Alignment.TopCenter) {
+    val find = remember { FocusRequester() }
+    val screen = Modifier.fillMaxSize().background(palette.workspace)
+        .fileDrop { files -> ui.launch { state.openFiles(files, onConnected) } }
+        .onPreviewKeyEvent { event ->
+            state.listTab == 0 && event.type == KeyEventType.KeyDown && event.key == Key.F &&
+                (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed && !event.isShiftPressed && find.requestFocus()
+        }
+    BoxWithConstraints(screen, contentAlignment = Alignment.TopCenter) {
         val margin = if (compact) 8.dp else 16.dp
         val wide = !compact && maxWidth >= SIDE_BY_SIDE
         val beside = wide && !settings.listsBelow
@@ -445,6 +466,7 @@ fun ConnectScreen(
                 onImportSsh = { ui.launch { state.importSsh(exchange) } },
                 onExport = { state.sealing = Sealing.Export },
                 onVersions = onVersions,
+                find = find,
                 beside = beside,
                 onPlace = if (wide) ({ ui.launch { store?.arrange { it.copy(listsBelow = !settings.listsBelow) } } }) else null,
                 modifier = modifier.then(card),
@@ -931,11 +953,12 @@ private fun Lists(
     onImportSsh: () -> Unit,
     onExport: () -> Unit,
     onVersions: (() -> Unit)?,
+    find: FocusRequester,
     beside: Boolean,
     onPlace: (() -> Unit)?,
     modifier: Modifier,
 ) {
-    var tab by remember { mutableStateOf(0) }
+    val tab = state.listTab
     val palette = Theme.palette
     val compact = LocalCompact.current
     val routers by saved.routers.collectAsState()
@@ -950,15 +973,22 @@ private fun Lists(
     Column(modifier) {
         BoxWithConstraints {
             // a narrow list beside the form has no room for the words of its buttons next to the tabs
-            val narrow = compact || maxWidth < 600.dp
-            Row(Modifier.padding(start = 4.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val narrow = compact || maxWidth < 800.dp
+            val stacked = tab == 0 && maxWidth < 560.dp
+            FlowRow(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp),
+                horizontalArrangement = if (stacked) Arrangement.SpaceAround else Arrangement.Start,
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 val tabs = listOf(stringResource(Res.string.connect_saved), stringResource(Res.string.connect_neighbors)) +
                     listOfNotNull(stringResource(Res.string.connect_scan).takeIf { services.scan != null })
-                TabStrip(tabs, tab, { tab = it })
-                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                    val imported = state.imported
-                    if (tab == 0 && imported != null) {
-                        Text(stringResource(Res.string.connect_imported, imported.first, imported.second), color = palette.muted, style = Theme.type.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                TabStrip(tabs, tab, { state.listTab = it }, if (stacked) Modifier.fillMaxWidth() else Modifier)
+                val imported = state.imported
+                if (!stacked || imported != null) {
+                    Box(if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                        if (tab == 0 && imported != null) {
+                            Text(stringResource(Res.string.connect_imported, imported.first, imported.second), color = palette.muted, style = Theme.type.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 if (tab == 0) {
@@ -1015,13 +1045,16 @@ private fun Lists(
         Box(Modifier.fillMaxSize()) {
             val scan = services.scan
             when {
-                tab == 0 && tables[SAVED_TABLE]?.tree == true -> SavedTree(saved, tables, state, open, { state.fill(it) }, Modifier.fillMaxSize(), onPick = { state.fill(it) })
-                tab == 0 -> SavedTable(saved, tables, state, open, onRemove)
+                tab == 0 && tables[SAVED_TABLE]?.tree == true -> SavedTree(
+                    saved, tables, state, open, { state.fill(it) }, Modifier.fillMaxSize(),
+                    onPick = { state.fill(it) }, filterModifier = Modifier.focusRequester(find),
+                )
+                tab == 0 -> SavedTable(routers, tables, state, open, onRemove, find)
                 tab == 2 && scan != null -> ScanTable(scan, services, tables, state)
                 else -> NeighborTable(services, tables, state)
             }
             // an empty list tells what Import takes in its own body, where the words have room
-            if (tab == 0 && routers.isEmpty() && state.imported == null) {
+            if (tab == 0 && routers.isEmpty() && state.imported == null && state.savedFilter.text.isBlank()) {
                 Text(
                     stringResource(Res.string.connect_import_hint),
                     Modifier.align(Alignment.Center).widthIn(max = 420.dp).padding(16.dp).testTag("import-hint"),
@@ -1034,50 +1067,86 @@ private fun Lists(
     }
 }
 
+internal fun SavedRouter.displayUser(apiKey: String) = when {
+    protocol == Access.Pfsense && user.isEmpty() -> apiKey
+    protocol == Access.Opnsense && user.isNotEmpty() -> if (user.length > 8) "$apiKey ...${user.takeLast(4)}" else apiKey
+    else -> user
+}
+
+internal class SavedLabels(val apiKey: String, val kinds: Map<DeviceKind, String>, val protocols: Map<Access, String>) {
+    fun words(router: SavedRouter) = listOf(
+        router.address, router.displayUser(apiKey), router.comment, folderOf(router.group),
+        kinds.getValue(router.protocol.kind), protocols.getValue(router.protocol),
+    ).joinToString("\n").lowercase()
+}
+
 @Composable
-private fun SavedTable(saved: SavedRouters, tables: TableLayouts, state: ConnectState, onOpen: (SavedRouter) -> Unit, onRemove: (SavedRouter) -> Unit) {
-    val routers by saved.routers.collectAsState()
-    var selected by remember { mutableStateOf<SavedRouter?>(null) }
+internal fun savedLabels(routers: List<SavedRouter>): SavedLabels {
     val used = remember(routers) { routers.mapTo(mutableSetOf()) { it.protocol } }
     val kinds = used.mapTo(mutableSetOf()) { it.kind }.associateWith { kindLabel(it) }
     val protocols = used.associateWith { protocolLabel(it) }
     val apiKey = stringResource(Res.string.firewall_login_key)
+    return remember(apiKey, kinds, protocols) { SavedLabels(apiKey, kinds, protocols) }
+}
+
+@Composable
+private fun SavedTable(
+    routers: List<SavedRouter>,
+    tables: TableLayouts,
+    state: ConnectState,
+    onOpen: (SavedRouter) -> Unit,
+    onRemove: (SavedRouter) -> Unit,
+    find: FocusRequester,
+) {
+    var selected by remember { mutableStateOf<SavedRouter?>(null) }
+    val labels = savedLabels(routers)
+    val words = remember(routers, labels) { routers.map(labels::words) }
+    val text = state.savedFilter.text.toString().trim()
+    val visible = remember(routers, words, text) {
+        val query = text.lowercase()
+        if (query.isEmpty()) routers else routers.filterIndexed { index, _ -> query in words[index] }
+    }
     val compact = LocalCompact.current
-    val removable = selected?.takeIf { it in routers }
+    val removable = selected?.takeIf { it in visible }
     val layout = tables[SAVED_TABLE]
     val grouped = layout?.categories == true
+    var shut by remember(text) { mutableStateOf(emptySet<String>()) }
     Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SavedFilter(state.savedFilter, stringResource(Res.string.connect_saved_filter), Modifier.weight(1f).focusRequester(find).testTag("saved-filter"))
+            if (text.isNotEmpty()) Text("${visible.size} / ${routers.size}", color = Theme.palette.muted, style = Theme.type.small)
+        }
         if (compact) removable?.let { RemoveRow(it, onRemove) }
         DataTable(
-            rows = routers,
+            rows = visible,
+            highlight = text,
+            empty = if (text.isNotEmpty()) stringResource(Res.string.connect_tree_nothing) else null,
             columns = listOf(
                 TableColumn("address", stringResource(Res.string.connect_address), 200.dp) { it.address },
                 TableColumn("group", stringResource(Res.string.connect_group), 140.dp) { it.group },
                 TableColumn("comment", stringResource(Res.string.connect_comment), 200.dp) { it.comment },
-                TableColumn("user", stringResource(Res.string.connect_user), 120.dp) {
-                    when {
-                        it.protocol == Access.Pfsense && it.user.isEmpty() -> apiKey
-                        it.protocol == Access.Opnsense && it.user.isNotEmpty() -> if (it.user.length > 8) "$apiKey ...${it.user.takeLast(4)}" else apiKey
-                        else -> it.user
-                    }
-                },
-                TableColumn("platform", stringResource(Res.string.connect_platform), 150.dp) { kinds.getValue(it.protocol.kind) },
-                TableColumn("protocol", stringResource(Res.string.connect_protocol), 200.dp) { protocols.getValue(it.protocol) },
+                TableColumn("user", stringResource(Res.string.connect_user), 120.dp) { it.displayUser(labels.apiKey) },
+                TableColumn("platform", stringResource(Res.string.connect_platform), 150.dp) { labels.kinds.getValue(it.protocol.kind) },
+                TableColumn("protocol", stringResource(Res.string.connect_protocol), 200.dp) { labels.protocols.getValue(it.protocol) },
             ),
             key = { it.address to it.user },
             state = rememberKeptTable(tables, SAVED_TABLE),
             onSelection = { keys ->
-                selected = routers.firstOrNull { (it.address to it.user) in keys }
+                selected = visible.firstOrNull { (it.address to it.user) in keys }
                 selected?.let(state::fill)
             },
             onOpen = onOpen,
             menu = { close -> removable?.let { SavedMenu(it, onOpen, { router -> state.fill(router) }, onRemove, close) } },
             detail = compact,
             category = if (grouped) { router -> router.group } else null,
-            folded = layout?.folded.orEmpty().toSet(),
+            folded = if (text.isEmpty()) layout?.folded.orEmpty().toSet() else shut,
             onFold = { group ->
-                val kept = tables[SAVED_TABLE] ?: TableLayout()
-                tables[SAVED_TABLE] = kept.copy(folded = if (group in kept.folded) kept.folded - group else kept.folded + group)
+                if (text.isNotEmpty()) {
+                    shut = if (group in shut) shut - group else shut + group
+                } else {
+                    val kept = tables[SAVED_TABLE] ?: TableLayout()
+                    tables[SAVED_TABLE] = kept.copy(folded = if (group in kept.folded) kept.folded - group else kept.folded + group)
+                }
             },
             uncategorized = stringResource(Res.string.connect_no_group),
             modifier = Modifier.weight(1f).fillMaxWidth(),

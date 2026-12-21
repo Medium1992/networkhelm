@@ -240,6 +240,8 @@ class ConnectState(
 
     val pageRouter = services.pageRouter
     val address = TextFieldState(pageRouter?.address.orEmpty())
+    val savedFilter = TextFieldState()
+    var listTab by mutableStateOf(0)
     val port = TextFieldState()
     val user = TextFieldState(pageRouter?.user ?: "admin")
     val password = TextFieldState()

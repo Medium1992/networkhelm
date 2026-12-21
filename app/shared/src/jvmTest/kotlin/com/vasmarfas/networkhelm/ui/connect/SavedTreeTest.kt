@@ -1,5 +1,6 @@
 package com.vasmarfas.networkhelm.ui.connect
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import androidx.compose.ui.unit.dp
 import com.composeunstyled.Text
 import com.vasmarfas.networkhelm.App
 import com.vasmarfas.networkhelm.FakeRouter
@@ -415,6 +417,35 @@ class SavedTreeTest {
     }
 
     @Test
+    fun aLongAddressGivesWayToTheSortFieldInANarrowTree() = runDesktopComposeUiTest(460, 480) {
+        val storage = MemoryStorage()
+        val host = "distribution-switch-1234567890.example.org:8335"
+        val saved = saved(storage, SavedRouter(host, "operator", comment = "AB-Office-17"))
+        var order by mutableStateOf(SavedOrder.Comment)
+        setContent {
+            NetworkHelmTheme(dark = true) {
+                val scope = rememberCoroutineScope()
+                val state = remember { ConnectState(services(storage), saved, scope, TrustQuestions()) }
+                CompositionLocalProvider(LocalSettings provides Settings(comments = CommentMode.InColumn, savedOrder = order)) {
+                    SavedTree(saved, remember { tree(storage) }, state, {}, {}, Modifier.width(224.dp), opened = { true })
+                }
+            }
+        }
+        fun bounds(label: String) = onNode(hasText(label) and hasAnyAncestor(hasTestTag("tree-router-$host"))).fetchSemanticsNode().boundsInRoot
+        waitUntil(timeoutMillis = 5_000) { shown("tree-opened") }
+        assertTrue(bounds("AB-Office-17").width > 60f)
+        assertTrue(bounds("AB-Office-17").right < bounds(host).left)
+        assertTrue(bounds(host).right <= place("tree-opened").x)
+        order = SavedOrder.User
+        waitForIdle()
+        assertTrue(bounds("operator").right < bounds(host).left)
+        order = SavedOrder.Address
+        waitForIdle()
+        assertTrue(bounds(host).width > 100f)
+        assertTrue(bounds(host).right <= place("tree-opened").x)
+    }
+
+    @Test
     fun theCommentOfARouterStandsAsTheSettingOfTablesPutsIt() = runDesktopComposeUiTest(1100, 760) {
         Locale.setDefault(Locale.ENGLISH)
         val storage = MemoryStorage()
@@ -453,7 +484,7 @@ class SavedTreeTest {
             SavedRouter("192.0.2.5", "", comment = "   "),
             SavedRouter("192.0.2.1", "mid", group = "Lab", comment = "gamma"),
         )
-        fun order(by: SavedOrder) = SavedFolders(routers, by).rows(setOf("Lab"), "").mapNotNull { it.router?.address }
+        fun order(by: SavedOrder) = SavedFolders(routers, by) { it.address }.rows(setOf("Lab"), "").mapNotNull { it.router?.address }
         assertEquals(listOf("192.0.2.1", "192.0.2.2", "192.0.2.5", "192.0.2.9", "192.0.2.10"), order(SavedOrder.Address))
         assertEquals(listOf("192.0.2.1", "192.0.2.2", "192.0.2.10", "192.0.2.5", "192.0.2.9"), order(SavedOrder.Comment))
         assertEquals(listOf("192.0.2.1", "192.0.2.9", "192.0.2.2", "192.0.2.10", "192.0.2.5"), order(SavedOrder.User))

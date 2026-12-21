@@ -50,6 +50,8 @@
     <string name="connect_group_hint">папка/подпапка</string>
     <string name="connect_tree">Деревом папок</string>
     <string name="connect_tree_filter">Фильтр</string>
+    <string name="connect_saved_filter">Поиск по сохранённым подключениям</string>
+    <string name="connect_clear_filter">Очистить фильтр</string>
     <string name="connect_tree_order">Сортировать роутеры папки по</string>
     <string name="connect_tree_edit">Изменить</string>
     <string name="connect_tree_rename">Переименовать</string>

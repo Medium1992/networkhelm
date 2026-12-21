@@ -104,7 +104,7 @@ With many routers keep them in folders. The group of a router is a path of folde
 The "As a tree of folders" button next to the "In groups" checkbox shows the saved routers as a tree of these folders. The program keeps the choice.
 
 - A folder shows how many routers it holds. A click opens and closes it.
-- The filter above the tree looks for its text in the address, user, comment and group of each router and opens the folders of the routers it finds. Esc clears the filter.
+- In Saved, search the table or tree by address, user, comment, group, platform or protocol. Groups with matches open for the duration of the search. Switching views keeps the query. Press Ctrl+F (Cmd+F on Mac) to focus the search field and Esc to clear it.
 - A click on a router fills the form, a double click connects.
 - The right mouse button or a long tap opens a menu. For a router it has "Connect", "Edit" and "Remove" (a row of the table has the same menu), for a folder "Rename". A renamed folder takes its routers and nested folders along.
 - To move a router to another folder, change its group or drag it with the mouse onto the folder.

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,6 +61,7 @@ import com.composables.icons.lucide.FolderOpen
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Plug
 import com.composables.icons.lucide.Server
+import com.composables.icons.lucide.X
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledDropdownMenu
 import com.composeunstyled.UnstyledIcon
@@ -75,6 +75,7 @@ import com.vasmarfas.networkhelm.model.naturalOrder
 import com.vasmarfas.networkhelm.ui.kit.Button
 import com.vasmarfas.networkhelm.ui.kit.DropdownItem
 import com.vasmarfas.networkhelm.ui.kit.Hint
+import com.vasmarfas.networkhelm.ui.kit.IconButton
 import com.vasmarfas.networkhelm.ui.kit.ListScrollBar
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.LocalSubmit
@@ -95,6 +96,7 @@ import org.jetbrains.compose.resources.stringResource
 import networkhelm.app.shared.generated.resources.Res
 import networkhelm.app.shared.generated.resources.connect
 import networkhelm.app.shared.generated.resources.connect_address
+import networkhelm.app.shared.generated.resources.connect_clear_filter
 import networkhelm.app.shared.generated.resources.connect_comment
 import networkhelm.app.shared.generated.resources.connect_remove
 import networkhelm.app.shared.generated.resources.connect_tree_edit
@@ -122,7 +124,7 @@ internal class SavedRow(val depth: Int, val folder: String, val router: SavedRou
 }
 
 // the saved routers in the folders of their groups, built once for a list: a letter of the filter only walks the folders
-internal class SavedFolders(routers: List<SavedRouter>, order: SavedOrder = SavedOrder.Address) {
+internal class SavedFolders(routers: List<SavedRouter>, order: SavedOrder, words: (SavedRouter) -> String) {
     private val folders = HashMap<String, MutableList<String>>()
     private val held = HashMap<String, MutableList<Pair<SavedRouter, String>>>()
     private val counts = HashMap<String, Int>()
@@ -135,7 +137,7 @@ internal class SavedFolders(routers: List<SavedRouter>, order: SavedOrder = Save
         }
         for (router in routers.sortedWith(compareBy(naturalOrder, key).thenBy(naturalOrder, SavedRouter::address).thenBy(naturalOrder, SavedRouter::user))) {
             val folder = folderOf(router.group)
-            held.getOrPut(folder) { ArrayList() } += router to listOf(router.address, router.user, router.comment, folder).joinToString("\n").lowercase()
+            held.getOrPut(folder) { ArrayList() } += router to words(router)
             for (path in lineOf(folder)) counts[path] = (counts[path] ?: 0) + 1
         }
         for (path in counts.keys.sortedWith(compareBy(naturalOrder) { it.substringAfterLast('/') })) {
@@ -143,7 +145,7 @@ internal class SavedFolders(routers: List<SavedRouter>, order: SavedOrder = Save
         }
     }
 
-    // a filter keeps the routers with it in the address, user, comment or group, in their folders opened, except those closed by hand meanwhile
+    // a search opens matching folders except those closed by hand meanwhile
     fun rows(expanded: Set<String>, filter: String, shut: Set<String> = emptySet()): List<SavedRow> {
         val find = filter.trim().lowercase()
         val found = if (find.isEmpty()) null else HashMap<String, Int>().also { counted ->
@@ -173,6 +175,24 @@ internal class SavedFolders(routers: List<SavedRouter>, order: SavedOrder = Save
 private fun lineOf(folder: String): List<String> = if (folder.isEmpty()) emptyList() else folder.split('/').runningReduce { path, name -> "$path/$name" }
 
 @Composable
+internal fun SavedFilter(query: TextFieldState, placeholder: String, modifier: Modifier) {
+    TextField(
+        query,
+        modifier.onPreviewKeyEvent { event ->
+            val clear = event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.text.isNotEmpty()
+            if (clear) query.clearText()
+            clear
+        },
+        placeholder = placeholder,
+        trailing = {
+            if (query.text.isNotEmpty()) {
+                IconButton(Lucide.X, stringResource(Res.string.connect_clear_filter), { query.clearText() }, Modifier.testTag("saved-clear"))
+            }
+        },
+    )
+}
+
+@Composable
 internal fun SavedTree(
     saved: SavedRouters,
     tables: TableLayouts,
@@ -182,6 +202,7 @@ internal fun SavedTree(
     modifier: Modifier = Modifier,
     onPick: (SavedRouter) -> Unit = {},
     opened: (SavedRouter) -> Boolean = { false },
+    filterModifier: Modifier = Modifier,
 ) {
     val palette = Theme.palette
     val metrics = Theme.metrics
@@ -189,9 +210,10 @@ internal fun SavedTree(
     val ui = rememberCoroutineScope()
     val routers by saved.routers.collectAsState()
     val order = LocalSettings.current.savedOrder
+    val labels = savedLabels(routers)
     val store = LocalAppSettings.current
-    val folders = remember(routers, order) { SavedFolders(routers, order) }
-    val query = remember { TextFieldState() }
+    val folders = remember(routers, order, labels) { SavedFolders(routers, order, labels::words) }
+    val query = state.savedFilter
     val text = query.text.toString().trim()
     var shut by remember(text) { mutableStateOf(emptySet<String>()) }
     val expanded = tables[TREE]?.expanded.orEmpty().toSet()
@@ -244,15 +266,7 @@ internal fun SavedTree(
     }
     Column(modifier) {
         Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextField(
-                query,
-                Modifier.weight(1f).testTag("tree-filter").onPreviewKeyEvent { event ->
-                    val clear = event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.text.isNotEmpty()
-                    if (clear) query.clearText()
-                    clear
-                },
-                placeholder = stringResource(Res.string.connect_tree_filter),
-            )
+            SavedFilter(query, stringResource(Res.string.connect_tree_filter), filterModifier.weight(1f).testTag("tree-filter"))
             val orders = mapOf(
                 SavedOrder.Address to stringResource(Res.string.connect_address),
                 SavedOrder.Comment to stringResource(Res.string.connect_comment),
@@ -402,7 +416,7 @@ internal fun SavedTree(
                                     marked(caption, text, mark),
                                     Modifier.fillMaxWidth().background(background).padding(start = 4.dp + INDENT * row.depth + 16.dp, top = 3.dp, end = 10.dp).testTag("tree-comment"),
                                     style = Theme.type.strong,
-                                    color = if (row.key == selected) palette.text else palette.muted,
+                                    color = if (row.key == selected || order == SavedOrder.Comment) palette.text else palette.muted,
                                     singleLine = true,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -419,15 +433,17 @@ internal fun SavedTree(
                                     Text("${row.count}", Modifier.padding(start = 6.dp), color = palette.faint, style = Theme.type.small, singleLine = true)
                                 } else {
                                     UnstyledIcon(Lucide.Server, null, Modifier.padding(start = 16.dp, end = 6.dp).size(metrics.icon), tint = palette.muted)
-                                    if (comments == CommentMode.InColumn && order == SavedOrder.Comment && router.comment.isNotBlank()) {
-                                        Text(marked(router.comment, text, mark), Modifier.weight(1f, fill = false), singleLine = true, overflow = TextOverflow.Ellipsis)
-                                        Text(marked(router.address, text, mark), Modifier.padding(start = 8.dp), color = palette.muted, singleLine = true, overflow = TextOverflow.Ellipsis)
-                                    } else {
-                                        Text(marked(router.address, text, mark), singleLine = true, overflow = TextOverflow.Ellipsis)
-                                        if (comments == CommentMode.InColumn) {
-                                            Text(marked(router.comment, text, mark), Modifier.weight(1f).padding(start = 8.dp), color = palette.muted, singleLine = true, overflow = TextOverflow.Ellipsis)
-                                        } else {
-                                            Spacer(Modifier.weight(1f))
+                                    val comment = router.comment.takeIf { comments == CommentMode.InColumn && it.isNotBlank() }
+                                    val first = when (order) {
+                                        SavedOrder.Comment -> comment
+                                        SavedOrder.User -> router.displayUser(labels.apiKey).takeIf { it.isNotBlank() }
+                                        SavedOrder.Address -> null
+                                    }
+                                    val next = if (first == null) comment else router.address
+                                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(marked(first ?: router.address, text, mark), singleLine = true, overflow = TextOverflow.Ellipsis)
+                                        if (next != null) {
+                                            Text(marked(next, text, mark), Modifier.weight(1f).padding(start = 8.dp), color = palette.muted, singleLine = true, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                     if (opened(router)) UnstyledIcon(Lucide.Plug, stringResource(Res.string.connect_tree_opened), Modifier.size(12.dp).testTag("tree-opened"), tint = palette.success)

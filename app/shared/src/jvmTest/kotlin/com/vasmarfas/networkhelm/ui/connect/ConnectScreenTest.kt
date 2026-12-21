@@ -17,6 +17,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -43,6 +44,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.text.TextLayoutResult
 import com.vasmarfas.networkhelm.app.Access
@@ -598,6 +600,103 @@ class ConnectScreenTest {
         onNodeWithTag("open-file").performClick()
         waitForIdle()
         assertFalse(read, "the file is not read")
+    }
+
+    @Test
+    fun savedFilterFollowsTheViewAndSearchesDisplayedValuesOnly() = runDesktopComposeUiTest(1600, 760) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        runBlocking {
+            saved.save(SavedRouter("192.0.2.41:2222", "viewer", Access.Ssh, "West/Office", "Склад"))
+            saved.save(SavedRouter("192.0.2.42", "hidden-key-1234", Access.Opnsense, "East"))
+        }
+        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets()) { _, _, _ -> router }
+        val tables = TableLayouts(storage)
+        setContent {
+            NetworkHelmTheme { ConnectScreen(services, saved, rememberCoroutineScope(), tables) { _, _, _ -> } }
+        }
+        onNodeWithTag("address").performClick().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.F) } }
+        val filter = onNodeWithTag("saved-filter")
+        filter.assertIsFocused()
+        for (text in listOf("2222", " VIEWER ", "west/off", "скЛАД", "linux", "ssh only")) {
+            filter.performTextClearance()
+            filter.performTextInput(text)
+            onNodeWithText("192.0.2.41:2222").assertIsDisplayed()
+            onNodeWithText("192.0.2.42").assertDoesNotExist()
+            onNodeWithText("1 / 2").assertIsDisplayed()
+        }
+        onNodeWithTag("saved-tree").performClick()
+        onNodeWithTag("tree-filter").assertTextContains("ssh only")
+        onNodeWithTag("tree-router-192.0.2.41:2222").assertIsDisplayed()
+        onNodeWithTag("tree-router-192.0.2.42").assertDoesNotExist()
+        onNodeWithTag("tree-filter").performTextClearance()
+        onNodeWithTag("tree-filter").performTextInput("hidden-key")
+        onNodeWithText("Nothing matches the filter").assertIsDisplayed()
+        onNodeWithTag("saved-tree").performClick()
+        onNodeWithTag("table-empty").assertIsDisplayed()
+        filter.performClick().performKeyInput { pressKey(Key.Escape) }
+        onNodeWithText("192.0.2.42").assertIsDisplayed()
+        onNodeWithTag("saved-clear").assertDoesNotExist()
+    }
+
+    @Test
+    fun aPhoneCanFilterSavedCardsAndClearTheQuery() = runDesktopComposeUiTest(360, 800) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        runBlocking {
+            saved.save(SavedRouter("192.0.2.41", "viewer", comment = "Printer"))
+            saved.save(SavedRouter("192.0.2.42", "viewer", comment = "Server"))
+        }
+        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets()) { _, _, _ -> router }
+        val tables = TableLayouts(storage)
+        setContent {
+            CompositionLocalProvider(LocalCompact provides true) {
+                NetworkHelmTheme { ConnectScreen(services, saved, rememberCoroutineScope(), tables) { _, _, _ -> } }
+            }
+        }
+        onRoot().performTouchInput { swipeUp() }
+        waitForIdle()
+        val controls = listOf("saved-tree", "saved-groups", "import", "import-ssh", "export").map {
+            onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(controls.zipWithNext().all { (left, right) -> left.right <= right.left && left.top == right.top })
+        onNodeWithTag("saved-filter").assertIsDisplayed().performTextInput("print")
+        picture("saved-filter-phone")
+        onNodeWithText("Address 192.0.2.41").assertIsDisplayed()
+        onNodeWithText("Address 192.0.2.42").assertDoesNotExist()
+        onNodeWithTag("saved-clear").performClick()
+        onNodeWithText("Address 192.0.2.42").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun savedSearchOpensFoldedGroupsWithoutChangingTheirLayout() = runDesktopComposeUiTest(1100, 760) {
+        Locale.setDefault(Locale.ENGLISH)
+        val storage = MemoryStorage()
+        val saved = SavedRouters(storage)
+        runBlocking {
+            storage.write("tables.json", """{"connect/saved":{"categories":true,"folded":["West"]}}""")
+            saved.save(SavedRouter("192.0.2.41", "viewer", group = "West", comment = "Printer"))
+            saved.save(SavedRouter("192.0.2.42", "viewer", group = "East", comment = "Server"))
+        }
+        val services = Services(storage, MemoryTrustStore(), null, MemorySecrets()) { _, _, _ -> router }
+        val tables = TableLayouts(storage)
+        setContent {
+            LaunchedEffect(tables) { tables.keep() }
+            NetworkHelmTheme { ConnectScreen(services, saved, rememberCoroutineScope(), tables) { _, _, _ -> } }
+        }
+        waitUntil(timeoutMillis = 5_000) { tables["connect/saved"]?.folded == listOf("West") }
+        onNodeWithText("192.0.2.41").assertDoesNotExist()
+        onNodeWithText("192.0.2.42").performClick()
+        onNodeWithTag("saved-filter").performTextInput("printer")
+        onNodeWithText("192.0.2.41").assertIsDisplayed()
+        picture("saved-filter")
+        onNodeWithText("Remove").assertDoesNotExist()
+        onNodeWithTag("saved-clear").performClick()
+        onNodeWithText("192.0.2.41").assertDoesNotExist()
+        onNode(hasText("192.0.2.42") and !hasSetTextAction()).assertIsDisplayed()
+        assertEquals(listOf("West"), tables["connect/saved"]?.folded)
     }
 
     @Test
