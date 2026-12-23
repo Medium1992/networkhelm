@@ -21,7 +21,7 @@ internal class LinuxProxyTiny(private val root: Root, private val tools: suspend
         ),
         "proxy/tinyproxy/user" to HostTable(
             listOf("name"), { state().users().map { Item(it, linkedMapOf("name" to it)) } }, slow = true, arguments = { TINY_USER_ARGUMENTS }, add = ::addUser,
-            set = ::setUser, remove = { names -> edit { text -> text.removeUsers(names) } }, present = { "tinyproxy" in tools() },
+            set = ::setUser, remove = ::removeUsers, present = { "tinyproxy" in tools() },
         ),
     )
 
@@ -55,6 +55,13 @@ internal class LinuxProxyTiny(private val root: Root, private val tools: suspend
         val password = changes["password"]?.ifEmpty { null } ?: return
         tinyPassword(password)
         edit { text -> text.putUser(name, password) }
+    }
+
+    // with no BasicAuth left tinyproxy serves whoever its Allow and Deny let in, and everyone where it has neither
+    private suspend fun removeUsers(names: List<String>) = edit { text ->
+        if (text.removeUsers(names) && text.open()) {
+            throw DeviceException(ErrorCategory.ArgumentValue, "${names.last()} is the last user of tinyproxy, which would then serve anyone: fill in Allow first")
+        }
     }
 
     // tinyproxy.conf read whole, as it is written; a running tinyproxy that does not come up with the new file gets the old one back
@@ -175,9 +182,9 @@ private class TinyText(text: String) {
         if (index != null) lines[index] = line else lines.add(users.lastOrNull()?.plus(1) ?: end(), line)
     }
 
-    fun removeUsers(names: List<String>) {
-        lines.removeAll { keyOf(it) == "basicauth" && it.trim().split(BLANKS).getOrNull(1) in names }
-    }
+    fun removeUsers(names: List<String>) = lines.removeAll { keyOf(it) == "basicauth" && it.trim().split(BLANKS).getOrNull(1) in names }
+
+    fun open() = lines.none { keyOf(it) in listOf("basicauth", "allow", "deny") }
 }
 
 // tinyproxy reads the name and the password of BasicAuth as words of letters, digits, dots, dashes and underscores; one of the upstream stands

@@ -843,6 +843,7 @@ Squid also sums up its access log for 30 days, with rotated and compressed files
 - Allowed and denied clients, ports for CONNECT, limits.
 - The Via and X-Tinyproxy headers, an upstream proxy.
 - BasicAuth users. Their names and passwords may contain only Latin letters, digits, dots, hyphens and underscores, otherwise tinyproxy does not parse them.
+- The last BasicAuth user goes only when Allow or Deny limits the clients: without users tinyproxy asks nobody for a password.
 
 tinyproxy has no file check, so a running tinyproxy restarts after a change. If it is not up within 3 seconds, the previous file comes back.
 
@@ -903,6 +904,7 @@ The shadowsocks inbound from the example of the sing-box package has a password 
 - An inbound switched from TCP to another transport takes the flow `xtls-rprx-vision` away from its users, as Vision works over TCP with TLS or Reality alone. Give the users their new links.
 - A new tag or port moves the ufw or firewalld rule the app made for the inbound. A port the app did not open stays closed, and a ufw rule you narrowed to some addresses stays as it is.
 - A user can be renamed and given another flow and secret.
+- The last user of a SOCKS or HTTP inbound stays, and in sing-box also the last user of Shadowsocks: without users such an inbound would let clients in without one. Remove the inbound itself.
 
 **Outbounds.** The tab shows the outbounds with their server, the outbound they go through, and which one is the default. New makes direct, block (for Xray) or an outbound to a server from a link. Such an outbound can go through another one, that is a chain. Make Default puts an outbound first and for sing-box removes route.final. An outbound that a rule, a chain or the default points to is not deleted.
 

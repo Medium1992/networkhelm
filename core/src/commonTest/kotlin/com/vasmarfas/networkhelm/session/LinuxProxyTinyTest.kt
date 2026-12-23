@@ -68,6 +68,17 @@ class LinuxProxyTinyTest {
     }
 
     @Test
+    fun theLastUserStaysWhereNoAllowOrDenyWouldKeepTheOthersOut() = runTest {
+        val open = host("cat '/etc/tinyproxy/tinyproxy.conf'" to ok("Port 8888\n#Allow 127.0.0.1\nBasicAuth alice rd-test-alice\n"))
+        val error = assertFailsWith<DeviceException> { SshHostSession(open, device, linux = true).remove(user, listOf("alice")) }
+        assertEquals("alice is the last user of tinyproxy, which would then serve anyone: fill in Allow first", error.message)
+        assertTrue(open.given.isEmpty(), "${open.given}")
+        val limited = host()
+        SshHostSession(limited, device, linux = true).remove(user, listOf("alice"))
+        assertTrue("BasicAuth" !in limited.given.single(), limited.given.single())
+    }
+
+    @Test
     fun aTinyproxyThatDoesNotComeUpGetsItsOldFileBackAndTheErrorNoPassword() = runTest {
         val host = host("systemctl restart tinyproxy" to ExecResult("ERROR: Unable to parse config: BasicAuth alice rd-test-alice", "", 1))
         val error = assertFailsWith<DeviceException> { SshHostSession(host, device, linux = true).set(tinyproxy, "tinyproxy", mapOf("port" to "8080")) }

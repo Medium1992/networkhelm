@@ -466,12 +466,20 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
         return secret
     }
 
+    // an inbound of SOCKS or HTTP asks for no login once its last user goes, and one of Shadowsocks of sing-box lets in whoever knows its own
+    // key, which stands in the link of the user that went. Such an inbound goes itself or keeps its last user
     private suspend fun removeUsers(kind: JsonKind, ids: List<String>) {
         val host = full(kind)
         val gone = ids.map { userAt(host, kind, it) }
         val inbounds = host.inboundList().mapIndexed { index, inbound ->
             val users = kind.users(inbound)
-            if (gone.none { it.first == index }) inbound else kind.withUsers(inbound, users.filterIndexed { at, _ -> (index to at) !in gone })
+            if (gone.none { it.first == index }) return@mapIndexed inbound
+            val rest = users.filterIndexed { at, _ -> (index to at) !in gone }
+            if (rest.isEmpty() && (kind.type(inbound) in OPEN || kind.sing && kind.type(inbound) == "shadowsocks")) {
+                val tag = kind.tag(inbound).ifEmpty { "#${index + 1}" }
+                throw DeviceException(ErrorCategory.ArgumentValue, "${kind.name(users.last())} is the last user of the inbound $tag, which would then let clients in without one: remove the inbound instead")
+            }
+            kind.withUsers(inbound, rest)
         }
         save(kind, host.with(inbounds))
     }
@@ -1026,6 +1034,7 @@ private val SS_CIPHERS = listOf(
     "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305", "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
 )
 private val SECRETS = setOf("private-key", "password", "obfs-password")
+private val OPEN = setOf("socks", "http", "mixed")
 private val FIRST = setOf("network", "security", "method", "obfs")
 
 private val JSON_FIELDS = listOf("state", "autostart", "version", "config", "inbounds")

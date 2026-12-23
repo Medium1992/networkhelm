@@ -14,6 +14,8 @@
     <string name="proxy_error_dante_privileged">методу username нужен user.privileged root: Dante читает /etc/shadow от имени этого пользователя</string>
     <string name="proxy_error_no_inbound">у %1$s нет входа %2$s</string>
     <string name="proxy_error_no_users_added">программа не добавляет пользователей во вход вида %1$s</string>
+    <string name="proxy_error_last_user">%1$s последний пользователь входа %2$s, без пользователей вход пускал бы клиентов и так: удалите сам вход</string>
+    <string name="proxy_error_tiny_last_user">%1$s последний пользователь tinyproxy, без пользователей он обслуживал бы всех: сначала заполните Allow</string>
     <string name="proxy_error_no_link">программа не делает ссылку для входа вида %1$s</string>
     <string name="proxy_error_no_key_made">хост не выдал ключ: %1$s</string>
     <string name="proxy_error_no_package">в репозиториях хоста нет пакета %1$s</string>

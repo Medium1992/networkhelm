@@ -726,6 +726,30 @@ class LinuxProxyJsonTest {
         assertEquals(listOf("new"), names(saved(""), "clients"))
     }
 
+    // SOCKS and HTTP without users ask for no login, and Shadowsocks of sing-box takes its own key then, which every link of a user holds
+    @Test
+    fun theLastUserOfAnInboundThatWouldLetOthersInWithoutUsersStays() = runTest {
+        val config = """
+            { "inbounds": [
+              { "type": "mixed", "tag": "mixed-in", "listen": "::", "listen_port": 1080,
+                "users": [ { "username": "alice", "password": "rd-test-alice" }, { "username": "bob", "password": "rd-test-bob" } ] },
+              { "type": "shadowsocks", "listen": "::", "listen_port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "rd-test-server", "users": [ { "name": "carol", "password": "rd-test-carol" } ] },
+              { "type": "trojan", "tag": "trojan-in", "listen": "::", "listen_port": 443, "users": [ { "name": "dave", "password": "rd-test-dave" } ] }
+            ] }
+        """.trimIndent()
+        val host = host(state("/etc/sing-box/config.json") to read("active enabled", "/etc/sing-box/config.json", "sing-box version 1.14.11", config))
+        val session = SshHostSession(host, device, linux = true)
+        val users = MenuPath.parse("proxy/sing-box/user")
+        for ((gone, name, tag) in listOf(Triple(listOf("1/1", "1/2"), "bob", "mixed-in"), Triple(listOf("2/1"), "carol", "#2"))) {
+            val error = assertFailsWith<DeviceException> { session.remove(users, gone) }
+            assertEquals("$name is the last user of the inbound $tag, which would then let clients in without one: remove the inbound instead", error.message)
+        }
+        assertTrue(host.given.isEmpty(), "${host.given}")
+        session.remove(users, listOf("1/1", "3/1"))
+        val left = written(host).getValue("inbounds").jsonArray.map { inbound -> inbound.jsonObject.getValue("users").jsonArray.size }
+        assertEquals(listOf(1, 1, 0), left)
+    }
+
     @Test
     fun aNewUserOfShadowsocks2022OfXrayGetsAKeyAsLongAsItsCipherWants() = runTest {
         val shadowsocks = """
