@@ -87,7 +87,8 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
         refuseExample(kind, configJson(text, "config.json").listed("inbounds"))
         val host = full(kind)
         val file = host.file()
-        ProxyService(root, tools, kind.id).rewrite(file, host.text, text, running(host.state), "600", checkLine(kind, file, text))
+        val service = ProxyService(root, tools, kind.id)
+        service.rewrite(file, host.text, text, running(host.state), "600", checkLine(kind, file, text)) { service.restart(kind.ready(configJson(text, "config.json"))) }
     }
 
     // the example inbound the package of sing-box ships has a password anyone can read, so the service neither starts, nor starts at boot,

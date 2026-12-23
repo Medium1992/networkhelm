@@ -1,5 +1,7 @@
 package com.vasmarfas.networkhelm.session
 
+import com.vasmarfas.networkhelm.ssh.ExecResult
+import kotlinx.coroutines.test.runTest
 import org.junit.Assume.assumeTrue
 import java.io.File
 import java.nio.file.Files
@@ -51,5 +53,24 @@ class LinuxProxyShellTest {
         File(directory, "home").mkdirs()
         File(directory, "home/cert.pem").writeText("")
         assertEquals("cert.pem", output(check))
+    }
+
+    // a unit systemd starts again at once is active whenever it is asked, so a service with a port to open is up once the port is open
+    @Test
+    fun aServiceThatNeverOpensItsPortDidNotStart() = runTest {
+        val host = VpnHost(listOf("id -u" to ExecResult("0\n", "", 0), "systemctl" to ExecResult("", "", 0)))
+        val service = ProxyService(Root(host, null), { setOf("systemctl") }, "sing-box")
+        service.restart(JSON_KINDS.first { it.sing }.ready(configJson("""{ "inbounds": [ { "type": "mixed", "listen_port": 1080 } ], "route": { "rule_set": [ { "type": "remote" } ] } }""", "config.json")))
+        val waiting = host.ran.last()
+        program("systemctl", "exit 0")
+        program("journalctl", "echo initial rule-set: i/o timeout")
+        program("sleep", "echo >> waits")
+        program("ss", "[ $(wc -l < waits) -ge 5 ] && echo 'tcp LISTEN 0 4096 *:1080 *:*'")
+        assertEquals("up", output("($waiting) && echo up"))
+        assertEquals(5, File(directory, "waits").readLines().size)
+        program("ss", "echo 'tcp LISTEN 0 4096 *:10800 *:*'")
+        assertEquals("initial rule-set: i/o timeout", output("($waiting) && echo up"))
+        service.restart()
+        assertEquals("up", output("(${host.ran.last()}) && echo up"))
     }
 }

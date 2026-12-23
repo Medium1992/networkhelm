@@ -287,7 +287,8 @@ private fun JsonKind.withBlock(config: JsonObject): JsonObject {
     return JsonObject(config + ("outbounds" to JsonArray(outbounds.ifEmpty { listOf(direct) } + blackhole(BLOCK))))
 }
 
-// the rule sets of SagerNet the rules of sing-box name, defined where the config does not define them yet
+// the rule sets of SagerNet the rules of sing-box name, defined where the config does not define them yet. sing-box keeps them in its cache,
+// without which it asks GitHub for them at every start and does not start while GitHub is out of reach
 private fun JsonKind.withRuleSets(config: JsonObject): JsonObject {
     val defined = (config["route"] as? JsonObject)?.listed("rule_set").orEmpty()
     val missing = rulesOf(config).flatMap { it.names("rule_set") }.filter { tag -> (tag.startsWith(GEOSITE) || tag.startsWith(GEOIP)) && defined.none { it.text("tag") == tag } }.distinct()
@@ -296,7 +297,15 @@ private fun JsonKind.withRuleSets(config: JsonObject): JsonObject {
         val repository = "sing-${tag.substringBefore('-')}"
         JsonObject(listOf("type" to "remote", "tag" to tag, "format" to "binary", "url" to "https://raw.githubusercontent.com/SagerNet/$repository/rule-set/$tag.srs").associate { (key, value) -> key to JsonPrimitive(value) })
     }
-    return config.placed(listOf("route", "rule_set"), JsonArray(defined + sets))
+    val routed = config.placed(listOf("route", "rule_set"), JsonArray(defined + sets))
+    return if ((config["experimental"] as? JsonObject)?.get("cache_file") != null) routed else routed.placed(listOf("experimental", "cache_file", "enabled"), JsonPrimitive(true))
+}
+
+// sing-box listens once it has the rule sets of its config, which may take it longer than systemd takes to call it active
+internal fun JsonKind.ready(config: JsonObject): String? {
+    val remote = (config["route"] as? JsonObject)?.listed("rule_set").orEmpty().any { it.text("type") == "remote" }
+    val port = config.listed("inbounds").firstNotNullOfOrNull { port(it).toIntOrNull() }
+    return if (sing && remote && port != null) "{ ! command -v ss >/dev/null || ss -H -tuln | grep -q ':$port '; }" else null
 }
 
 // the outbound a chain dials through: detour of sing-box, dialerProxy of Xray or its older proxySettings

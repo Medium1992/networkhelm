@@ -138,6 +138,26 @@ class LinuxProxyRoutingTest {
         assertTrue(again.given.isEmpty(), "${again.given}")
     }
 
+    // without a cache sing-box asks GitHub for its rule sets at every start, listens only once it has them and ends when it gets none
+    @Test
+    fun ruleSetsOfSagerNetAreKeptInTheCacheAndTheOldFileComesBackWhenSingBoxDoesNotGetThem() = runTest {
+        val inbounds = """"inbounds": [ { "type": "mixed", "tag": "in", "listen": "::", "listen_port": 1080 } ]"""
+        val host = host(conf(singBoxFile, "sing-box version 1.14.4", "{ $inbounds }"))
+        SshHostSession(host, device, linux = true).run(rules("sing-box"), "block-ads", emptyMap()).toList()
+        assertEquals("true", written(host).at("experimental", "cache_file", "enabled"))
+        assertTrue(host.ran.single { it.startsWith("systemctl restart sing-box") }.contains("ss -H -tuln | grep -q ':1080 '"), "${host.ran}")
+
+        val own = host(conf(singBoxFile, "sing-box version 1.14.4", """{ $inbounds, "experimental": { "cache_file": { "enabled": false, "path": "own.db" } } }"""))
+        SshHostSession(own, device, linux = true).run(rules("sing-box"), "block-ads", emptyMap()).toList()
+        assertEquals("""{"enabled":false,"path":"own.db"}""", written(own).getValue("experimental").jsonObject.getValue("cache_file").toString())
+
+        val before = "{ $inbounds }"
+        val offline = host("systemctl restart sing-box" to ExecResult("initial rule-set: geosite-category-ads-all: i/o timeout\n", "", 1), conf(singBoxFile, "sing-box version 1.14.4", before))
+        val error = assertFailsWith<DeviceException> { SshHostSession(offline, device, linux = true).run(rules("sing-box"), "block-ads", emptyMap()).toList() }
+        assertEquals("sing-box did not start: initial rule-set: geosite-category-ads-all: i/o timeout", error.message)
+        assertEquals(before, offline.given.last().trim())
+    }
+
     @Test
     fun blockOfXrayIsABlackholeOutboundMadeWhenARuleFirstNamesIt() = runTest {
         val host = host(conf(xrayFile, "Xray 26.11.9", """{ "inbounds": [ { "tag": "vless-in", "protocol": "vless", "port": 443 } ] }"""))

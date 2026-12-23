@@ -211,7 +211,7 @@ internal class ProxyService(private val root: Root, private val tools: suspend (
         if (command == "down") root.proxied(if (systemd) "systemctl stop $name" else "rc-service $name stop") else start(if (systemd) "systemctl start $name" else "rc-service $name start")
     }
 
-    suspend fun restart() = start(if ("systemctl" in tools()) "systemctl restart $name" else "rc-service $name restart")
+    suspend fun restart(ready: String? = null) = start(if ("systemctl" in tools()) "systemctl restart $name" else "rc-service $name restart", ready)
 
     // a file the service reads at its start, through the check it has: a running service starts again with it or takes it the way given, a
     // stopped one too when asked to start, and when it does not come up the old file comes back and the service starts again with it or
@@ -236,11 +236,14 @@ internal class ProxyService(private val root: Root, private val tools: suspend (
         root.proxied(if ("systemctl" in tools()) "systemctl ${if (on) "enable" else "disable"} $name" else "rc-update ${if (on) "add" else "del"} $name default")
     }
 
-    suspend fun start(line: String) {
+    // ready is a command that succeeds once a service that is active long before it serves anyone is up, waited for 20 seconds at most
+    suspend fun start(line: String, ready: String? = null) {
         val systemd = "systemctl" in tools()
         val active = if (systemd) "systemctl is-active -q $name" else "rc-service $name status >/dev/null 2>&1"
         val journal = if (systemd) "journalctl -u $name -n 12 --no-pager -o cat" else "tail -n 12 /var/log/messages"
-        val result = root.exec("$line >/dev/null 2>&1; sleep 3; if $active; then exit 0; fi; $journal 2>/dev/null; exit 1")
+        val wait = if (ready == null) "" else "n=0; while $active && ! $ready && [ \$n -lt 20 ]; do sleep 1; n=\$((n+1)); done; "
+        val up = if (ready == null) active else "$active && $ready"
+        val result = root.exec("$line >/dev/null 2>&1; sleep 3; ${wait}if $up; then exit 0; fi; $journal 2>/dev/null; exit 1")
         if (result.exitStatus != 0) throw DeviceException(ErrorCategory.Api, "$name did not start: ${proxyHidden(result.output.trim()).ifEmpty { "exit ${result.exitStatus}" }}")
     }
 }
