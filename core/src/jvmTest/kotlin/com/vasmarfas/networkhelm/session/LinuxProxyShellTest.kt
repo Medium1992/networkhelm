@@ -14,7 +14,7 @@ class LinuxProxyShellTest {
 
     private fun output(command: String, input: String = ""): String {
         assumeTrue("sh or sed is unavailable", runCatching { ProcessBuilder(sh, "-c", "PATH=/usr/bin:/bin; command -v sed >/dev/null").start().waitFor() == 0 }.getOrDefault(false))
-        val process = ProcessBuilder(sh, "-c", "PATH=.:/usr/bin:/bin; $command").directory(directory).redirectErrorStream(true).start()
+        val process = ProcessBuilder(sh, "-c", "PATH=\"\$PWD:/usr/bin:/bin\"; $command").directory(directory).redirectErrorStream(true).start()
         process.outputStream.use { it.write(input.encodeToByteArray()) }
         return process.inputStream.bufferedReader().use { it.readText() }.trimEnd().also { process.waitFor() }
     }
@@ -40,5 +40,16 @@ class LinuxProxyShellTest {
         assertEquals("Configuration OK.", output(check))
         assertEquals(listOf("old.log", "xray"), directory.list().orEmpty().sorted())
         assertEquals("kept\n", File(directory, "old.log").readText())
+    }
+
+    // a certificate may be named from the directory the service runs in, which only the packages of sing-box make
+    @Test
+    fun theCheckOfSingBoxRunsWhereItsServiceDoes() {
+        program("sing-box", "ls")
+        val check = checkLine(JSON_KINDS.first { it.sing }, "config.json").replace("/var/lib/sing-box", "home")
+        assertEquals("sing-box", output(check))
+        File(directory, "home").mkdirs()
+        File(directory, "home/cert.pem").writeText("")
+        assertEquals("cert.pem", output(check))
     }
 }

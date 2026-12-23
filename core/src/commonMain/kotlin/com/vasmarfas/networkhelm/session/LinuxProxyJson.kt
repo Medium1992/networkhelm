@@ -950,8 +950,9 @@ private fun keySize(key: String) = try {
     0
 }
 
+// the service of the packages of sing-box runs in /var/lib/sing-box, where a path of the config that is not absolute starts
 internal val JSON_KINDS = listOf(
-    JsonKind("sing-box", listOf("/etc/sing-box/config.json"), "sing-box check -c", sing = true),
+    JsonKind("sing-box", listOf("/etc/sing-box/config.json"), "cd /var/lib/sing-box 2>/dev/null; sing-box check -c", sing = true),
     JsonKind("xray", listOf("/usr/local/etc/xray/config.json", "/etc/xray/config.json"), "xray run -test -c", sing = false),
 )
 
