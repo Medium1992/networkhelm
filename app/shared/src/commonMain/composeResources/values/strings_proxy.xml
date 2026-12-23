@@ -38,6 +38,7 @@
     <string name="proxy_error_outbound_exists">%1$s has an outbound %2$s already</string>
     <string name="proxy_error_no_outbound">%1$s has no outbound %2$s</string>
     <string name="proxy_error_outbound_named">the outbound %1$s is still named in the config: a rule, a chain or DNS goes through it</string>
+    <string name="proxy_error_outbound_default">the outbound %1$s is the default: make another one the default first</string>
     <string name="proxy_error_rule_empty">a rule needs a domain, a geosite, a geoip, an ip or an inbound</string>
     <string name="proxy_error_sing_box_mlkem_outbound">sing-box %1$s leaves X25519MLKEM768 out of its Client Hello of Reality, and servers of Xray refuse such a client: make this outbound in Xray</string>
     <string name="proxy_error_squid_parent_password">the password of the parent proxy may hold no space, quote or #</string>

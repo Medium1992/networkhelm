@@ -61,11 +61,11 @@ internal class LinuxProxyRouting(private val ssh: SshSession, private val json: 
         )
     }
 
-    // a new outbound goes after the others, so what goes by default stays; one of a link dials through another where the form says so, and
-    // sing-box gets the same check against REALITY of Xray its clients get
+    // a new outbound goes after the others, or after direct where there are none, so what goes by default stays; one of a link dials
+    // through another where the form says so, and sing-box gets the same check against REALITY of Xray its clients get
     private suspend fun addOutbound(kind: JsonKind, values: Map<String, String>): String {
         val host = json.full(kind)
-        val outbounds = host.outboundList()
+        val outbounds = host.outboundList().ifEmpty { listOf(kind.direct) }
         val type = values["kind"]?.ifEmpty { null } ?: outboundKinds(kind).first()
         if (type !in outboundKinds(kind)) throw DeviceException(ErrorCategory.ArgumentValue, "kind: $type is not a value it takes")
         val tag = values["tag"]?.trim()?.ifEmpty { null } ?: freeTag(outbounds.map(kind::tag), if (type == "link") "proxy" else type)
@@ -95,6 +95,10 @@ internal class LinuxProxyRouting(private val ssh: SshSession, private val json: 
         val rest = JsonObject(host.json + ("outbounds" to JsonArray(outbounds.filterIndexed { index, _ -> index + 1 !in gone })))
         gone.map { kind.tag(outbounds[it - 1]) }.firstOrNull { it.isNotEmpty() && mentions(rest, it) }?.let {
             throw DeviceException(ErrorCategory.ArgumentValue, "the outbound $it is still named in the config: a rule, a chain or DNS goes through it")
+        }
+        // the next one would take over all that goes by default, and direct would show the address of the host to the sites
+        if (1 in gone && (host.json["route"] as? JsonObject)?.text("final").isNullOrEmpty()) {
+            throw DeviceException(ErrorCategory.ArgumentValue, "the outbound ${kind.tag(outbounds.first()).ifEmpty { "#1" }} is the default: make another one the default first")
         }
         json.save(kind, host.encoded(rest))
     }

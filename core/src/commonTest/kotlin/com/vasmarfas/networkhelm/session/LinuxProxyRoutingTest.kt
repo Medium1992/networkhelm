@@ -237,6 +237,24 @@ class LinuxProxyRoutingTest {
         assertTrue(host.given.isEmpty(), "${host.given}")
     }
 
+    // the first outbound takes what no rule sends elsewhere, and a config without outbounds goes direct in sing-box
+    @Test
+    fun trafficKeepsItsWayWhenAnOutboundComesOrGoes() = runTest {
+        val link = "trojan://rd-test-pass@203.0.113.7:443?security=tls&sni=proxy.example.net#exit"
+        val host = host(conf(singBoxFile, "sing-box version 1.14.4", """{ "inbounds": [] }"""))
+        assertEquals("2", SshHostSession(host, device, linux = true).add(outbounds("sing-box"), mapOf("kind" to "link", "link" to link)))
+        assertEquals(listOf("direct", "proxy"), written(host).getValue("outbounds").jsonArray.map { it.jsonObject.at("tag") })
+
+        val hidden = """{ "outbounds": [ { "type": "trojan", "tag": "proxy", "server": "203.0.113.7", "server_port": 443 }, { "type": "direct", "tag": "direct" } ] }"""
+        val first = host(conf(singBoxFile, "sing-box version 1.14.4", hidden))
+        val session = SshHostSession(first, device, linux = true)
+        val error = assertFailsWith<DeviceException> { session.remove(outbounds("sing-box"), listOf("1")) }
+        assertEquals("the outbound proxy is the default: make another one the default first", error.message)
+        assertTrue(first.given.isEmpty(), "${first.given}")
+        session.remove(outbounds("sing-box"), listOf("2"))
+        assertEquals(listOf("proxy"), written(first).getValue("outbounds").jsonArray.map { it.jsonObject.at("tag") })
+    }
+
     @Test
     fun anOutboundRefusesATakenTagABlockOfSingBoxAndALinkOfRealityOfXrayForASingBoxThatDropsMlkem() = runTest {
         val host = host(conf(singBoxFile, "sing-box version 1.14.4", singBox), "sing-box version" to ok("sing-box version 1.14.4\n"))

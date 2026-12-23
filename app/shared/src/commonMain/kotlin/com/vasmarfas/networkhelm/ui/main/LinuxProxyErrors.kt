@@ -27,6 +27,7 @@ import networkhelm.app.shared.generated.resources.proxy_error_no_outbound
 import networkhelm.app.shared.generated.resources.proxy_error_no_target
 import networkhelm.app.shared.generated.resources.proxy_error_no_user
 import networkhelm.app.shared.generated.resources.proxy_error_not_on_path
+import networkhelm.app.shared.generated.resources.proxy_error_outbound_default
 import networkhelm.app.shared.generated.resources.proxy_error_outbound_exists
 import networkhelm.app.shared.generated.resources.proxy_error_outbound_named
 import networkhelm.app.shared.generated.resources.proxy_error_port_taken
@@ -85,6 +86,7 @@ internal val proxyErrorTemplates: List<Pair<String, StringResource>> = listOf(
     "%1\$s has an outbound %2\$s already" to Res.string.proxy_error_outbound_exists,
     "%1\$s has no outbound %2\$s" to Res.string.proxy_error_no_outbound,
     "the outbound %1\$s is still named in the config: a rule, a chain or DNS goes through it" to Res.string.proxy_error_outbound_named,
+    "the outbound %1\$s is the default: make another one the default first" to Res.string.proxy_error_outbound_default,
     "a rule needs a domain, a geosite, a geoip, an ip or an inbound" to Res.string.proxy_error_rule_empty,
     "sing-box %1\$s leaves X25519MLKEM768 out of its Client Hello of Reality, and servers of Xray refuse such a client: make this outbound in Xray" to
         Res.string.proxy_error_sing_box_mlkem_outbound,
