@@ -32,6 +32,11 @@ class LinuxGuardShellTest {
 
         fun kept() = directory.listFiles().orEmpty().filter { it.name.startsWith("networkhelm-") }
 
+        fun script(name: String, text: String) = File(directory, name).run {
+            writeText("#!/bin/sh\n$text\n")
+            setExecutable(true)
+        }
+
         // until the guard has put the file back and thrown its copy away
         fun awaitGuard() {
             val end = System.nanoTime() + 10_000_000_000
@@ -43,7 +48,7 @@ class LinuxGuardShellTest {
 
         override suspend fun exec(command: String): ExecResult {
             if (command == "id -u") return ExecResult("0\n", "", 0)
-            val local = command.replace("/tmp/networkhelm-", "./networkhelm-").replace("sleep 60", "sleep $wait")
+            val local = command.replace("/tmp/networkhelm-", "./networkhelm-").replace("/etc/", "etc/").replace("sleep 60", "sleep $wait")
             val process = ProcessBuilder(sh, "-c", "PATH=.:/usr/bin:/bin; $local").directory(directory).start()
             process.outputStream.close()
             val output = process.inputStream.bufferedReader().use { it.readText() }
@@ -111,6 +116,24 @@ class LinuxGuardShellTest {
         assertFailsWith<DeviceException> { guard(host).guarded(LinuxGuard.Backup("vpn", "cp -p missing.conf \"\$B/0\"", "true")) { host.conf.delete() } }
         assertTrue(host.conf.exists())
         assertFalse(host.kept().isNotEmpty(), "${host.kept()}")
+    }
+
+    // ufw that is on stays as it runs after enable, and its default policies have a file of their own
+    @Test
+    fun ufwGoesBackWithItsPoliciesAndReadsBothAgain() = runTest {
+        for ((enabled, command) in listOf("yes" to "reload", "no" to "disable")) {
+            val host = Host("30").apply { script("ufw", "echo \"$*\" >> calls") }
+            val files = mapOf("etc/ufw/ufw.conf" to "ENABLED=$enabled\n", "etc/ufw/user.rules" to "22\n", "etc/default/ufw" to "DEFAULT_INPUT_POLICY=\"ACCEPT\"\n")
+            for ((name, text) in files) File(host.directory, name).run { parentFile.mkdirs(); writeText(text) }
+            assertFailsWith<IllegalStateException> {
+                guard(host).guarded(UFW_BACKUP) {
+                    host.exec("echo 80 > /etc/ufw/user.rules; echo 'DEFAULT_INPUT_POLICY=\"DROP\"' > /etc/default/ufw")
+                    throw IllegalStateException("ufw failed")
+                }
+            }
+            assertEquals(files, files.keys.associateWith { File(host.directory, it).readText() })
+            assertEquals(command, File(host.directory, "calls").readText().trim())
+        }
     }
 
     private companion object {

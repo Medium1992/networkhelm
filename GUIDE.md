@@ -608,7 +608,7 @@ ipset sets go to `/etc/iptables/ipsets` on Debian and Ubuntu (loaded by ipset-pe
 
 A firewall change can cut the session. The guard protects against that. The same guard stands behind the risky VPN and Docker changes described below.
 
-1. Before the change the host saves the current rules (iptables-save, nft list ruleset, ipset save, a copy of /etc/ufw or /etc/firewalld) and starts a job that puts them back in 60 seconds. A change of many ufw or firewalld rules has more time, and the restart of Docker has three minutes.
+1. Before the change the host saves the current rules (iptables-save, nft list ruleset, ipset save, a copy of /etc/ufw with the default policies or of /etc/firewalld) and starts a job that puts them back in 60 seconds. A change of many ufw or firewalld rules has more time, and the restart of Docker has three minutes.
 2. After the change the program runs a command over the same connection. If the host answers within 10 seconds, the job is removed.
 3. Before the first firewall change the program logs in to the host once more with the same address and credentials. If that login works, it repeats it after each change: this catches a rule that keeps the running session but refuses new logins.
 

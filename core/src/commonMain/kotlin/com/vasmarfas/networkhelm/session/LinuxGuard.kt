@@ -110,10 +110,11 @@ internal class LinuxGuard(private val ssh: SshSession, private val root: Root, p
     }
 }
 
-// what ufw and firewalld had before a change, kept by the guard; the firewall and the NAT of the VPN take them both
+// what ufw and firewalld had before a change, kept by the guard; the firewall and the NAT of the VPN take them both. The default policies
+// of ufw stand apart from its rules, and a ufw that is on reads both again with reload alone: enable leaves it as it runs
 internal val UFW_BACKUP = LinuxGuard.Backup(
     "firewall",
-    "cp -a /etc/ufw \"\$B/ufw\"",
-    "rm -rf /etc/ufw && cp -a \"\$1/ufw\" /etc/ufw && if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw --force enable; else ufw disable; fi",
+    "cp -a /etc/ufw \"\$B/ufw\" && cp -a /etc/default/ufw \"\$B/default\"",
+    "rm -rf /etc/ufw && cp -a \"\$1/ufw\" /etc/ufw && cp -a \"\$1/default\" /etc/default/ufw && if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw reload; else ufw disable; fi",
 )
 internal val FIREWALLD_BACKUP = LinuxGuard.Backup("firewall", "cp -a /etc/firewalld \"\$B/firewalld\"", "rm -rf /etc/firewalld && cp -a \"\$1/firewalld\" /etc/firewalld && firewall-cmd --reload")
