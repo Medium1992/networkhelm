@@ -169,7 +169,8 @@ internal class LinuxNetworkConfig(private val ssh: SshSession, private val root:
                 if (vlan) networkd(system, parent) { networkdWith(it, "Network", listOf("VLAN" to name)) }
             }
             Kind.Ifupdown -> {
-                val create = tunnel?.command(name, parent) ?: if (vlan) "ip link add link $parent name $name type vlan id $vlanId" else "ip link add name $name type $kind"
+                // a VLAN named after its parent, as eth0.10, ifupdown makes itself before it comes to pre-up
+                val create = tunnel?.command(name, parent) ?: if (vlan) "ip link show $name >/dev/null 2>&1 || ip link add link $parent name $name type vlan id $vlanId" else "ip link add name $name type $kind"
                 interfaces(ifupdownOf(name, orNew = true) ?: system) { interfacesWith(it, name, listOf("pre-up $create", "post-down ip link del $name")) }
             }
         }

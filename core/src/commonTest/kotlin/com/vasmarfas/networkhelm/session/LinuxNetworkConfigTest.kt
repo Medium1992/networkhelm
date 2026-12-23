@@ -124,6 +124,21 @@ class LinuxNetworkConfigTest {
         assertEquals(ErrorCategory.MissingItem, assertFailsWith<DeviceException> { config.removeAddress("eth0", "192.0.2.5/24") }.category)
     }
 
+    // ifup makes eth0.10 by its name before the commands of pre-up, and one that fails there leaves the VLAN without its addresses
+    @Test
+    fun aVlanIfupHasMadeByItsNameIsNotMadeAgain() = runTest {
+        val start = "auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n"
+        val host = Host(
+            listOf("PATH=\$PATH:/usr/sbin:/sbin ifup --version" to "ifup version 0.8.44\n--nh-file-- /etc/network/interfaces\n$start\n"),
+            mutableMapOf("/etc/network/interfaces" to start),
+        )
+        config(host, "ifup").addLink("vlan", "eth0.10", "eth0", 10)
+        assertEquals(
+            "$start\nauto eth0.10\niface eth0.10 inet manual\n    pre-up ip link show eth0.10 >/dev/null 2>&1 || ip link add link eth0 name eth0.10 type vlan id 10\n    post-down ip link del eth0.10\n",
+            host.files["/etc/network/interfaces"],
+        )
+    }
+
     @Test
     fun systemdNetworkdTakesADropInBesideTheFileOfTheInterface() = runTest {
         val pve = "[Match]\nName = eth0\n\n[Network]\nDescription = Interface eth0 autoconfigured by PVE\nDHCP = ipv4\nIPv6AcceptRA = false\n"
