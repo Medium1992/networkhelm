@@ -655,6 +655,28 @@ class LinuxProxyJsonTest {
         assertEquals(listOf(mapOf("name" to "alice", "uuid" to "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), mapOf("name" to "bob", "uuid" to "rd-test-bob")), saved)
     }
 
+    // on Xray 26.12.22 a new user written to clients beside the users of the file shut all of those out
+    @Test
+    fun theUsersOfXrayStayUnderTheNameTheirConfigGivesThem() = runTest {
+        fun config(settings: String) = """{ "inbounds": [ { "tag": "in", "protocol": "trojan", "port": 8443, "settings": { $settings } } ] }"""
+        fun host(settings: String) = host(state("/usr/local/etc/xray/config.json") to read("active enabled", "/usr/local/etc/xray/config.json", "Xray 26.12.22", config(settings)))
+        suspend fun saved(settings: String): JsonObject {
+            val host = host(settings)
+            SshHostSession(host, device, linux = true).add(MenuPath.parse("proxy/xray/user"), mapOf("inbound" to "1", "name" to "new", "secret" to "rd-test-new"))
+            return written(host).getValue("inbounds").jsonArray.single().jsonObject.getValue("settings").jsonObject
+        }
+        fun names(settings: JsonObject, key: String) = settings[key]?.jsonArray?.map { it.jsonObject.at("email") }
+        val users = """"users": [ { "email": "old", "password": "rd-test-old" } ]"""
+        val session = SshHostSession(host(users), device, linux = true)
+        assertEquals(listOf("old"), session.rows("proxy/xray/user").map { it["name"] })
+        assertEquals("1", session.rows("proxy/xray/inbound").single()["users"])
+        val socks = SshHostSession(host(""""users": [ { "user": "rd", "pass": "rd-test-socks" } ]"""), device, linux = true)
+        assertEquals(listOf("rd"), socks.rows("proxy/xray/user").map { it["name"] })
+        assertEquals(listOf(listOf("old", "new"), null), saved(users).let { listOf(names(it, "users"), names(it, "clients")) })
+        assertEquals(listOf(listOf("bob", "new"), listOf("old")), saved("""$users, "clients": [ { "email": "bob", "password": "rd-test-bob" } ]""").let { listOf(names(it, "clients"), names(it, "users")) })
+        assertEquals(listOf("new"), names(saved(""), "clients"))
+    }
+
     @Test
     fun aNewUserOfShadowsocks2022OfXrayGetsAKeyAsLongAsItsCipherWants() = runTest {
         val shadowsocks = """

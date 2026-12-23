@@ -586,16 +586,22 @@ internal class JsonKind(val id: String, val confs: List<String>, val check: Stri
     // the cipher of Shadowsocks, in the inbound of sing-box and in its settings in Xray
     fun method(inbound: JsonObject) = (if (sing) inbound else inbound["settings"] as? JsonObject).str("method")
 
-    fun name(user: JsonObject) = user.str(nameKey)
+    // a user of SOCKS or HTTP has its login for a name
+    fun name(user: JsonObject) = user.str(nameKey).ifEmpty { user.str(if (sing) "username" else "user") }
 
     fun users(inbound: JsonObject): List<JsonObject> =
-        ((if (sing) inbound["users"] else (inbound["settings"] as? JsonObject)?.get("clients")) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        ((if (sing) inbound["users"] else (inbound["settings"] as? JsonObject)?.let { it[usersKey(it)] }) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 
     fun withUsers(inbound: JsonObject, users: List<JsonObject>): JsonObject = if (sing) {
         JsonObject(inbound + ("users" to JsonArray(users)))
     } else {
-        JsonObject(inbound + ("settings" to JsonObject(((inbound["settings"] as? JsonObject) ?: JsonObject(emptyMap())) + ("clients" to JsonArray(users)))))
+        val settings = (inbound["settings"] as? JsonObject) ?: JsonObject(emptyMap())
+        JsonObject(inbound + ("settings" to JsonObject(settings + (usersKey(settings) to JsonArray(users)))))
     }
+
+    // Xray since 26.5.9 and its documentation call the clients of an inbound users. Clients written beside them would take their place, as Xray
+    // reads users only where there are no clients
+    private fun usersKey(settings: JsonObject) = if ("clients" !in settings && "users" in settings) "users" else "clients"
 
     // the inbound of shadowsocks in the example config the package of sing-box ships
     fun example(inbound: JsonObject) = sing && type(inbound) == "shadowsocks" && inbound.str("password") in SING_BOX_EXAMPLE_PASSWORDS
