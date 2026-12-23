@@ -192,6 +192,14 @@ class LinuxAdminTest {
             listOf("interface" to "eth0", "service" to "dhcpv6-client", "service" to "ssh", "port" to "8080/tcp", "rich-rule" to "rule family=\"ipv4\" source address=\"192.0.2.0/24\" drop"),
             public.entries,
         )
+        // a port forward has a line of its own below the name, as a rich rule has; before firewalld 0.9 the first one stood beside it
+        for (head in listOf("  forward-ports: \n\t", "  forward-ports: ")) {
+            val forwards = parseFirewalldZones(
+                "public\n  ports: 8080/tcp\n${head}port=80:proto=tcp:toport=8080:toaddr=\n\tport=443:proto=tcp:toport=8443:toaddr=192.0.2.7\n  source-ports: 53/udp\n  rich rules: \n\trule protocol value=\"gre\" accept\n",
+            ).single().entries.groupBy({ it.first }, { it.second })
+            assertEquals(listOf("port=80:proto=tcp:toport=8080:toaddr=", "port=443:proto=tcp:toport=8443:toaddr=192.0.2.7"), forwards["forward-port"])
+            assertEquals(listOf(listOf("8080/tcp"), listOf("53/udp"), listOf("rule protocol value=\"gre\" accept")), listOf("port", "source-port", "rich-rule").map { forwards[it] })
+        }
     }
 
     @Test

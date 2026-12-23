@@ -848,26 +848,31 @@ internal fun parseFirewalldZones(text: String): List<FirewalldZone> {
     var name: String? = null
     var flags = ""
     val values = linkedMapOf<String, String>()
-    val rich = mutableListOf<String>()
+    // the port forwards and the rich rules, which come a line each below their name
+    val listed = mutableListOf<Pair<String, String>>()
+    var key = ""
     fun close() {
         val zone = name ?: return
-        val entries = values.filterKeys { it in FIREWALLD_KINDS && it != "rich rules" }.flatMap { (key, value) ->
+        val entries = values.filterKeys { it in FIREWALLD_KINDS }.flatMap { (key, value) ->
             value.split(' ').filter { it.isNotEmpty() }.map { FIREWALLD_KINDS.getValue(key) to it }
-        } + rich.map { "rich-rule" to it }
+        } + listed
         zones += FirewalldZone(zone, "default" in flags, "active" in flags, values.toMap(), entries)
         values.clear()
-        rich.clear()
+        listed.clear()
     }
     for (line in text.lines()) {
         when {
             line.isBlank() -> Unit
-            line.startsWith("\t") -> rich += line.trim()
+            line.startsWith("\t") -> FIREWALLD_KINDS[key]?.let { listed += it to line.trim() }
             !line.startsWith(" ") -> {
                 close()
                 name = line.substringBefore(" (").trim()
                 flags = line.substringAfter(" (", "").substringBefore(')')
             }
-            ':' in line -> values[line.substringBefore(':').trim()] = line.substringAfter(':').trim()
+            ':' in line -> {
+                key = line.substringBefore(':').trim()
+                values[key] = line.substringAfter(':').trim()
+            }
         }
     }
     close()
