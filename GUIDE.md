@@ -602,6 +602,8 @@ Rules of ufw, nftables and iptables are edited in place and reordered by draggin
 
 Where ufw or firewalld keeps the rules, they write them again on start, and the program does not save over them.
 
+The file of nftables gets every table except those iptables made. nft checks the new file before it takes the place of the old one, and the file from before the first save stays beside it with `.networkhelm-old` at the end of the name.
+
 ipset sets go to `/etc/iptables/ipsets` on Debian and Ubuntu (loaded by ipset-persistent), to `/etc/ipset.conf` on Arch and to a file for each set in `/etc/ipset.d` on Alpine. On Fedora and RHEL the ipset service (ipset-service) saves them itself, and without it they go to `/etc/sysconfig/ipset`.
 
 #### Change guard

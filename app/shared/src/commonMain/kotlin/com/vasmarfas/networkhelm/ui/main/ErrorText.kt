@@ -296,6 +296,7 @@ import networkhelm.app.shared.generated.resources.error_netplan_no_address
 import networkhelm.app.shared.generated.resources.error_netplan_no_definition
 import networkhelm.app.shared.generated.resources.error_netplan_no_route
 import networkhelm.app.shared.generated.resources.error_netplan_no_route_via
+import networkhelm.app.shared.generated.resources.error_nft_iptables_only
 import networkhelm.app.shared.generated.resources.error_nft_iptables_table
 import networkhelm.app.shared.generated.resources.error_no_chain
 import networkhelm.app.shared.generated.resources.error_no_interface_to
@@ -807,6 +808,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "the host did not put back what it had before the change: %1\$s" to Res.string.error_rules_not_back,
     "the host did not put back what it had before the change and keeps it in %1\$s: %2\$s" to Res.string.error_rules_not_back_kept,
     "the table %1\$s was made by iptables, which could not read it after an edit with nft: change its rules on the iptables tab" to Res.string.error_nft_iptables_table,
+    "iptables made every table of this host: they are saved on the iptables tab" to Res.string.error_nft_iptables_only,
     "%1\$s: %2\$s is not a value it takes" to Res.string.error_value_not_taken,
     "%1\$s: a value is needed" to Res.string.error_value_needed,
     "%1\$s gave no JSON" to Res.string.error_command_no_json,

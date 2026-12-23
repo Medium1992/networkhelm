@@ -1688,6 +1688,7 @@
     <string name="error_rules_not_back">хост не вернул то, что было до правки: %1$s</string>
     <string name="error_rules_not_back_kept">хост не вернул то, что было до правки, копия лежит в %1$s: %2$s</string>
     <string name="error_nft_iptables_table">таблицу %1$s создал iptables, после правки через nft он не сможет её прочитать: меняйте её правила на вкладке iptables</string>
+    <string name="error_nft_iptables_only">все таблицы этого хоста создал iptables: они сохраняются на вкладке iptables</string>
     <string name="error_value_not_taken">%1$s: значение %2$s не подходит</string>
     <string name="error_value_needed">%1$s: нужно значение</string>
     <string name="error_command_no_json">%1$s не выдал JSON</string>

@@ -567,6 +567,18 @@ class LinuxAdminTest {
         assertTrue(host.ran.none { it.startsWith("B=") || it.startsWith("nft add") }, "${host.ran}")
     }
 
+    @Test
+    fun theBootFileOfNftablesHasNoTableOfIptablesAndIsCheckedBeforeItTakesThePlace() = runTest {
+        val host = nftHost("nft list tables" to ok("table ip nat\ntable inet filter\ntable ip rdnat\n"), "nft --debug=netlink" to ok("ip nat\n"), "for f in /etc/nftables.conf" to ok())
+        SshHostSession(host, device, linux = true).run(MenuPath.parse("firewall/nftables"), "save", emptyMap()).toList()
+        val save = host.ran.last()
+        assertTrue("{ echo '#!/usr/sbin/nft -f' && echo 'flush ruleset' && nft list table inet filter && nft list table ip rdnat; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " in save, save)
+
+        val docker = nftHost("nft list tables" to ok("table ip nat\n"), "nft --debug=netlink" to ok("ip nat\n"))
+        val refused = assertFailsWith<DeviceException> { SshHostSession(docker, device, linux = true).run(MenuPath.parse("firewall/nftables"), "save", emptyMap()).toList() }
+        assertEquals(ErrorCategory.Unsupported, refused.category)
+    }
+
     private val ipsetSave = "create blocked hash:net family inet hashsize 1024 maxelem 65536 timeout 600 bucketsize 12 initval 0x62bbba81\n" +
         "add blocked 198.51.100.7 timeout 99\nadd blocked 192.0.2.0/24 timeout 599\ncreate ports bitmap:port range 0-1023\nadd ports 22\nadd ports 80\n" +
         "create pairs hash:ip,port family inet hashsize 1024 maxelem 65536 counters comment bucketsize 12 initval 0x1d46a591\n" +

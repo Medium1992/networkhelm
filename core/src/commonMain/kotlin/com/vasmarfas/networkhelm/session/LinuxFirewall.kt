@@ -476,12 +476,17 @@ internal class LinuxFirewall(
 
     private fun elementLine(verb: String, set: List<String>, elements: List<String>) = "nft $verb element ${set.joinToString(" ")} ${quote(elements.joinToString(", ", "{ ", " }"))}"
 
-    // the file the nftables service loads at boot; ufw and firewalld write the ruleset again when they start
+    // the file the nftables service loads at boot; ufw and firewalld write the ruleset again when they start, and what works through iptables
+    // makes its tables again. A file nft would not load leaves the old one, whose copy from before the first save stays beside it
     private suspend fun saveNft(): List<Item> {
         if (ufwOwns()) throw DeviceException(ErrorCategory.Unsupported, "ufw or firewalld keeps the rules of this host and writes them again when it starts")
+        val tables = root.output("nft list tables").lines().map { it.removePrefix("table ").trim() }.filter { it.isNotEmpty() }
+        val own = tables - madeByIptables(tables).toSet()
+        if (own.isEmpty() && tables.isNotEmpty()) throw DeviceException(ErrorCategory.Unsupported, "iptables made every table of this host: they are saved on the iptables tab")
         root.output(
-            "for f in /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft; do [ -f \"\$f\" ] && break; done; " +
-                "[ -f \"\$f\" ] || f=/etc/nftables.conf; { echo '#!/usr/sbin/nft -f'; echo 'flush ruleset'; nft list ruleset; } > \"\$f.new\" && mv \"\$f.new\" \"\$f\"",
+            "for f in /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft; do [ -f \"\$f\" ] && break; done; [ -f \"\$f\" ] || f=/etc/nftables.conf; " +
+                "{ echo '#!/usr/sbin/nft -f' && echo 'flush ruleset'${own.joinToString("") { " && nft list table $it" }}; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " +
+                "{ [ ! -f \"\$f\" ] || [ -f \"\$f.networkhelm-old\" ] || cp -p \"\$f\" \"\$f.networkhelm-old\"; } && mv \"\$f.new\" \"\$f\" || { rm -f \"\$f.new\"; exit 1; }",
         )
         return emptyList()
     }
