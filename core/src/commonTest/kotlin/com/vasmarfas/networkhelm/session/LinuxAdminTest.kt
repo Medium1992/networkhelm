@@ -473,6 +473,18 @@ class LinuxAdminTest {
     }
 
     @Test
+    fun aCheckForUpdatesThatFailedIsNoEmptyList() = runTest {
+        fun session(check: ExecResult) = SshHostSession(
+            Host(listOf("for t in" to ok("dnf\n"), "id -u" to ok("0\n"), "dnf -q check-update" to check, "rpm -qa" to ok("coreutils\t9.9-1.fc44\tx86_64\t1\tGNU\n"))), device, linux = true,
+        )
+        val found = session(ExecResult("coreutils.x86_64  9.10-5.fc44  updates\n", "", 100)).rows("system/package/update").single()
+        assertEquals("9.9-1.fc44" to "9.10-5.fc44", found["version"] to found["new-version"])
+        assertEquals(emptyList(), session(ok()).rows("system/package/update"))
+        val failed = assertFailsWith<DeviceException> { session(ExecResult("", "Error: Failed to download metadata for repo 'rd-test'\n", 1)).rows("system/package/update") }
+        assertEquals("Error: Failed to download metadata for repo 'rd-test'", failed.message)
+    }
+
+    @Test
     fun theFormOfAPackageShowsTheCommandOfTheManagerOfTheHost() = runTest {
         val session = SshHostSession(Host(listOf("for t in" to ok("pacman\nsystemctl\n"), "id -u" to ok("0\n"))), device, linux = true)
         val packages = MenuPath.parse("system/package")

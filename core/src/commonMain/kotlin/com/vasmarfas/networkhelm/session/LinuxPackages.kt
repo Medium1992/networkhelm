@@ -47,7 +47,7 @@ internal class LinuxPackages(private val ssh: SshSession, private val root: Root
         val manager = need()
         val rows = when (manager) {
             Manager.Apt -> parseAptUpgradable(output("apt list --upgradable 2>/dev/null"))
-            Manager.Dnf, Manager.Yum -> parseDnfUpdates(ssh.exec("${manager.tool} -q check-update").output)
+            Manager.Dnf, Manager.Yum -> parseDnfUpdates(output("${manager.tool} -q check-update"))
             Manager.Zypper -> parseZypperUpdates(output("zypper -q --no-refresh list-updates"))
             Manager.Pacman -> parsePacmanUpdates(ssh.exec("pacman -Qu").output)
             Manager.Apk -> parseApkUpdates(output("apk list -u"))
