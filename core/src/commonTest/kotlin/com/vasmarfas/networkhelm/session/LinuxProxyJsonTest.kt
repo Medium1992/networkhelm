@@ -627,7 +627,8 @@ class LinuxProxyJsonTest {
 
     @Test
     fun aNewPortOrTagOfAnInboundMovesItsRuleInUfw() = runTest {
-        val host = host("for t in" to ok("sing-box\nxray\nsystemctl\nufw\n"), "LC_ALL=C ufw status" to ok("Status: active\n"), "for n in \$(ufw status numbered" to ok())
+        val rules = "Status: active\n\n8443/tcp                   ALLOW       Anywhere                   # networkhelm-port-xray-trojan-in\n"
+        val host = host("for t in" to ok("sing-box\nxray\nsystemctl\nufw\n"), "LC_ALL=C ufw status" to ok(rules), "for n in \$(ufw status numbered" to ok())
         val session = SshHostSession(host, device, linux = true)
         val inbound = MenuPath.parse("proxy/xray/inbound")
         session.set(inbound, "1", mapOf("port" to "9443"))
@@ -635,6 +636,29 @@ class LinuxProxyJsonTest {
         session.set(inbound, "1", mapOf("tag" to "trojan-tls"))
         assertTrue(host.ran.any { it.startsWith("for n in \$(ufw status numbered") && "networkhelm-port-xray-trojan-in" in it && "ufw allow" !in it }, "${host.ran}")
         assertTrue(host.ran.any { it.endsWith(" && ufw allow 8443/tcp comment networkhelm-port-xray-trojan-tls") }, "${host.ran}")
+    }
+
+    // the admin keeps such a port for an office alone, or closed as it needs no login
+    @Test
+    fun aPortTheAppDidNotOpenStaysClosedWhenItsInboundMoves() = runTest {
+        val rules = """
+            Status: active
+
+            443/tcp                    ALLOW       Anywhere                   # networkhelm-port-xray-trojan
+            8443/tcp                   ALLOW       203.0.113.5                # networkhelm-port-xray-trojan-in
+        """.trimIndent()
+        val firewalls = listOf(
+            listOf("LC_ALL=C ufw status" to ok(rules)),
+            listOf("firewall-cmd --state" to ok("running\n"), "firewall-cmd --permanent --info-service=networkhelm-port-xray-trojan-in" to ExecResult("", "Error: INVALID_SERVICE", 101)),
+        )
+        for ((tool, answers) in listOf("ufw", "firewall-cmd").zip(firewalls)) {
+            val host = host("for t in" to ok("sing-box\nxray\nsystemctl\n$tool\n"), *answers.toTypedArray())
+            val session = SshHostSession(host, device, linux = true)
+            session.set(MenuPath.parse("proxy/xray/inbound"), "1", mapOf("port" to "9443"))
+            session.set(MenuPath.parse("proxy/xray/inbound"), "1", mapOf("tag" to "trojan-tls"))
+            assertEquals(2, host.given.size)
+            assertTrue(host.ran.none { "ufw allow" in it || "--new-service" in it }, "${host.ran}")
+        }
     }
 
     @Test

@@ -900,7 +900,7 @@ The shadowsocks inbound from the example of the sing-box package has a password 
 
 - A secret left empty after "+" is made again by the host.
 - An inbound switched to Reality gets the key, short ID and site of the wizard. An inbound switched to TLS without a certificate gets a certificate signed by the program itself.
-- A new tag or port moves the ufw or firewalld rule.
+- A new tag or port moves the ufw or firewalld rule the app made for the inbound. A port the app did not open stays closed, and a ufw rule you narrowed to some addresses stays as it is.
 - A user can be renamed and given another flow and secret.
 
 **Outbounds.** The tab shows the outbounds with their server, the outbound they go through, and which one is the default. New makes direct, block (for Xray) or an outbound to a server from a link. Such an outbound can go through another one, that is a chain. Make Default puts an outbound first and for sing-box removes route.final. An outbound that a rule, a chain or the default points to is not deleted.

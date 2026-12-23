@@ -322,10 +322,10 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
         if (inbound == before) return
         val config = JsonObject(host.json + ("inbounds" to JsonArray(inbounds.mapIndexed { at, it -> if (at == index - 1) inbound else it })))
         save(kind, host.encoded(kind.retagged(config, kind.tag(before), kind.tag(inbound))))
+        val old = kind.tag(before)
         val tag = kind.tag(inbound)
-        if (tag != kind.tag(before) || kind.port(inbound) != kind.port(before)) {
-            kind.tag(before).takeIf { it != tag && TAG.matches(it) }?.let { nat.open("${kind.id}-$it", emptyList()) }
-            if (TAG.matches(tag)) nat.open("${kind.id}-$tag", protocolsOf(kind, inbound).map { "${kind.port(inbound)}/$it" })
+        if (TAG.matches(old) && (tag != old || kind.port(inbound) != kind.port(before))) {
+            nat.move("${kind.id}-$old", "${kind.id}-$tag", protocolsOf(kind, inbound).map { "${kind.port(inbound)}/$it" })
         }
     }
 

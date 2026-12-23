@@ -66,6 +66,20 @@ internal class LinuxVpnNat(private val root: Root, private val tools: suspend ()
         }
     }
 
+    // the ports opened for a server go over to its new name and ports. A server nothing was opened for stays closed, and a rule the admin
+    // has narrowed to some addresses stays as it is
+    suspend fun move(server: String, name: String, ports: List<String>) {
+        val mark = "$PORT_MARK-$server"
+        val opened = when (manager()) {
+            UFW -> root.masked("LC_ALL=C ufw status").lines().any { it.substringAfterLast("# ").trim() == mark && "Anywhere" in it }
+            FIREWALLD -> root.exec("firewall-cmd --permanent --info-service=${service(mark)}").exitStatus == 0
+            else -> false
+        }
+        if (!opened) return
+        if (name != server) open(server, emptyList())
+        open(name, ports)
+    }
+
     // the tunnel goes to the trusted zone, which lets it out, and the zone of the default route masquerades its networks by rich rules. A
     // policy would do both, but takes no masquerade from a zone with an interface before firewalld 1.3, none of IPv6 at all and no name
     // over 18 characters. A service of its own opens the ports and notes the zone and the networks, as a rich rule carries no mark; what
