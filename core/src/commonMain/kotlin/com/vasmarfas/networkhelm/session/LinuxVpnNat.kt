@@ -34,15 +34,22 @@ internal class LinuxVpnNat(private val root: Root, private val tools: suspend ()
             guard.guarded(FIREWALLD_BACKUP) { root.masked(firewalld(tunnel, mark, networks, ports, on, policy, sealed)) }
             return
         }
-        guard.guarded(UFW_BACKUP) {
-            for ((file, v6) in listOf("/etc/ufw/before.rules" to false, "/etc/ufw/before6.rules" to true)) {
-                val text = root.exec("cat $file").takeIf { it.exitStatus == 0 }?.output ?: continue
-                val nat = ufwNat(text, mark, tunnel, if (on) networks.filter { (':' in it) == v6 } else emptyList(), policy)
-                val edited = ufwSealed(nat, mark, if (on) sealed else emptyList(), if (v6) "ufw6-before-input" else "ufw-before-input")
-                if (edited != text) root.masked("cp -p $file $file.networkhelm-new && cat > $file.networkhelm-new && mv -f $file.networkhelm-new $file", edited)
-            }
+        // a reload of ufw adds the rules of its nat blocks to the kernel once more and takes none out, so those of this tunnel, the old ones
+        // and the new, leave it before each
+        var stale = ""
+        val edits = mutableListOf<Pair<String, String>>()
+        for ((file, v6) in listOf("/etc/ufw/before.rules" to false, "/etc/ufw/before6.rules" to true)) {
+            val text = root.exec("cat $file").takeIf { it.exitStatus == 0 }?.output ?: continue
+            val nat = ufwNat(text, mark, tunnel, if (on) networks.filter { (':' in it) == v6 } else emptyList(), policy)
+            val edited = ufwSealed(nat, mark, if (on) sealed else emptyList(), if (v6) "ufw6-before-input" else "ufw-before-input")
+            if (edited != text) edits += file to edited
+            val rules = listOf(text, edited).flatMap { it.lines() - ufwWithout(it.lines(), "# $mark").toSet() }.filter { it.startsWith("-A ") }.distinct()
+            stale += rules.joinToString("") { "while ${if (v6) "ip6tables" else "iptables"} -w -t nat -D ${it.removePrefix("-A ")} 2>/dev/null; do :; done; " }
+        }
+        guard.guarded(LinuxGuard.Backup("firewall", UFW_BACKUP.save, stale + UFW_BACKUP.restore)) {
+            for ((file, edited) in edits) root.masked("cp -p $file $file.networkhelm-new && cat > $file.networkhelm-new && mv -f $file.networkhelm-new $file", edited)
             val route = if (policy) networks.joinToString("") { " && ufw route allow from $it comment $mark" } else " && ufw route allow in on ${quote(tunnel)} comment $mark"
-            root.masked(ufwDrop(mark) + (if (on) route + ports.joinToString("") { " && ufw allow $it comment $mark" } else "") + " && ufw reload")
+            root.masked(ufwDrop(mark) + (if (on) route + ports.joinToString("") { " && ufw allow $it comment $mark" } else "") + " && { ${stale}ufw reload; }")
         }
     }
 

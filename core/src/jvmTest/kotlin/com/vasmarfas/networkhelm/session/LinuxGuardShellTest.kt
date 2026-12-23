@@ -49,11 +49,13 @@ class LinuxGuardShellTest {
             }
         }
 
-        override suspend fun exec(command: String): ExecResult {
+        override suspend fun exec(command: String) = exec(command, "")
+
+        override suspend fun exec(command: String, input: String): ExecResult {
             if (command == "id -u") return ExecResult("0\n", "", 0)
             val local = command.replace("/tmp/networkhelm-", "./networkhelm-").replace("/etc/", "etc/").replace("sleep 60", "sleep $wait")
             val process = ProcessBuilder(sh, "-c", "PATH=.:/usr/bin:/bin; $local").directory(directory).start()
-            process.outputStream.close()
+            process.outputStream.use { it.write(input.encodeToByteArray()) }
             val output = process.inputStream.bufferedReader().use { it.readText() }
             return ExecResult(output.replace("./networkhelm-", "/tmp/networkhelm-"), process.errorStream.bufferedReader().use { it.readText() }, process.waitFor())
         }
@@ -154,6 +156,30 @@ class LinuxGuardShellTest {
             assertEquals(files, files.keys.associateWith { File(host.directory, it).readText() })
             assertEquals(command, File(host.directory, "calls").readText().trim())
         }
+    }
+
+    // a reload of ufw adds the rules of before.rules to the nat table once more and takes none out
+    @Test
+    fun masqueradeOfUfwIsInTheKernelOnceAndGoesWithTheNatOfItsTunnel() = runTest {
+        val host = Host("30").apply {
+            for (name in listOf("ufw/before.rules", "ufw/before6.rules", "ufw/ufw.conf", "default/ufw")) File(directory, "etc/$name").run { parentFile.mkdirs(); writeText("*filter\nCOMMIT\nENABLED=yes\n") }
+            script("ufw", "[ \"$1\" != reload ] || for f in before before6; do sed -n '/^-A POSTROUTING/p' etc/ufw/\$f.rules >> \$f; done")
+            for ((tool, table) in listOf("iptables" to "before", "ip6tables" to "before6")) {
+                script(tool, "shift 4; grep -qxF -- \"-A $*\" $table || exit 1; awk -v rule=\"-A $*\" '$0 == rule && !gone++ { next } 1' $table > new; mv new $table")
+            }
+        }
+        fun nat(login: (suspend () -> Unit)? = null) = LinuxVpnNat(Root(host, null), { setOf("ufw") }, guard(host, login))
+        fun kernel() = listOf("before", "before6").flatMap { File(host.directory, it).readLines() }
+        val rules = listOf("-A POSTROUTING -s 10.9.0.0/24 ! -o wg0 -j MASQUERADE", "-A POSTROUTING -s fd08::/64 ! -o wg0 -j MASQUERADE")
+
+        nat().set("ufw", "wg0", listOf("10.8.0.0/24", "fd08::/64"), emptyList(), on = true)
+        nat().set("ufw", "wg0", listOf("10.9.0.0/24", "fd08::/64"), emptyList(), on = true)
+        assertEquals(rules, kernel())
+        var logins = 0
+        assertFailsWith<DeviceException> { nat { if (++logins > 1) error("refused") }.set("ufw", "wg0", listOf("10.10.0.0/24"), emptyList(), on = true) }
+        assertEquals(rules, kernel())
+        nat().set("ufw", "wg0", emptyList(), emptyList(), on = false)
+        assertEquals(emptyList(), kernel())
     }
 
     private fun firewalld(vararg now: String) = Host("30").apply {
