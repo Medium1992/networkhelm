@@ -306,6 +306,22 @@ class LinuxAdminTest {
     }
 
     @Test
+    fun aJournalThatCanSendFewerFieldsSendsThoseOfTheLogAndALongMessageWhole() = runTest {
+        val journal = "+0000\n--rd-section--\n" + """{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1792766506000000","MESSAGE":"worker started"}"""
+        val prefix = "date +%z; echo --rd-section--; journalctl -o json "
+        val host = Host(listOf(
+            "for t in" to ok("journalctl\n"), "journalctl -q" to ok("init"), prefix to ok(journal),
+            "journalctl --all --output-fields=MESSAGE,PRIORITY,SYSLOG_FACILITY,SYSLOG_IDENTIFIER --version" to ok("systemd 257 (257.13-1~deb13u1)\n"),
+        ))
+        val session = SshHostSession(host, device, linux = true)
+        session.rows("log")
+        session.rows("log/errors")
+        val fields = "--all --output-fields=MESSAGE,PRIORITY,SYSLOG_FACILITY,SYSLOG_IDENTIFIER"
+        assertEquals(listOf("-n 500 --no-pager $fields", "-n 500 --no-pager $fields -p err"), host.ran.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) })
+        assertEquals(1, host.ran.count { it.endsWith("--version") }, "the journal is asked once what it can do")
+    }
+
+    @Test
     fun aLoginOutsideTheGroupsOfTheJournalReadsTheLogsThroughSudoEveryHalfMinute() = runTest {
         val journal = "+0300\n--rd-section--\n" +
             """{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1792766506000000","PRIORITY":"6","SYSLOG_FACILITY":"4","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Accepted password for rd-test"}""" + "\n"
