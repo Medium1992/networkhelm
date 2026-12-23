@@ -189,4 +189,20 @@ class LinuxProxySquidTest {
         assertTrue(error.message.orEmpty().startsWith("squid did not start: FATAL: Bungled"), error.message)
         assertTrue("rd-test-peer" !in error.message.orEmpty(), error.message)
     }
+
+    // the check of Squid passes a port another program has and a directory that cannot be made
+    @Test
+    fun aSettingSquidEndsOverBringsTheOldFileAndSquidBack() = runTest {
+        val failures = listOf(
+            Triple(mapOf("http-port" to "4500"), "squid -k reconfigure -f /etc/squid/squid.conf", "FATAL: Unable to open HTTP Socket"),
+            Triple(mapOf("cache-dir" to "ufs /srv/none 100 16 256"), "squid -N -z -f /etc/squid/squid.conf", "FATAL: Failed to make swap directory /srv/none"),
+        )
+        for ((changes, command, reason) in failures) {
+            val host = host(state(auth = false), command to ExecResult(reason, reason, 1))
+            val error = assertFailsWith<DeviceException> { SshHostSession(host, device, linux = true).set(squid, "squid", changes) }
+            assertTrue(reason in error.message.orEmpty(), error.message)
+            assertEquals(file, host.given.last())
+            assertTrue(host.ran.last().startsWith("systemctl restart squid"), "${host.ran}")
+        }
+    }
 }

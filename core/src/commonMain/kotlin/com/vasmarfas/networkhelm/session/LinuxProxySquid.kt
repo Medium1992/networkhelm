@@ -51,7 +51,7 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
         val helper = if (auth == true) host.helper ?: throw DeviceException(ErrorCategory.Unsupported, "the host has no basic_ncsa_auth of Squid") else ""
         if (auth == true) root.proxied(passwdMade(PASSWD))
         if (fields.isNotEmpty() || auth != null || parent.isNotEmpty() || cache != null) {
-            edit(cacheDir = "cache-dir" in fields) { text ->
+            edit(settings = true, cacheDir = "cache-dir" in fields) { text ->
                 fields.forEach { (field, value) -> text.put(field, value) }
                 when (auth) {
                     true -> text.authOn(helper)
@@ -65,22 +65,24 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
         changes["autostart"]?.let { service.autostart(it in ValueType.Flag.on) }
     }
 
-    // squid.conf read whole, as it is written, changed and written back through the check of Squid
-    private suspend fun edit(cacheDir: Boolean = false, change: (SquidText) -> Unit) {
+    // squid.conf read whole, as it is written, changed and written back through the check of Squid. The check passes a port another program
+    // has and a directory that cannot be made, and Squid ends over either, so after a change of the settings it is waited for
+    private suspend fun edit(settings: Boolean = false, cacheDir: Boolean = false, change: (SquidText) -> Unit) {
         val running = running(state().state)
         val before = root.output("cat $SQUID_CONF")
         val text = SquidText(before)
         change(text)
         if (text.text() == before) return
-        root.write(SQUID_CONF, text.text(), SQUID_CHECK, mode = "644", failed = { "FATAL" in it })
-        when {
-            cacheDir && running -> {
-                service.bring("down")
-                root.proxied("squid -N -z -f $SQUID_CONF >/dev/null")
-                service.bring("up")
+        service.rewrite(SQUID_CONF, before, text.text(), running, "644", SQUID_CHECK, start = cacheDir) {
+            when {
+                cacheDir -> {
+                    if (running) service.bring("down")
+                    root.proxied("squid -N -z -f $SQUID_CONF >/dev/null")
+                    if (running) service.bring("up")
+                }
+                settings -> service.start(SQUID_RECONFIGURE)
+                else -> root.proxied(SQUID_RECONFIGURE)
             }
-            cacheDir -> root.proxied("squid -N -z -f $SQUID_CONF >/dev/null")
-            running -> root.proxied(SQUID_RECONFIGURE)
         }
     }
 
@@ -527,5 +529,5 @@ true"""
 
 private const val SQUID_RECONFIGURE = "squid -k reconfigure -f $SQUID_CONF"
 
-// squid -k parse prints each line it reads; only what failed comes back, masked, with the status of Squid
-private val SQUID_CHECK = $$"""o=$(squid -k parse -f $$SQUID_CONF 2>&1); r=$?; printf '%s\n' "$o" | grep -E 'FATAL|ERROR|Bungled' | $$PROXY_MASK; exit $r"""
+// squid -k parse prints each line it reads; only what failed comes back, masked, with the status of Squid, which may be 0 all the same
+private val SQUID_CHECK = $$"""o=$(squid -k parse -f $$SQUID_CONF 2>&1); r=$?; case "$o" in *FATAL*) r=1;; esac; printf '%s\n' "$o" | grep -E 'FATAL|ERROR|Bungled' | $$PROXY_MASK; exit $r"""

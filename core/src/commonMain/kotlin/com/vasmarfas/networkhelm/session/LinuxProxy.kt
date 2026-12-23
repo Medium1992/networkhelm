@@ -213,13 +213,14 @@ internal class ProxyService(private val root: Root, private val tools: suspend (
 
     suspend fun restart() = start(if ("systemctl" in tools()) "systemctl restart $name" else "rc-service $name restart")
 
-    // a file the service reads at its start, through the check it has: a running service starts again with it, a stopped one too when
-    // asked to start, and when it does not come up the old file comes back and the service starts again with it or stays stopped
-    suspend fun rewrite(path: String, before: String, after: String, running: Boolean, mode: String, check: String = "true", start: Boolean = false) {
+    // a file the service reads at its start, through the check it has: a running service starts again with it or takes it the way given, a
+    // stopped one too when asked to start, and when it does not come up the old file comes back and the service starts again with it or
+    // stays stopped
+    suspend fun rewrite(path: String, before: String, after: String, running: Boolean, mode: String, check: String = "true", start: Boolean = false, take: suspend () -> Unit = ::restart) {
         root.write(path, after, check, mode = mode)
         if (!running && !start) return
         try {
-            restart()
+            take()
         } catch (e: DeviceException) {
             root.write(path, before, "true", mode = mode)
             try {
@@ -235,7 +236,7 @@ internal class ProxyService(private val root: Root, private val tools: suspend (
         root.proxied(if ("systemctl" in tools()) "systemctl ${if (on) "enable" else "disable"} $name" else "rc-update ${if (on) "add" else "del"} $name default")
     }
 
-    private suspend fun start(line: String) {
+    suspend fun start(line: String) {
         val systemd = "systemctl" in tools()
         val active = if (systemd) "systemctl is-active -q $name" else "rc-service $name status >/dev/null 2>&1"
         val journal = if (systemd) "journalctl -u $name -n 12 --no-pager -o cat" else "tail -n 12 /var/log/messages"
