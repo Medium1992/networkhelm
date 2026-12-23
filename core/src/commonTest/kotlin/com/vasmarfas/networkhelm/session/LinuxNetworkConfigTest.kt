@@ -176,6 +176,11 @@ class LinuxNetworkConfigTest {
         assertEquals("[Match]\nName=eth2\n", host.files["/etc/systemd/network/00-networkhelm-eth2.network"])
         assertEquals("[Address]\nAddress=192.0.2.7/24\n", host.files["/etc/systemd/network/00-networkhelm-eth2.network.d/networkhelm.conf"])
 
+        // a bridge without ports has no carrier and gets its address all the same
+        config.addLink("bridge", "br-rd", "", null)
+        assertEquals("[NetDev]\nName=br-rd\nKind=bridge\n", host.files["/etc/systemd/network/00-networkhelm-br-rd.netdev"])
+        assertEquals("[Match]\nName=br-rd\n\n[Network]\nConfigureWithoutCarrier=yes\n", host.files["/etc/systemd/network/00-networkhelm-br-rd.network"])
+
         assertNull(config.manager("eth1"))
         assertTrue("more interfaces" in assertFailsWith<DeviceException> { config.addAddress("eth1", "192.0.2.6/24") }.message.orEmpty())
         assertTrue(host.ran.none { "networkctl reload" in it || "restart" in it }, "${host.ran}")

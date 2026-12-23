@@ -165,7 +165,8 @@ internal class LinuxNetworkConfig(private val ssh: SshSession, private val root:
                 if (vlan && system.place.isEmpty()) throw until("systemd-networkd has no .network file for $parent")
                 val own = "$NETWORKD/00-networkhelm-$name"
                 update("$own.netdev") { tunnel?.netdev(name) ?: ("[NetDev]\nName=$name\nKind=$kind\n" + (if (vlan) "\n[VLAN]\nId=$vlanId\n" else "")) }
-                update("$own.network") { "[Match]\nName=$name\n" }
+                // networkd gives a link without a carrier no address, and a bridge without ports has none
+                update("$own.network") { "[Match]\nName=$name\n\n[Network]\nConfigureWithoutCarrier=yes\n" }
                 if (vlan) networkd(system, parent) { networkdWith(it, "Network", listOf("VLAN" to name)) }
             }
             Kind.Ifupdown -> {
