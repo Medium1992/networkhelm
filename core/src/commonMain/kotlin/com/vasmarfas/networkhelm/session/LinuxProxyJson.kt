@@ -319,6 +319,11 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
             "tls" -> inbound = toTls(kind, inbound)
         }
         if ("method" in wanted) inbound = rekeyed(kind, inbound, "password" in wanted)
+        // the wizard gives the users of Reality the flow of Vision, with which nobody connects over another transport
+        val users = kind.users(inbound)
+        if (("network" in wanted || "security" in wanted) && !kind.carriesVision(inbound) && users.any { "flow" in it }) {
+            inbound = kind.withUsers(inbound, users.map { JsonObject(it - "flow") })
+        }
         if (inbound == before) return
         val config = JsonObject(host.json + ("inbounds" to JsonArray(inbounds.mapIndexed { at, it -> if (at == index - 1) inbound else it })))
         save(kind, host.encoded(kind.retagged(config, kind.tag(before), kind.tag(inbound))))

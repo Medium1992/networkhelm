@@ -900,6 +900,7 @@ The shadowsocks inbound from the example of the sing-box package has a password 
 
 - A secret left empty after "+" is made again by the host.
 - An inbound switched to Reality gets the key, short ID and site of the wizard. An inbound switched to TLS without a certificate gets a certificate signed by the program itself.
+- An inbound switched from TCP to another transport takes the flow `xtls-rprx-vision` away from its users, as Vision works over TCP with TLS or Reality alone. Give the users their new links.
 - A new tag or port moves the ufw or firewalld rule the app made for the inbound. A port the app did not open stays closed, and a ufw rule you narrowed to some addresses stays as it is.
 - A user can be renamed and given another flow and secret.
 

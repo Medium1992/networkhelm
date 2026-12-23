@@ -586,6 +586,31 @@ class LinuxProxyJsonTest {
     }
 
     @Test
+    fun anInboundTurnedToAnotherTransportTakesTheFlowOfVisionFromItsUsers() = runTest {
+        fun vless(decryption: String) = """
+            { "inbounds": [ {
+              "tag": "vless-reality", "protocol": "vless", "port": 443,
+              "settings": { "clients": [ { "id": "11111111-2222-3333-4444-555555555555", "email": "user1", "flow": "xtls-rprx-vision" } ], "decryption": "$decryption" },
+              "streamSettings": { "network": "raw", "security": "reality", "realitySettings": { "dest": "dl.google.com:443", "privateKey": "${"D".repeat(43)}", "shortIds": [ "0123abcd" ] } }
+            } ] }
+        """.trimIndent()
+        suspend fun flowAfter(decryption: String, vararg changes: Pair<String, String>): String? {
+            val host = host(state("/usr/local/etc/xray/config.json") to read("active enabled", "/usr/local/etc/xray/config.json", "Xray 26.12.22", vless(decryption)))
+            SshHostSession(host, device, linux = true).set(MenuPath.parse("proxy/xray/inbound"), "1", mapOf(*changes))
+            val user = written(host).getValue("inbounds").jsonArray.single().jsonObject.getValue("settings").jsonObject.getValue("clients").jsonArray.single().jsonObject
+            return user["flow"]?.jsonPrimitive?.content
+        }
+        assertEquals(null, flowAfter("none", "network" to "grpc", "service-name" to "rd-test"))
+        assertEquals(null, flowAfter("none", "security" to "none"))
+        assertEquals("xtls-rprx-vision", flowAfter("none", "network" to "tcp", "short-ids" to "89ef"))
+        assertEquals("xtls-rprx-vision", flowAfter("mlkem768x25519plus.native.600s.rd-test", "network" to "grpc", "service-name" to "rd-test"))
+        val host = host()
+        SshHostSession(host, device, linux = true).set(singBoxInbound, "2", mapOf("network" to "grpc", "service-name" to "rd-test"))
+        val users = written(host).getValue("inbounds").jsonArray[1].jsonObject.getValue("users").jsonArray
+        assertTrue(users.isNotEmpty() && users.none { "flow" in it.jsonObject }, "$users")
+    }
+
+    @Test
     fun aNewCipherOfShadowsocks2022GetsNewKeysWhereTheOldOnesDoNotFitIt() = runTest {
         val fits = "${"D".repeat(42)}A="
         val shadowsocks = """
