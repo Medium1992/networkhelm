@@ -367,15 +367,19 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
         return if (kind.sing) JsonObject(inbound + ("tls" to tls)) else inbound.placed(listOf("streamSettings", "tlsSettings"), tls)
     }
 
-    // a key of Shadowsocks 2022 is as long as its cipher wants it: one of the server or of a user that does not fit the new cipher is made anew
+    // a key of Shadowsocks 2022 is as long as its cipher wants it: one of the server or of a user that does not fit the new cipher is made anew.
+    // Xray wants any other cipher with each user as well, and refuses users that name one where it is of 2022
     private suspend fun rekeyed(kind: JsonKind, inbound: JsonObject, given: Boolean): JsonObject {
         val method = kind.method(inbound)
-        if (!method.startsWith("2022-")) return inbound
+        if (!method.startsWith("2022-")) {
+            val users = kind.users(inbound)
+            return if (kind.sing || users.isEmpty()) inbound else kind.withUsers(inbound, users.map { JsonObject(it + ("method" to JsonPrimitive(method))) })
+        }
         val size = if ("128" in method) 16 else 32
         val server = (if (kind.sing) inbound else inbound["settings"] as? JsonObject).str("password")
         val keyed = if (given || keySize(server) == size) inbound else kind.edited(inbound, "password", made("password", method))
         val users = kind.users(keyed)
-        val fitted = users.map { user -> if (keySize(user.str("password")) == size) user else JsonObject(user + ("password" to JsonPrimitive(made("password", method)))) }
+        val fitted = users.map { user -> JsonObject((if (keySize(user.str("password")) == size) user else user + ("password" to JsonPrimitive(made("password", method)))) - "method") }
         return if (fitted == users) keyed else kind.withUsers(keyed, fitted)
     }
 
@@ -422,10 +426,13 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
         val key = kind.secretKey(type) ?: throw DeviceException(ErrorCategory.Unsupported, "the app adds no users to an inbound of $type")
         val name = values["name"].orEmpty()
         checkName(kind, kind.users(inbound), name)
-        val secret = secretOf(values["secret"], key, kind.method(inbound))
+        val method = kind.users(inbound).firstOrNull().str("method").ifEmpty { kind.method(inbound) }
+        val secret = secretOf(values["secret"], key, method)
         val user = buildJsonObject {
             put(kind.nameKey, name)
             put(key, secret)
+            // Xray wants a cipher older than 2022 with each user
+            if (!kind.sing && method.isNotEmpty() && !method.startsWith("2022-")) put("method", method)
             values["flow"]?.ifEmpty { null }?.let { put("flow", it) }
         }
         val users = kind.users(inbound) + user
@@ -556,8 +563,10 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
                 }.toString().encodeToByteArray(),
             )
             "shadowsocks" -> {
-                val method = kind.method(inbound).ifEmpty { user.str("method") }
-                val password = listOf((if (kind.sing) inbound else inbound["settings"] as? JsonObject).str("password"), secret).filter { it.isNotEmpty() }.distinct().joinToString(":")
+                val method = user.str("method").ifEmpty { kind.method(inbound) }
+                // the key of the server goes before the one of the user with the ciphers of 2022 alone
+                val server = (if (kind.sing) inbound else inbound["settings"] as? JsonObject).str("password").takeIf { secret.isEmpty() || method.startsWith("2022-") }.orEmpty()
+                val password = listOf(server, secret).filter { it.isNotEmpty() }.joinToString(":")
                 "ss://" + Base64.UrlSafe.encode("$method:$password".encodeToByteArray()).trimEnd('=') + "@$address:$port#$name"
             }
             else -> throw DeviceException(ErrorCategory.Unsupported, "the app makes no link for an inbound of $type")

@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -748,6 +749,36 @@ class LinuxProxyJsonTest {
         session.remove(users, listOf("1/1", "3/1"))
         val left = written(host).getValue("inbounds").jsonArray.map { inbound -> inbound.jsonObject.getValue("users").jsonArray.size }
         assertEquals(listOf(1, 1, 0), left)
+    }
+
+    @Test
+    fun aCipherOlderThan2022StandsWithEveryUserOfXrayAndItsLinkHoldsThePasswordOfTheUserAlone() = runTest {
+        val key = "${"C".repeat(21)}A=="
+        fun shadowsocks(method: String, clients: String) = """
+            { "inbounds": [ {
+              "tag": "shadowsocks-2022", "protocol": "shadowsocks", "listen": "0.0.0.0", "port": 8388,
+              "settings": { "method": "$method", "password": "${"B".repeat(21)}A==", "network": "tcp,udp"$clients }
+            } ] }
+        """.trimIndent()
+        fun xray(config: String) = host(state("/usr/local/etc/xray/config.json") to read("active enabled", "/usr/local/etc/xray/config.json", "Xray 26.12.22", config), "head -c 18 /dev/urandom | base64" to ok("${"D".repeat(24)}\n"))
+        fun methods(host: VpnHost) = written(host).getValue("inbounds").jsonArray.single().jsonObject.getValue("settings").jsonObject.getValue("clients").jsonArray.map { it.jsonObject["method"]?.jsonPrimitive?.content }
+        val inbound = MenuPath.parse("proxy/xray/inbound")
+        val older = shadowsocks("aes-256-gcm", """, "clients": [ { "password": "$key", "email": "alice", "method": "aes-256-gcm" } ]""")
+        val changed = xray(shadowsocks("2022-blake3-aes-128-gcm", """, "clients": [ { "password": "$key", "email": "alice" } ]"""))
+        SshHostSession(changed, device, linux = true).set(inbound, "1", mapOf("method" to "aes-256-gcm"))
+        assertEquals(listOf<String?>("aes-256-gcm"), methods(changed))
+        val added = xray(older)
+        val session = SshHostSession(added, device, linux = true)
+        session.add(MenuPath.parse("proxy/xray/user"), mapOf("inbound" to "1", "name" to "bob"))
+        assertEquals(listOf<String?>("aes-256-gcm", "aes-256-gcm"), methods(added))
+        val link = session.run(MenuPath.parse("proxy/xray/user"), "client-link", mapOf("number" to "1/1")).toList().single()["conf"].orEmpty()
+        assertEquals("aes-256-gcm:$key", Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).decode(link.substringAfter("ss://").substringBefore('@')).decodeToString())
+        val first = xray(shadowsocks("aes-256-gcm", ""))
+        SshHostSession(first, device, linux = true).add(MenuPath.parse("proxy/xray/user"), mapOf("inbound" to "1", "name" to "bob"))
+        assertEquals(listOf<String?>("aes-256-gcm"), methods(first))
+        val back = xray(older)
+        SshHostSession(back, device, linux = true).set(inbound, "1", mapOf("method" to "2022-blake3-aes-128-gcm"))
+        assertEquals(listOf<String?>(null), methods(back))
     }
 
     @Test
