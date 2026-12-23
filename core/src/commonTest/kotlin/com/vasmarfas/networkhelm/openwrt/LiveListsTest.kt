@@ -157,6 +157,21 @@ class LiveListsTest {
     }
 
     @Test
+    fun aConnectionInTheFlowTableAndATunnelKeepTheirOwnAddresses() = runTest {
+        router.files["/proc/net/nf_conntrack"] =
+            "ipv4     2 tcp      6 src=192.0.2.10 dst=198.51.100.20 sport=40001 dport=80 packets=14 bytes=772 " +
+            "src=198.51.100.20 dst=198.51.100.1 sport=80 dport=40001 packets=8 bytes=460 [OFFLOAD] mark=0 zone=0 use=3\n" +
+            "ipv4     2 gre      47 29 timeout=30, stream_timeout=180 src=192.0.2.10 dst=198.51.100.20 srckey=0x0 dstkey=0x9 packets=1 bytes=36 " +
+            "[UNREPLIED] src=198.51.100.20 dst=198.51.100.1 srckey=0x9 dstkey=0x0 packets=0 bytes=0 mark=0 zone=0 use=2\n"
+        val bare = LiveLists(router, RpcdUci(router), OpenWrtFacts(board, empty, empty, setOf("file"), emptySet(), emptySet(), true))
+        val (flow, tunnel) = bare.read(MenuPath.parse("status/connections"))
+        assertEquals("tcp 192.0.2.10 40001 198.51.100.20 80", flow.id)
+        assertEquals(listOf(null, null, "OFFLOAD", "772", "198.51.100.1", "460"), listOf("timeout", "tcp-state", "flags", "bytes", "reply-dst-address", "reply-bytes").map { flow[it] })
+        assertEquals("gre 192.0.2.10 198.51.100.20", tunnel.id)
+        assertEquals(listOf("29", null, "0x9", "UNREPLIED"), listOf("timeout", "tcp-state", "dstkey", "flags").map { tunnel[it] })
+    }
+
+    @Test
     fun theStateOfApplicationsIsListedWhereTheyAreInstalled() = runTest {
         assertFalse(lists.has(MenuPath.parse("status/ddns")))
         val apps = LiveLists(router, RpcdUci(router), OpenWrtFacts(board, empty, empty, setOf("file", "luci", "luci.ddns", "luci.upnp", "luci.wireguard"), emptySet(), emptySet(), true))

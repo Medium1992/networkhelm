@@ -592,16 +592,18 @@ internal class LiveLists(private val ubus: Ubus, private val uci: Uci, private v
         return file("/proc/net/nf_conntrack").lines().map { it.trim().split(blanks) }.filter { it.size > 5 }.map(::conntrackFlow)
     }
 
+    // a connection in the flow table has neither a timeout nor a state, and GRE has words of its own before the addresses
     private fun conntrackFlow(words: List<String>): Item {
-        val values = mutableMapOf("family" to words[0], "protocol" to words[2], "timeout" to words[4])
+        val values = mutableMapOf("family" to words[0], "protocol" to words[2])
         val flags = mutableListOf<String>()
-        for (word in words.drop(5)) {
+        val start = words.indexOfFirst { it.startsWith("src=") }.coerceAtLeast(4)
+        for (word in words.subList(4, start).filter { '=' !in it }) values[if (word.all { it in '0'..'9' }) "timeout" else "tcp-state"] = word
+        for (word in words.drop(start)) {
             val pair = word.split('=', limit = 2)
             val name = conntrack[pair[0]] ?: pair[0]
             when {
                 pair.size == 2 -> values[if (name in values) "reply-$name" else name] = pair[1]
                 word.startsWith("[") -> flags += word.trim('[', ']')
-                else -> values["tcp-state"] = word
             }
         }
         if (flags.isNotEmpty()) values["flags"] = flags.joinToString(",")
