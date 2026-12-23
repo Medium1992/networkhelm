@@ -860,7 +860,7 @@ internal class JsonProxyState(private val kind: JsonKind, val state: String, val
     fun with(inbounds: List<JsonObject>, outbounds: List<JsonObject>? = null): String =
         encoded(JsonObject(json + ("inbounds" to JsonArray(inbounds)) + listOfNotNull(outbounds?.let { "outbounds" to JsonArray(it) })))
 
-    fun encoded(config: JsonObject): String = PRETTY.encodeToString(JsonObject.serializer(), config)
+    fun encoded(config: JsonObject): String = PRETTY.encodeToString(JsonObject.serializer(), kind.fitted(config, version))
 
     fun row(): Item? = config?.let { file ->
         Item(kind.id, linkedMapOf("state" to state, "autostart" to "$autostart", "version" to version, "config" to file, "inbounds" to "${inboundList().size}"))

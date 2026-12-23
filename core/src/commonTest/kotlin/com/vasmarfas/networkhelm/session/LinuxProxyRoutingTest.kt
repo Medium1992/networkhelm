@@ -165,10 +165,9 @@ class LinuxProxyRoutingTest {
         val link = "trojan://rd-test-pass@203.0.113.7:443?security=tls&sni=proxy.example.net#chain"
         assertEquals("2", SshHostSession(host, device, linux = true).add(outbounds("xray"), mapOf("kind" to "link", "link" to link, "through" to "direct")))
         val proxy = written(host).getValue("outbounds").jsonArray[1].jsonObject
-        val server = proxy.getValue("settings").jsonObject.getValue("servers").jsonArray.single().jsonObject
         assertEquals(
             listOf("proxy", "trojan", "203.0.113.7", "rd-test-pass", "direct", "proxy.example.net"),
-            listOf(proxy.at("tag"), proxy.at("protocol"), server.at("address"), server.at("password"), proxy.at("streamSettings", "sockopt", "dialerProxy"), proxy.at("streamSettings", "tlsSettings", "serverName")),
+            listOf(proxy.at("tag"), proxy.at("protocol"), proxy.at("settings", "address"), proxy.at("settings", "password"), proxy.at("streamSettings", "sockopt", "dialerProxy"), proxy.at("streamSettings", "tlsSettings", "serverName")),
         )
         assertTrue(host.sent.none { "rd-test-pass" in it }, "the password goes to the host as input alone: ${host.sent}")
         val other = host(conf(singBoxFile, "sing-box version 1.14.4", singBox))
@@ -179,6 +178,31 @@ class LinuxProxyRoutingTest {
         val moved = host(conf(xrayFile, "Xray 26.11.9", written(host).toString()))
         SshHostSession(moved, device, linux = true).run(outbounds("xray"), "default", mapOf("number" to "2")).toList()
         assertEquals(listOf("proxy", "direct"), written(moved).getValue("outbounds").jsonArray.map { it.jsonObject.at("tag") })
+    }
+
+    // Xray 26.12.22 refuses the whole file while an outbound of it keeps its server in vnext or servers
+    @Test
+    fun anOutboundOfXrayShowsItsServerInEitherFormAndIsSavedInTheOneItsVersionTakes() = runTest {
+        val config = """
+            {
+              "outbounds": [
+                { "protocol": "vless", "tag": "new", "settings": { "address": "203.0.113.7", "port": 443, "id": "rd-test-id" } },
+                { "protocol": "socks", "tag": "old", "settings": { "servers": [ { "address": "2001:db8::7", "port": 1080, "users": [ { "user": "rd", "pass": "rd-test-pass" } ] } ] } },
+                { "protocol": "freedom", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val host = host(conf(xrayFile, "Xray 26.12.22", config))
+        val session = SshHostSession(host, device, linux = true)
+        assertEquals(listOf("203.0.113.7:443", "[2001:db8::7]:1080", ""), session.rows("proxy/xray/outbound").map { it["server"] })
+        session.run(outbounds("xray"), "default", mapOf("number" to "3")).toList()
+        assertEquals(
+            listOf("null", """{"address":"203.0.113.7","port":443,"id":"rd-test-id"}""", """{"address":"2001:db8::7","port":1080,"user":"rd","pass":"rd-test-pass"}"""),
+            written(host).getValue("outbounds").jsonArray.map { "${it.jsonObject["settings"]}" },
+        )
+        val older = host(conf(xrayFile, "Xray 1.8.24", config))
+        SshHostSession(older, device, linux = true).run(outbounds("xray"), "default", mapOf("number" to "3")).toList()
+        assertTrue("servers" in written(older).getValue("outbounds").jsonArray[2].jsonObject.getValue("settings").jsonObject, older.given.single())
     }
 
     @Test

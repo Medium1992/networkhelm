@@ -909,6 +909,8 @@ The shadowsocks inbound from the example of the sing-box package has a password 
 
 **Clients.** The Clients tab of Xray and sing-box makes a client on this host from the link of a server: vless://, vmess://, trojan://, ss://, hy2:// (Xray without Hysteria 2). The client gets a separate file `/etc/networkhelm/<program>/<name>.json` and a separate service `<program>-client-<name>`, so a server of the same program on the host keeps its config. The client takes SOCKS on 127.0.0.1, sing-box also HTTP on the same port. The file goes through the check of the program, the service starts and is set to start at boot.
 
+Xray 26.12.22 no longer reads the `vnext` and `servers` of outbounds, which the app wrote before. Start writes the file of such a client anew, and any change in the tables of Xray does it with the outbounds of `config.json`.
+
 A sing-box client before 1.14.4 does not connect to REALITY servers on Xray 26: it does not send X25519MLKEM768. So for a REALITY link of an Xray server the Clients tab of sing-box refuses on these versions and offers an Xray client.
 
 A file with the comments Xray allows is not JSON for the tables and is edited only in the editor.
