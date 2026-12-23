@@ -872,7 +872,7 @@ The username method checks the password against /etc/shadow, which only root rea
 
 - the settings before the rules: DNS and the size of its cache, the log and the number of its rotations, connections, timeouts, addresses.
 - auth, allow, deny and flush lines together with the services they belong to, in the order of the file and with dragging. 3proxy reads them in order.
-- the users of the users lines. A new password is written as crypt MD5 (CR).
+- the users of the users lines. A new password is written as crypt MD5 (CR). A file of users a line names, as `users $/etc/3proxy/passwd`, stays as it is, and its users are not shown.
 
 3proxy has no file check, so a running 3proxy restarts after a change. If it does not come up, the previous file comes back.
 

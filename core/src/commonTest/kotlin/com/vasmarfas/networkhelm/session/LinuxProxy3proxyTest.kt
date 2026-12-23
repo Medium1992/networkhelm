@@ -60,6 +60,24 @@ class LinuxProxy3proxyTest {
         assertTrue(host.ran.any { it.startsWith("systemctl restart 3proxy") }, "${host.ran}")
     }
 
+    // 3proxy reads the file a word with $ out of quotes names, and neither ' nor \ is a sign of its own to it
+    @Test
+    fun aChangeOfOneUserLeavesTheFileOfUsersAndTheSecretsOfTheOthersAsTheyAre() = runTest {
+        val users = listOf("users \$/etc/3proxy/passwd", "users dave:CL:rd\\test'1 \"eve:CL:rd \"\"test\"\" 2\" frank:NT:rdtest", "users grace:CL:rdtest")
+        val crypt = "\$1\$nhsalt\$rdtestcarol"
+        suspend fun written(change: suspend SshHostSession.(MenuPath) -> Unit): List<String> {
+            val text = (users + "auth strong" + "proxy").joinToString("\n")
+            val host = host("active", "c=\nfor f in" to ok("--nh-3proxy-- active enabled /etc/3proxy.cfg\n--nh-3proxy-conf--\n$text\n"), "cat '/etc/3proxy.cfg'" to ok("$text\n"))
+            val session = SshHostSession(host, device, linux = true)
+            assertEquals(listOf("dave", "eve", "frank", "grace"), session.rows("proxy/3proxy/user").map { it.id })
+            session.change(MenuPath.parse("proxy/3proxy/user"))
+            return host.given.last().lines().filter { it.startsWith("users") }
+        }
+        assertEquals(users.dropLast(1) + "${users.last()} \"carol:CR:$crypt\"", written { add(it, mapOf("name" to "carol", "password" to "rd-test-carol")) })
+        assertEquals(listOf(users[0], users[1].replace("frank:NT:rdtest", "\"frank:CR:$crypt\""), users[2]), written { set(it, "frank", mapOf("password" to "rd-test-new")) })
+        assertEquals(listOf(users[0], users[1].substringBefore(" frank")), written { remove(it, listOf("frank", "grace")) })
+    }
+
     @Test
     fun theCacheOfNamesRotationAndTimeoutsComeAndGoInTheirPlaces() = runTest {
         val host = host()
