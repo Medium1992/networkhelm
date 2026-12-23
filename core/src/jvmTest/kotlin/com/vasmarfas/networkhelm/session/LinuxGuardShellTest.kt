@@ -199,6 +199,33 @@ class LinuxGuardShellTest {
         assertPutBack(host, now) { session.set(ZONES, "public", mapOf("target" to "DROP")) }
     }
 
+    // a rich rule carries no mark, so the NAT of a tunnel goes again by what its service notes, also when the tunnel has other networks by then
+    @Test
+    fun natThroughFirewalldGoesAgainByTheNoteOfItsService() = runTest {
+        val host = firewalld()
+        val nat = LinuxVpnNat(Root(host, null), { setOf("firewall-cmd") }, guard(host))
+        fun kept() = File(host.directory, "etc/firewalld/kept").readLines() - KEPT.toSet()
+        fun rule(family: String, network: String) = "public rich-rule=rule family=$family source address=$network masquerade"
+
+        nat.set("firewalld", "wg.home", listOf("10.9.0.0/24", "fd09::1/64"), emptyList(), on = true)
+        val service = "service/networkhelm-nat-wg_home"
+        assertEquals(
+            listOf(
+                "trusted interface=wg.home", "public service=networkhelm-nat-wg_home", "$service short=networkhelm-nat-wg.home", "$service description=public 10.9.0.0/24 fd09::1/64",
+                rule("ipv4", "10.9.0.0/24"), rule("ipv6", "fd09::1/64"),
+            ),
+            kept(),
+        )
+        nat.set("firewalld", "wg.home", listOf("10.10.0.0/24"), emptyList(), on = true)
+        assertEquals(listOf(rule("ipv4", "10.10.0.0/24")), kept().filter { "rich-rule" in it })
+        nat.set("firewalld", "wg.home", emptyList(), emptyList(), on = false)
+        assertEquals(emptyList(), kept())
+
+        File(host.directory, "etc/firewalld/services").mkdir()
+        File(host.directory, "etc/firewalld/services/networkhelm-nat-wg_home.xml").writeText("<service>\n  <short>networkhelm-nat-wg.home</short>\n  <description>public 10.9.0.0/24</description>\n</service>\n")
+        assertEquals("--nh-nat-- networkhelm-nat-wg.home\n", host.exec(NAT_STATE).output)
+    }
+
     private companion object {
         val TABLE = MenuPath.parse("firewall/firewalld")
         val ZONES = MenuPath.parse("firewall/firewalld/zone")
@@ -216,6 +243,13 @@ class LinuxGuardShellTest {
                     --zone=*) zone=${word#*=} ;;
                     --reload) cp etc/firewalld/kept now ;;
                     --set-target=*) ;;
+                    --service=*) zone=service/${word#*=} ;;
+                    --new-service=*) ;;
+                    --delete-service=*) grep -v "^service/${word#*=} " $list > new; mv new $list ;;
+                    --get-zones) echo drop public trusted ;;
+                    --get-default-zone) echo public ;;
+                    --get-description) sed -n "s|^$zone description=||p" $list ;;
+                    --set-*) echo "$zone $entry" >> $list ;;
                     --list-all-zones) for zone in drop public; do
                         echo "$zone (active)"
                         for kind in interface source service port; do echo "  ${kind}s: $(sed -n "s/^$zone $kind=//p" $list | tr '\n' ' ')"; done

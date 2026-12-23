@@ -52,28 +52,30 @@ internal class LinuxVpnNat(private val root: Root, private val tools: suspend ()
         val mark = "$PORT_MARK-$server"
         when (manager()) {
             UFW -> root.masked(ufwDrop(mark) + ports.joinToString("") { " && ufw allow $it comment $mark" })
-            FIREWALLD -> if (ports.isNotEmpty() || root.exec("firewall-cmd --permanent --info-service=$mark").exitStatus == 0) {
+            FIREWALLD -> if (ports.isNotEmpty() || root.exec("firewall-cmd --permanent --info-service=${service(mark)}").exitStatus == 0) {
                 guard.guarded(FIREWALLD_BACKUP) { root.masked(firewalldDrop(mark) + (if (ports.isEmpty()) "" else "$ZONE && ${firewalldService(mark, ports)}") + "firewall-cmd --reload") }
             }
         }
     }
 
-    // a policy of its own lets the tunnel, put in the trusted zone, out through the zone of the default route with masquerade, and a
-    // service of its own opens the ports there; what was added before goes first. The networks of a server of IPsec go to the trusted
-    // zone as sources, as its clients come in by the interface of the default route. A zone of firewalld cannot ask for IPsec, so a
-    // sealed port is open in the service and a direct rule drops what comes to it in the clear
+    // the tunnel goes to the trusted zone, which lets it out, and the zone of the default route masquerades its networks by rich rules. A
+    // policy would do both, but takes no masquerade from a zone with an interface before firewalld 1.3, none of IPv6 at all and no name
+    // over 18 characters. A service of its own opens the ports and notes the zone and the networks, as a rich rule carries no mark; what
+    // was added before goes first by that note. The networks of a server of IPsec go to the trusted zone as sources, as its clients come
+    // in by the interface of the default route. A zone of firewalld cannot ask for IPsec, so a sealed port is open in the service and a
+    // direct rule drops what comes to it in the clear
     private fun firewalld(tunnel: String, mark: String, networks: List<String>, ports: List<String>, on: Boolean, policy: Boolean, sealed: List<String>): String {
         val face = quote(tunnel)
         val unbind = if (policy) networks.joinToString("") { "firewall-cmd --permanent --zone=trusted --remove-source=$it >/dev/null 2>&1; " } else "firewall-cmd --permanent --zone=trusted --remove-interface=$face >/dev/null 2>&1; "
         val bind = if (policy) networks.joinToString(" && ") { "firewall-cmd --permanent --zone=trusted --add-source=$it" } else "firewall-cmd --permanent --zone=trusted --add-interface=$face"
         val direct = sealed.flatMap { port -> listOf("ipv4", "ipv6").map { "$it filter INPUT 0 -p ${port.substringAfter('/')} --dport ${port.substringBefore('/')} -m policy --dir in --pol none -j DROP" } }
-        val off = "firewall-cmd --permanent --delete-policy=$mark >/dev/null 2>&1; " + firewalldDrop(mark) + unbind +
-            direct.joinToString("") { "firewall-cmd --permanent --direct --remove-rule $it >/dev/null 2>&1; " }
-        val open = ports + sealed
-        val add = "$ZONE && $bind && firewall-cmd --permanent --new-policy=$mark && " +
-            "firewall-cmd --permanent --policy=$mark --add-ingress-zone=trusted && firewall-cmd --permanent --policy=$mark --add-egress-zone=\"\$z\" && " +
-            "firewall-cmd --permanent --policy=$mark --set-target=ACCEPT && firewall-cmd --permanent --policy=$mark --add-masquerade && " +
-            (if (open.isEmpty()) "" else firewalldService(mark, open)) + direct.joinToString("") { "firewall-cmd --permanent --direct --add-rule $it && " }
+        val note = "firewall-cmd --permanent --service=${service(mark)}"
+        val off = "set -- \$($note --get-description 2>/dev/null); z=\$1; while [ \$# -gt 1 ]; do shift; case \$1 in *:*) f=ipv6;; *) f=ipv4;; esac; " +
+            "firewall-cmd --permanent --zone=\"\$z\" --remove-rich-rule=\"rule family=\$f source address=\$1 masquerade\" >/dev/null 2>&1; done; " +
+            firewalldDrop(mark) + unbind + direct.joinToString("") { "firewall-cmd --permanent --direct --remove-rule $it >/dev/null 2>&1; " }
+        val masquerade = networks.joinToString(" ") { "--add-rich-rule=" + quote("rule family=${if (':' in it) "ipv6" else "ipv4"} source address=$it masquerade") }
+        val add = "$ZONE && $bind && ${firewalldService(mark, ports + sealed)}$note --set-short=$mark && $note --set-description=\"\$z ${networks.joinToString(" ")}\" && " +
+            "firewall-cmd --permanent --zone=\"\$z\" $masquerade && " + direct.joinToString("") { "firewall-cmd --permanent --direct --add-rule $it && " }
         return off + (if (on) add else "") + "firewall-cmd --reload"
     }
 }
@@ -84,7 +86,7 @@ private const val PORT_MARK = "networkhelm-port"
 
 // the tunnels whose NAT ufw or firewalld keeps, by the marks of what was added for them
 internal const val NAT_STATE = "grep -ho 'networkhelm-nat-[A-Za-z0-9_=+.-]*' /etc/ufw/before.rules /etc/ufw/before6.rules 2>/dev/null | sed 's/^/--nh-nat-- /'\n" +
-    "for c in /etc/firewalld/policies/networkhelm-nat-*.xml; do [ -f \"\$c\" ] && { c=\${c##*/}; echo \"--nh-nat-- \${c%.xml}\"; }; done"
+    "sed -n 's/.*<short>\\(networkhelm-nat-[^<]*\\)<.*/--nh-nat-- \\1/p' /etc/firewalld/services/networkhelm-nat-*.xml 2>/dev/null"
 
 private const val UFW = "ufw"
 private const val FIREWALLD = "firewalld"
@@ -99,13 +101,16 @@ private const val ZONE = "z=\$(firewall-cmd --get-zone-of-interface=\"\$(ip rout
 private fun ufwDrop(mark: String) =
     "for n in \$(ufw status numbered | sed -n 's/^\\[ *\\([0-9]*\\)\\].*# $mark *\$/\\1/p' | sort -rn); do ufw --force delete \$n >/dev/null || exit 1; done"
 
+// firewalld takes letters, digits, - and _ in the name of a service, and a tunnel may have more
+private fun service(mark: String) = mark.replace(Regex("[^A-Za-z0-9_-]"), "_")
+
 // a service of firewalld out of every zone and gone
-private fun firewalldDrop(mark: String) = "for z in \$(firewall-cmd --permanent --get-zones); do firewall-cmd --permanent --zone=\$z --remove-service=$mark >/dev/null 2>&1; done; " +
-    "firewall-cmd --permanent --delete-service=$mark >/dev/null 2>&1; "
+private fun firewalldDrop(mark: String) = "for z in \$(firewall-cmd --permanent --get-zones); do firewall-cmd --permanent --zone=\$z --remove-service=${service(mark)} >/dev/null 2>&1; done; " +
+    "firewall-cmd --permanent --delete-service=${service(mark)} >/dev/null 2>&1; "
 
 // a service of firewalld with the ports given, put in the zone $z
-private fun firewalldService(mark: String, ports: List<String>) = "firewall-cmd --permanent --new-service=$mark && " +
-    ports.joinToString("") { "firewall-cmd --permanent --service=$mark --add-port=$it && " } + "firewall-cmd --permanent --zone=\"\$z\" --add-service=$mark && "
+private fun firewalldService(mark: String, ports: List<String>) = "firewall-cmd --permanent --new-service=${service(mark)} && " +
+    ports.joinToString("") { "firewall-cmd --permanent --service=${service(mark)} --add-port=$it && " } + "firewall-cmd --permanent --zone=\"\$z\" --add-service=${service(mark)} && "
 
 // the nat table of ufw for one tunnel, a block of its own before the filter table of before.rules as the guide of ufw puts it; no
 // networks take the block out. What clients of IPsec send back into a tunnel of IPsec keeps its address

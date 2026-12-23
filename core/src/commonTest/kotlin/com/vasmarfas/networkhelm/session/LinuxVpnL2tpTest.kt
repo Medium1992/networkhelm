@@ -265,13 +265,13 @@ class LinuxVpnL2tpTest {
 
         val host = host(
             made, "xl2tpd\nswanctl\nsystemctl\nfirewall-cmd\n", "firewall-cmd --state" to ok("running\n"), "f=/etc/sysctl.d" to ok(),
-            "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"), "firewall-cmd --permanent" to ok(), "kill" to ok(),
+            "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"), "set -- \$(firewall-cmd --permanent" to ok(), "kill" to ok(),
         )
         SshHostSession(host, device, linux = true).set(l2tp, "l2tp", mapOf("nat" to "yes"))
-        val firewall = host.ran.single { it.startsWith("firewall-cmd --permanent --delete-policy=networkhelm-nat-l2tp") }
+        val firewall = host.ran.single { it.startsWith("set -- \$(firewall-cmd --permanent --service=networkhelm-nat-l2tp --get-description") }
         assertTrue(
             listOf(
-                "--zone=trusted --add-source=10.20.30.0/24", "--service=networkhelm-nat-l2tp --add-port=4500/udp", "--service=networkhelm-nat-l2tp --add-port=1701/udp",
+                "--zone=trusted --add-source=10.20.30.0/24", "--zone=\"\$z\" --add-rich-rule='rule family=ipv4 source address=10.20.30.0/24 masquerade'", "--service=networkhelm-nat-l2tp --add-port=4500/udp", "--service=networkhelm-nat-l2tp --add-port=1701/udp",
                 "--direct --add-rule ipv4 filter INPUT 0 -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
                 "--direct --remove-rule ipv6 filter INPUT 0 -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
             ).all { it in firewall },
