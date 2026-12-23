@@ -117,4 +117,26 @@ internal val UFW_BACKUP = LinuxGuard.Backup(
     "cp -a /etc/ufw \"\$B/ufw\" && cp -a /etc/default/ufw \"\$B/default\"",
     "rm -rf /etc/ufw && cp -a \"\$1/ufw\" /etc/ufw && cp -a \"\$1/default\" /etc/default/ufw && if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw reload; else ufw disable; fi",
 )
-internal val FIREWALLD_BACKUP = LinuxGuard.Backup("firewall", "cp -a /etc/firewalld \"\$B/firewalld\"", "rm -rf /etc/firewalld && cp -a \"\$1/firewalld\" /etc/firewalld && firewall-cmd --reload")
+
+// a reload puts the files of firewalld into force and forgets what only ran, as a port opened until a reboot. What ran without being kept is
+// added again then, and what was kept and did not run is taken out
+internal val FIREWALLD_BACKUP = LinuxGuard.Backup(
+    "firewall",
+    $$"""cp -a /etc/firewalld "$B/firewalld" && firewall-cmd --list-all-zones > "$B/now" && firewall-cmd --permanent --list-all-zones > "$B/kept"""",
+    $$"""
+        rm -rf /etc/firewalld && cp -a "$1/firewalld" /etc/firewalld && firewall-cmd --reload && {
+        for list in now kept; do awk '
+            /^[^ \t]/ { zone = $1; next }
+            /^\t/ { print zone "|" kind "|" substr($0, 2); next }
+            { kind = substr($0, 3, index($0, ":") - 3); sub(/s$/, "", kind); sub(" ", "-", kind) }
+            kind == "masquerade" && $2 == "yes" { print zone "|" kind "|" }
+            kind ~ /^(interface|source|service|port|protocol|forward-port|source-port|icmp-block)$/ { for (i = 2; i <= NF; i++) print zone "|" kind "|" $i }
+        ' "$1/$list" > "$1/$list.entries"; done
+        differ() { grep -vxF -f "$1" "$2" | { failed=0; while IFS="|" read -r zone kind value; do
+            verb=$3; [ "$verb $kind" = "add interface" ] && verb=change
+            firewall-cmd --zone="$zone" "--$verb-$kind${value:+=$value}" || failed=1
+        done; [ $failed = 0 ]; }; }
+        differ "$1/now.entries" "$1/kept.entries" remove; removed=$?
+        differ "$1/kept.entries" "$1/now.entries" add && [ $removed = 0 ]; }
+    """.trimIndent(),
+)

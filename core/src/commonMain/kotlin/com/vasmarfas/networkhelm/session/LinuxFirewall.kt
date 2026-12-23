@@ -262,8 +262,9 @@ internal class LinuxFirewall(
 
     private suspend fun addFirewalld(values: Map<String, String>): String {
         val line = firewalldAdding(values)
-        guard.guarded(FIREWALLD_BACKUP) { root.output(line) }
-        return listOf("zone", "kind", "value").joinToString("|") { values[it].orEmpty() }
+        val id = listOf("zone", "kind", "value").joinToString("|") { values[it].orEmpty() }
+        guard.guarded(firewalldBackup(listOf(id), added = true)) { root.output(line) }
+        return id
     }
 
     private fun firewalldAdding(values: Map<String, String>): String {
@@ -275,7 +276,28 @@ internal class LinuxFirewall(
     }
 
     private suspend fun removeFirewalld(ids: List<String>) {
-        guardedSteps(FIREWALLD_BACKUP, ids.map(::firewalldRemoval))
+        guardedSteps(firewalldBackup(ids, added = false), ids.map(::firewalldRemoval))
+    }
+
+    // what a change of entries puts back: each goes where it was, in what runs, in what is kept or in both. A reload of the files would drop
+    // all that only runs, as a port opened until a reboot or the bans of fail2ban, and leave an interface of NetworkManager, which keeps the
+    // zone in its own profile, where the change moved it. A value firewalld does not take fails here, before anything has changed
+    private fun firewalldBackup(ids: List<String>, added: Boolean): LinuxGuard.Backup {
+        val steps = ids.flatMapIndexed { index, id ->
+            val (zone, kind, value) = firewalldEntry(id)
+            fun option(verb: String) = quote(if (value.isEmpty()) "--$verb-$kind" else "--$verb-$kind=$value")
+            listOf("" to "now", " --permanent" to "kept").map { (way, name) ->
+                val tool = "firewall-cmd$way"
+                if (kind == "interface") {
+                    "{ $tool ${quote("--get-zone-of-interface=$value")} > \"\$B/$name$index\" 2>/dev/null || [ \$? = 2 ]; }" to
+                        "if [ -s \"\$1/$name$index\" ]; then $tool --zone=\"\$(cat \"\$1/$name$index\")\" ${option("change")}; else $tool --zone=$zone ${option("remove")}; fi"
+                } else {
+                    "{ $tool --zone=$zone ${option("query")} >/dev/null && touch \"\$B/$name$index\" || [ \$? = 1 ]; }" to
+                        "if [ ${if (added) "! " else ""}-e \"\$1/$name$index\" ]; then $tool --zone=$zone ${option(if (added) "remove" else "add")}; fi"
+                }
+            }
+        }
+        return LinuxGuard.Backup("firewall", steps.joinToString(" && ") { it.first }, steps.joinToString(" && ") { it.second })
     }
 
     private fun firewalldRemoval(id: String): String {
@@ -318,7 +340,9 @@ internal class LinuxFirewall(
 
     private suspend fun setZone(id: String?, changes: Map<String, String?>) {
         val steps = zoneSteps(id.orEmpty(), changes)
-        if (steps.isNotEmpty()) guardedSteps(FIREWALLD_BACKUP, steps)
+        if (steps.isEmpty()) return
+        val reloads = !changes["target"].isNullOrEmpty()
+        guardedSteps(if (reloads) FIREWALLD_BACKUP else firewalldBackup(listOf("$id|masquerade|"), added = changes["masquerade"] in ValueType.Flag.on), steps)
     }
 
     private fun zoneSteps(id: String, changes: Map<String, String?>): List<String> {
@@ -335,7 +359,8 @@ internal class LinuxFirewall(
 
     private suspend fun setDefaultZone(command: String, arguments: Map<String, String>): List<Item> {
         val zone = arguments["number"].orEmpty().also { require(NAME.matches(it), "zone", it) }
-        guard.guarded(FIREWALLD_BACKUP) { root.output("firewall-cmd --set-default-zone=$zone") }
+        val backup = LinuxGuard.Backup("firewall", "firewall-cmd --get-default-zone > \"\$B/zone\"", "firewall-cmd --set-default-zone=\"\$(cat \"\$1/zone\")\"")
+        guard.guarded(backup) { root.output("firewall-cmd --set-default-zone=$zone") }
         return emptyList()
     }
 

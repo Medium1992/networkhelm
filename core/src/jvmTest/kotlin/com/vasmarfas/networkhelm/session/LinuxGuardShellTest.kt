@@ -156,7 +156,83 @@ class LinuxGuardShellTest {
         }
     }
 
+    private fun firewalld(vararg now: String) = Host("30").apply {
+        script("firewall-cmd", FIREWALLD)
+        File(directory, "etc/firewalld").mkdirs()
+        for ((list, entries) in listOf("now" to now.asList(), "etc/firewalld/kept" to KEPT)) File(directory, list).writeText(entries.joinToString("") { "$it\n" })
+    }
+
+    private suspend fun assertPutBack(host: Host, now: List<String>, change: suspend () -> Unit) {
+        val told = assertFailsWith<DeviceException> { change() }.message.orEmpty()
+        assertTrue("no new SSH session" in told, told)
+        for ((list, entries) in listOf("now" to now, "etc/firewalld/kept" to KEPT)) assertEquals(entries.sorted(), File(host.directory, list).readLines().sorted(), list)
+        assertTrue(host.kept().isEmpty(), "${host.kept()}")
+    }
+
+    // a reload would drop what only runs, and NetworkManager would give its interface back to the zone the change wrote into its profile
+    @Test
+    fun anEntryOfFirewalldGoesBackWhereItWasWithoutAReload() = runTest {
+        val now = listOf("public interface=eth0", "public port=2222/tcp", "public port=80/tcp")
+        val host = firewalld(*now.toTypedArray())
+        val session = refused(host)
+        assertPutBack(host, now) { session.add(TABLE, mapOf("zone" to "drop", "kind" to "interface", "value" to "eth0")) }
+        assertPutBack(host, now) { session.add(TABLE, mapOf("zone" to "public", "kind" to "port", "value" to "8080/tcp")) }
+        assertPutBack(host, now) { session.add(TABLE, mapOf("zone" to "public", "kind" to "port", "value" to "2222/tcp")) }
+        assertPutBack(host, now) { session.remove(TABLE, listOf("public|interface|eth0", "public|port|2222/tcp", "public|port|80/tcp")) }
+        assertPutBack(host, now) { session.set(ZONES, "public", mapOf("masquerade" to "yes")) }
+
+        val calls = File(host.directory, "calls").readLines()
+        assertTrue("--reload" !in calls, "$calls")
+        assertEquals("Error: INVALID_PORT: 99999", assertFailsWith<DeviceException> { session.add(TABLE, mapOf("zone" to "public", "kind" to "port", "value" to "99999/tcp")) }.message)
+        assertEquals(listOf("--zone=public --query-port=99999/tcp"), File(host.directory, "calls").readLines().drop(calls.size))
+    }
+
+    @Test
+    fun whatOnlyRanInFirewalldRunsAgainAfterAReloadThatIsTakenBack() = runTest {
+        val now = listOf(
+            "public interface=eth0", "public service=ssh", "public port=2222/tcp", "public masquerade", "public forward-port=port=80:proto=tcp:toport=8080:toaddr=",
+            "public rich-rule=rule family=\"ipv4\" source address=\"192.0.2.7\" reject", "drop source=198.51.100.0/24",
+        )
+        val host = firewalld(*now.toTypedArray())
+        val session = refused(host)
+        assertPutBack(host, now) { session.run(TABLE, "reload", emptyMap()).collect {} }
+        assertPutBack(host, now) { session.set(ZONES, "public", mapOf("target" to "DROP")) }
+    }
+
     private companion object {
+        val TABLE = MenuPath.parse("firewall/firewalld")
+        val ZONES = MenuPath.parse("firewall/firewalld/zone")
+        val KEPT = listOf("public port=80/tcp", "public service=ssh")
+
+        // firewall-cmd with an entry a line, those that run in the file now and those that are kept in the file kept
+        val FIREWALLD = $$"""
+            echo "$*" >> calls
+            tab=$(printf '\t')
+            list=now
+            for word; do
+                entry=${word#--*-}
+                case $word in
+                    --permanent) list=etc/firewalld/kept ;;
+                    --zone=*) zone=${word#*=} ;;
+                    --reload) cp etc/firewalld/kept now ;;
+                    --set-target=*) ;;
+                    --list-all-zones) for zone in drop public; do
+                        echo "$zone (active)"
+                        for kind in interface source service port; do echo "  ${kind}s: $(sed -n "s/^$zone $kind=//p" $list | tr '\n' ' ')"; done
+                        if grep -qx "$zone masquerade" $list; then echo "  masquerade: yes"; else echo "  masquerade: no"; fi
+                        echo "  forward-ports: "; sed -n "s/^$zone forward-port=/$tab/p" $list
+                        echo "  rich rules: "; sed -n "s/^$zone rich-rule=/$tab/p" $list
+                        echo
+                    done ;;
+                    --get-zone-of-interface=*) grep " interface=${word#*=}$" $list | cut -d ' ' -f 1 | grep . || { echo "no zone" >&2; exit 2; } ;;
+                    *=99999/tcp) echo "Error: INVALID_PORT: 99999" >&2; exit 102 ;;
+                    --query-*) grep -qxF "$zone $entry" $list ;;
+                    --add-*) grep -qxF "$zone $entry" $list || echo "$zone $entry" >> $list ;;
+                    --change-*) grep -v " $entry$" $list > new; echo "$zone $entry" >> new; mv new $list ;;
+                    --remove-*) grep -vxF "$zone $entry" $list > new; mv new $list ;;
+                esac
+            done
+        """.trimIndent()
         const val OLD = "[Interface]\nListenPort = 51820\n"
         const val NEW = "[Interface]\nListenPort = 51821\n"
     }

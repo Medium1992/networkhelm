@@ -582,7 +582,7 @@ On Debian and Ubuntu a login outside the `adm` and `systemd-journal` groups sees
 The window shows what manages the rules of the host and has a tab for each tool it finds.
 
 - ufw: rules with numbers as `ufw delete` counts them, and whether ufw is on. A new rule sets action, direction, protocol, ports, addresses, interface and comment. The settings have on or off, default policies and logging. ufw is not turned on without a rule for the port of the session: it would keep the running session and refuse the next login.
-- firewalld: services, ports, protocols, sources, interfaces, port forwards and rich rules of each zone. They are added and removed at once in the running and the permanent configuration. There are also zones with target and masquerade, "Make Default", "Reload" and "Keep Runtime as Permanent".
+- firewalld: services, ports, protocols, sources, interfaces, port forwards and rich rules of each zone. They are added and removed at once in the running and the permanent configuration. There are also zones with target and masquerade, "Make Default", "Reload" and "Keep Runtime as Permanent". "Reload" and a new target make firewalld read its files again, and what was only in the running configuration goes then.
 - nftables: rules with handles and counters, added to a chain of a table and removed by handle. Chains with hook, priority and policy. The tables that iptables made (Docker and fail2ban work through it too) are shown and not edited here: iptables could not read them after that, and their rules are changed on the iptables tab.
 - nftables sets: the sets of a table with type, flags, timeout and elements. A set is created and removed, and its form adds and deletes elements: nft changes no type, flags or timeout of a set in place.
 - iptables and ip6tables: the rules of each table and chain in the order the kernel checks them. They are added at the end or at a given position. Chains with policies and counters.
@@ -610,7 +610,7 @@ ipset sets go to `/etc/iptables/ipsets` on Debian and Ubuntu (loaded by ipset-pe
 
 A firewall change can cut the session. The guard protects against that. The same guard stands behind the risky VPN and Docker changes described below.
 
-1. Before the change the host saves what the change touches (iptables-save, the tables of nftables, ipset save, a copy of /etc/ufw with the default policies or of /etc/firewalld) and starts a job that puts it back in 60 seconds. A change of many ufw or firewalld rules has more time, and the restart of Docker has three minutes.
+1. Before the change the host saves what the change touches (iptables-save, the tables of nftables, ipset save, the entry of firewalld, a copy of /etc/ufw with the default policies or of /etc/firewalld) and starts a job that puts it back in 60 seconds. A change of many ufw or firewalld rules has more time, and the restart of Docker has three minutes.
 2. After the change the program runs a command over the same connection. If the host answers within 10 seconds, the job is removed.
 3. Before the first firewall change the program logs in to the host once more with the same address and credentials. If that login works, it repeats it after each change: this catches a rule that keeps the running session but refuses new logins.
 
