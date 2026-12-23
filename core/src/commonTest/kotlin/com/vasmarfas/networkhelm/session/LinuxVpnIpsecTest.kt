@@ -220,6 +220,15 @@ class LinuxVpnIpsecTest {
         assertTrue(listOf(taken, bare).all { tried -> tried.ran.none { it.startsWith("umask 077; command -v pki") } })
     }
 
+    // a client behind no NAT sends ESP past UDP 4500, and with the ports alone open it was connected while nothing it sent came in
+    @Test
+    fun aServerBehindUfwLetsEspInBesideItsPorts() = runTest {
+        val host = host(false, "for t in" to ok("swanctl\nsystemctl\nufw\n"), "LC_ALL=C ufw status" to ok("Status: active\n"), "for n in" to ok())
+        SshHostSession(host, device, linux = true).add(ipsec, mapOf("name" to "rw", "server-id" to "vpn.example.net"))
+        val mark = "comment networkhelm-port-ipsec-rw"
+        assertTrue(host.ran.last().endsWith(" && ufw allow 500/udp $mark && ufw allow 4500/udp $mark && ufw allow proto esp from any to any $mark"), host.ran.last())
+    }
+
     // charon of the lab ran from before libcharon-extauth-plugins came, and answered EAP_FAILURE until it started again
     @Test
     fun charonWithoutEapMschapv2StartsAgainAndSaysWhatItLacksIfItStillDoes() = runTest {

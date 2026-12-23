@@ -716,7 +716,7 @@ IPsec shows the connections from the `/etc/swanctl` files and creates IKEv2 serv
 - Connections not made here are shown and stay as they are.
 - "Start at Boot" is the start at boot of the strongSwan service, one for all connections.
 - Users shows for each user an Apple profile (`.mobileconfig` with the CA), an Android profile for the strongSwan app (`.sswan`) and a PowerShell script for Windows.
-- NAT for the pool goes by the IPsec policy, UDP 500 and 4500 are opened.
+- NAT for the pool goes by the IPsec policy, UDP 500, UDP 4500 and ESP are opened.
 - The Clients tab connects the host to someone else's server with EAP or a preshared key, with the CA of the server and the networks that go through the tunnel.
 
 Libreswan shows the conns from `/etc/ipsec.conf` and `/etc/ipsec.d`, but creates and edits only its own: one per file in `/etc/ipsec.d`, the preshared key in a separate secrets file. pluto exits with code 0 even for a conn it cannot accept. So a new file stays only if `ipsec addconn` reported no error.

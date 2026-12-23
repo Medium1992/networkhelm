@@ -233,11 +233,11 @@ class LinuxGuardShellTest {
         fun kept() = File(host.directory, "etc/firewalld/kept").readLines() - KEPT.toSet()
         fun rule(family: String, network: String) = "public rich-rule=rule family=$family source address=$network masquerade"
 
-        nat.set("firewalld", "wg.home", listOf("10.9.0.0/24", "fd09::1/64"), emptyList(), on = true)
+        nat.set("firewalld", "wg.home", listOf("10.9.0.0/24", "fd09::1/64"), listOf("500/udp", "esp"), on = true)
         val service = "service/networkhelm-nat-wg_home"
         assertEquals(
             listOf(
-                "trusted interface=wg.home", "public service=networkhelm-nat-wg_home", "$service short=networkhelm-nat-wg.home", "$service description=public 10.9.0.0/24 fd09::1/64",
+                "trusted interface=wg.home", "$service port=500/udp", "$service protocol=esp", "public service=networkhelm-nat-wg_home", "$service short=networkhelm-nat-wg.home", "$service description=public 10.9.0.0/24 fd09::1/64",
                 rule("ipv4", "10.9.0.0/24"), rule("ipv6", "fd09::1/64"),
             ),
             kept(),

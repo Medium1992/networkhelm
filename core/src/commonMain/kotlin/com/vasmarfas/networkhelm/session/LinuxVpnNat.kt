@@ -25,9 +25,10 @@ internal class LinuxVpnNat(private val root: Root, private val tools: suspend ()
         )
     }
 
-    // ports as 51820/udp; no networks take the NAT of the tunnel away. A server of IPsec has no interface: its rules go by the networks
-    // of its clients and the policy of IPsec, and firewalld needs the networks to let them go again. A sealed port takes only what came
-    // through IPsec, as UDP 1701 of L2TP, which in the clear would give the logins of its users to anyone
+    // ports as 51820/udp or a protocol without them as esp; no networks take the NAT of the tunnel away. A server of IPsec has no
+    // interface: its rules go by the networks of its clients and the policy of IPsec, and firewalld needs the networks to let them go
+    // again. A sealed port takes only what came through IPsec, as UDP 1701 of L2TP, which in the clear would give the logins of its users
+    // to anyone
     suspend fun set(manager: String, tunnel: String, networks: List<String>, ports: List<String>, on: Boolean, policy: Boolean = false, sealed: List<String> = emptyList()) {
         val mark = "$NAT_MARK-$tunnel"
         if (manager == FIREWALLD) {
@@ -49,7 +50,7 @@ internal class LinuxVpnNat(private val root: Root, private val tools: suspend ()
         guard.guarded(LinuxGuard.Backup("firewall", UFW_BACKUP.save, stale + UFW_BACKUP.restore)) {
             for ((file, edited) in edits) root.masked("cp -p $file $file.networkhelm-new && cat > $file.networkhelm-new && mv -f $file.networkhelm-new $file", edited)
             val route = if (policy) networks.joinToString("") { " && ufw route allow from $it comment $mark" } else " && ufw route allow in on ${quote(tunnel)} comment $mark"
-            root.masked(ufwDrop(mark) + (if (on) route + ports.joinToString("") { " && ufw allow $it comment $mark" } else "") + " && { ${stale}ufw reload; }")
+            root.masked(ufwDrop(mark) + (if (on) route + ufwAllow(mark, ports) else "") + " && { ${stale}ufw reload; }")
         }
     }
 
@@ -58,7 +59,7 @@ internal class LinuxVpnNat(private val root: Root, private val tools: suspend ()
     suspend fun open(server: String, ports: List<String>) {
         val mark = "$PORT_MARK-$server"
         when (manager()) {
-            UFW -> root.masked(ufwDrop(mark) + ports.joinToString("") { " && ufw allow $it comment $mark" })
+            UFW -> root.masked(ufwDrop(mark) + ufwAllow(mark, ports))
             FIREWALLD -> if (ports.isNotEmpty() || root.exec("firewall-cmd --permanent --info-service=${service(mark)}").exitStatus == 0) {
                 guard.guarded(FIREWALLD_BACKUP) { root.masked(firewalldDrop(mark) + (if (ports.isEmpty()) "" else "$ZONE && ${firewalldService(mark, ports)}") + "firewall-cmd --reload") }
             }
@@ -108,6 +109,8 @@ private const val ZONE = "z=\$(firewall-cmd --get-zone-of-interface=\"\$(ip rout
 private fun ufwDrop(mark: String) =
     "for n in \$(ufw status numbered | sed -n 's/^\\[ *\\([0-9]*\\)\\].*# $mark *\$/\\1/p' | sort -rn); do ufw --force delete \$n >/dev/null || exit 1; done"
 
+private fun ufwAllow(mark: String, ports: List<String>) = ports.joinToString("") { " && ufw allow ${if ('/' in it) it else "proto $it from any to any"} comment $mark" }
+
 // firewalld takes letters, digits, - and _ in the name of a service, and a tunnel may have more
 private fun service(mark: String) = mark.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
@@ -117,7 +120,7 @@ private fun firewalldDrop(mark: String) = "for z in \$(firewall-cmd --permanent 
 
 // a service of firewalld with the ports given, put in the zone $z
 private fun firewalldService(mark: String, ports: List<String>) = "firewall-cmd --permanent --new-service=${service(mark)} && " +
-    ports.joinToString("") { "firewall-cmd --permanent --service=${service(mark)} --add-port=$it && " } + "firewall-cmd --permanent --zone=\"\$z\" --add-service=${service(mark)} && "
+    ports.joinToString("") { "firewall-cmd --permanent --service=${service(mark)} --add-${if ('/' in it) "port" else "protocol"}=$it && " } + "firewall-cmd --permanent --zone=\"\$z\" --add-service=${service(mark)} && "
 
 // the nat table of ufw for one tunnel, a block of its own before the filter table of before.rules as the guide of ufw puts it; no
 // networks take the block out. What clients of IPsec send back into a tunnel of IPsec keeps its address

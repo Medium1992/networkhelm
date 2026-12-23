@@ -900,7 +900,8 @@ private val LIST = Regex("[,;\\s]+")
 private val UNIQUE = Regex("uniqueid=(\\d+)")
 private val EAP_PLUGINS = setOf("eap-identity", "eap-mschapv2")
 private val UNIT = Regex("strongswan(-swanctl)?\\.service")
-private val IKE_PORTS = listOf("500/udp", "4500/udp")
+// a client goes by UDP 4500 only from behind NAT, and any other sends its ESP as it is
+internal val IKE_PORTS = listOf("500/udp", "4500/udp", "esp")
 private const val SA_EVENT = "list-sa event {"
 
 // a name of a user that every server of the VPN takes, as the window of users checks it
