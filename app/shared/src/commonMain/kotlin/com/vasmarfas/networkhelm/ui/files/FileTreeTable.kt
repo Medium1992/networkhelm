@@ -75,6 +75,7 @@ import com.vasmarfas.networkhelm.routeros.schema.label
 import com.vasmarfas.networkhelm.ui.kit.ListScrollBar
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.MenuPanel
+import com.vasmarfas.networkhelm.ui.kit.StayAtTop
 import com.vasmarfas.networkhelm.ui.kit.arrow
 import com.vasmarfas.networkhelm.ui.kit.touchTarget
 import com.vasmarfas.networkhelm.ui.table.RowTone
@@ -120,6 +121,7 @@ internal fun TreeTable(
     var menuAt by remember { mutableStateOf<Offset?>(null) }
     val currentRows by rememberUpdatedState(rows)
     val order = remember(rows) { rows.map { it.entry.path } }
+    StayAtTop(list, order.firstOrNull())
     val currentOrder by rememberUpdatedState(order)
     val toggle by rememberUpdatedState(onToggle)
     val open by rememberUpdatedState(onOpen)

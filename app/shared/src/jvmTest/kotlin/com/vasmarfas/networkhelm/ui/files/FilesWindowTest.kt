@@ -8,6 +8,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.doubleClick
@@ -302,6 +303,15 @@ class FilesWindowTest {
         val laidOut = onAllNodes(SemanticsMatcher("a row of the tree") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("row-") == true }).fetchSemanticsNodes().size
         assertTrue(laidOut in 10..60, "$laidOut rows are laid out")
         waitUntil(timeoutMillis = 5_000) { shown("600 items") }
+    }
+
+    @Test
+    fun aListAtItsTopShowsTheNewFirstFilesAfterASort() = runDesktopComposeUiTest(1100, 700) {
+        val many = List(100) { Item("*${it + 1}", mapOf("name" to "log-%03d.txt".format(it), "type" to ".txt file", "size" to "${100 - it}")) }
+        window(FakeRouter(mapOf("file" to many), ssh = Ssh(Sftp())), "log-000.txt")
+        onNodeWithText("Size").performClick()
+        waitForIdle()
+        onNodeWithTag("row-log-099.txt").assertIsDisplayed()
     }
 
     @Test

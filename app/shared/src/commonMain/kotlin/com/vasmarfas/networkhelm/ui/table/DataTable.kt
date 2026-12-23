@@ -114,6 +114,7 @@ import com.vasmarfas.networkhelm.ui.kit.HorizontalScrollBar
 import com.vasmarfas.networkhelm.ui.kit.ListScrollBar
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.MenuPanel
+import com.vasmarfas.networkhelm.ui.kit.StayAtTop
 import com.vasmarfas.networkhelm.ui.kit.arrow
 import com.vasmarfas.networkhelm.ui.kit.dense
 import com.vasmarfas.networkhelm.ui.kit.hand
@@ -328,6 +329,7 @@ fun <T, K : Any> DataTable(
     }
     val mark = SpanStyle(background = palette.warning.copy(alpha = 0.35f))
     val list = rememberLazyListState()
+    StayAtTop(list, rowKeys.firstOrNull())
     var dragY by remember { mutableStateOf<Float?>(null) }
     val dropAt by remember { derivedStateOf { dragY?.let { gap(list, it) } } }
     var menuAt by remember { mutableStateOf<Offset?>(null) }
