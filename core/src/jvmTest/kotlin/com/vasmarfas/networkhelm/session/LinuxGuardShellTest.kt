@@ -1,6 +1,9 @@
 package com.vasmarfas.networkhelm.session
 
 import com.vasmarfas.networkhelm.model.DeviceException
+import com.vasmarfas.networkhelm.model.DeviceInfo
+import com.vasmarfas.networkhelm.model.MenuPath
+import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.ssh.ExecResult
 import com.vasmarfas.networkhelm.ssh.SftpClient
 import com.vasmarfas.networkhelm.ssh.ShellChannel
@@ -67,6 +70,12 @@ class LinuxGuardShellTest {
 
     private fun guard(host: Host, login: (suspend () -> Unit)? = null) = LinuxGuard(host, Root(host, null), login)
 
+    // the host lets a new login in before the first change and none after it
+    private fun refused(host: Host): SshHostSession {
+        var logins = 0
+        return SshHostSession(host, DeviceInfo(Platform.Ssh, "rd-test", "Linux 6.8.4", "x86_64", "", emptySet(), setOf("read", "write")), linux = true) { if (++logins > 1) error("refused") }
+    }
+
     @Test
     fun aChangeThatFailsAfterTheGuardPutTheFileBackLeavesTheFile() = runTest {
         val host = Host("0.1")
@@ -116,6 +125,17 @@ class LinuxGuardShellTest {
         assertFailsWith<DeviceException> { guard(host).guarded(LinuxGuard.Backup("vpn", "cp -p missing.conf \"\$B/0\"", "true")) { host.conf.delete() } }
         assertTrue(host.conf.exists())
         assertFalse(host.kept().isNotEmpty(), "${host.kept()}")
+    }
+
+    // iptables-save names only the tables in use, and iptables-restore leaves the others as they are
+    @Test
+    fun aRuleInATableTheHostDidNotHaveYetGoesAsWell() = runTest {
+        val host = Host("30")
+        val rules = "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n"
+        for ((name, script) in listOf("iptables-save" to "cat rules", "iptables-restore" to "cat > restored", "iptables" to "true")) host.script(name, script)
+        File(host.directory, "rules").writeText(rules)
+        assertFailsWith<DeviceException> { refused(host).add(MenuPath.parse("firewall/iptables"), mapOf("table" to "mangle", "chain" to "PREROUTING", "rule" to "-p tcp --dport 22 -j DROP")) }
+        assertEquals("$rules*mangle\nCOMMIT\n", File(host.directory, "restored").readText())
     }
 
     // ufw that is on stays as it runs after enable, and its default policies have a file of their own

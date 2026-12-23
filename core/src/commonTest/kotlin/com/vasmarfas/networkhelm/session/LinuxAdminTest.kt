@@ -363,7 +363,7 @@ class LinuxAdminTest {
         assertEquals(listOf("filter/INPUT/-s 192.0.2.0/24 -j DROP", "filter/INPUT/-i lo -j ACCEPT", "filter/INPUT/-s 192.0.2.0/24 -j DROP#2"), session.rows("firewall/iptables").map { it.id })
         session.add(MenuPath.parse("firewall/iptables"), mapOf("table" to "filter", "chain" to "INPUT", "rule" to "-p tcp --dport 22 -m comment --comment \"rd ssh\" -j ACCEPT", "position" to "1"))
         val guard = host.ran.single { it.startsWith("B=") }
-        assertTrue("iptables-save > \"\$B/rules\"" in guard && "sleep 60; { rm \"\$1/armed\" && { iptables-restore < \"\$1/rules\"; }" in guard, guard)
+        assertTrue("iptables-save > \"\$B/rules\" && { grep -qx '\\*filter' " in guard && "sleep 60; { rm \"\$1/armed\" && { iptables-restore < \"\$1/rules\"; }" in guard, guard)
         val change = host.ran.indexOfFirst { it.startsWith("iptables -w") }
         assertEquals("iptables -w -t filter -I INPUT 1 '-p' 'tcp' '--dport' '22' '-m' 'comment' '--comment' 'rd ssh' '-j' 'ACCEPT'", host.ran[change])
         assertEquals("kill 4242; rm '/tmp/networkhelm-firewall.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-firewall.Ab12Cd'", host.ran.last())

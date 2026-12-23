@@ -490,7 +490,7 @@ internal class LinuxFirewall(
 
     private suspend fun addRule(family: Family, values: Map<String, String>): String {
         val line = ruleAdding(family, values)
-        guard.guarded(backup(family)) { root.output(line) }
+        guard.guarded(backup(family, values["table"].orEmpty().ifEmpty { "filter" })) { root.output(line) }
         return ""
     }
 
@@ -516,7 +516,7 @@ internal class LinuxFirewall(
     private suspend fun changeRule(family: Family, id: String?, changes: Map<String, String?>) {
         val old = iptables(family).second.found(family.tool, id)
         val line = ruleChange(family, old, changes).ifEmpty { return }
-        guard.guarded(backup(family)) { root.output(line) }
+        guard.guarded(backup(family, changes["table"])) { root.output(line) }
     }
 
     private fun ruleChange(family: Family, old: Item, changes: Map<String, String?>): String {
@@ -595,7 +595,11 @@ internal class LinuxFirewall(
         return emptyList()
     }
 
-    private fun backup(family: Family) = LinuxGuard.Backup("firewall", "${family.tool}-save > \"\$B/rules\"", "${family.tool}-restore < \"\$1/rules\"")
+    // iptables-save leaves out a table nothing has used yet, and what the change puts there would stay: an empty one in the copy takes it out
+    private fun backup(family: Family, table: String? = null): LinuxGuard.Backup {
+        val empty = if (table.isNullOrEmpty()) "" else " && { grep -qx '\\*$table' \"\$B/rules\" || printf '*$table\\nCOMMIT\\n' >> \"\$B/rules\"; }"
+        return LinuxGuard.Backup("firewall", "${family.tool}-save > \"\$B/rules\"$empty", "${family.tool}-restore < \"\$1/rules\"")
+    }
 
     private suspend fun ipsets() = parseIpsetSave(root.output("ipset save"))
 
