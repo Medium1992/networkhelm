@@ -263,20 +263,26 @@ class LinuxVpnL2tpTest {
         )
         assertEquals(rules, ufwSealed(sealed, "networkhelm-nat-l2tp", emptyList(), "ufw-before-input"))
 
-        val host = host(
-            made, "xl2tpd\nswanctl\nsystemctl\nfirewall-cmd\n", "firewall-cmd --state" to ok("running\n"), "f=/etc/sysctl.d" to ok(),
-            "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"), "set -- \$(firewall-cmd --permanent" to ok(), "kill" to ok(),
-        )
-        SshHostSession(host, device, linux = true).set(l2tp, "l2tp", mapOf("nat" to "yes"))
-        val firewall = host.ran.single { it.startsWith("set -- \$(firewall-cmd --permanent --service=networkhelm-nat-l2tp --get-description") }
-        assertTrue(
-            listOf(
-                "--zone=trusted --add-source=10.20.30.0/24", "--zone=\"\$z\" --add-rich-rule='rule family=ipv4 source address=10.20.30.0/24 masquerade'", "--service=networkhelm-nat-l2tp --add-port=4500/udp", "--service=networkhelm-nat-l2tp --add-port=1701/udp",
-                "--direct --add-rule ipv4 filter INPUT 0 -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
-                "--direct --remove-rule ipv6 filter INPUT 0 -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
-            ).all { it in firewall },
-            firewall,
-        )
-        assertTrue(host.given.isEmpty(), "NAT alone writes no file of the server")
+        for (iptables in listOf(true, false)) {
+            val host = host(
+                made, "xl2tpd\nswanctl\nsystemctl\nfirewall-cmd\n" + if (iptables) "iptables-save\n" else "", "firewall-cmd --state" to ok("running\n"), "f=/etc/sysctl.d" to ok(),
+                "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"), "set -- \$(firewall-cmd --permanent" to ok(), "kill" to ok(), "if [ -e '/etc/systemd" to ok(),
+                "if systemctl is-active" to ok(),
+            )
+            SshHostSession(host, device, linux = true).set(l2tp, "l2tp", mapOf("nat" to "yes"))
+            val firewall = host.ran.single { it.startsWith("set -- \$(firewall-cmd --permanent --service=networkhelm-nat-l2tp --get-description") }
+            assertTrue(
+                listOf(
+                    "--zone=trusted --add-source=10.20.30.0/24", "--zone=\"\$z\" --add-rich-rule='rule family=ipv4 source address=10.20.30.0/24 masquerade'", "--service=networkhelm-nat-l2tp --add-port=4500/udp", "--service=networkhelm-nat-l2tp --add-port=1701/udp",
+                    "--direct --add-rule ipv4 filter INPUT 0 -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
+                    "--direct --remove-rule ipv6 filter INPUT 0 -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
+                ).all { it in firewall },
+                firewall,
+            )
+            // no file of the server is written for NAT alone, and the table of nft is there before the port is open
+            val table = "nft add rule inet networkhelm-nat-l2tp input udp dport 1701 meta ipsec missing drop"
+            assertEquals(if (iptables) emptyList() else listOf(true), host.given.map { table in it })
+            assertEquals(!iptables, host.ran.takeWhile { it != firewall }.any { it.startsWith("if systemctl is-active") && table in it })
+        }
     }
 }

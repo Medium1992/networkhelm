@@ -726,7 +726,7 @@ Libreswan shows the conns from `/etc/ipsec.conf` and `/etc/ipsec.d`, but creates
 L2TP is a server for the clients built into Windows, macOS and iOS: xl2tpd with its own pppd file and a strongSwan connection in transport mode with a preshared key. If the key is not set, the host makes one.
 
 - Users are lines of `/etc/ppp/chap-secrets` under the name of this server. Lines of other servers stay as they were.
-- UDP 1701 is open only to what came through IPsec. In ufw this is a rule with the IPsec policy, in firewalld a direct rule that drops UDP 1701 that came in plain text, without IPsec.
+- UDP 1701 is open only to what came through IPsec. In ufw this is a rule with the IPsec policy, in firewalld a direct rule that drops UDP 1701 that came in plain text, without IPsec, or a table of nft where the host has no iptables, which direct rules need.
 - Stop also ends the IPsec SAs of this server.
 
 PPTP gives the logins and traffic of its users to anyone who recorded them: MS-CHAPv2 and MPPE are broken. So the wizard creates a server only with "Insecure, Create It" ticked, and a change of the server needs "Insecure, Change It". The wizard sets addresses, DNS, NAT and the first user and answers with a script for Windows. The form of the server also sets the connection limit, MTU, MRU and LCP echo.

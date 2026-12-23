@@ -110,6 +110,8 @@ internal class LinuxVpnL2tp(
         if (!on) return
         nat.forward(false)
         if (manager != null) {
+            // firewalld puts its direct rules in by iptables and without it only warns in its log, so a table of nft seals the port there
+            if ("iptables-save" !in tools()) root.natUnit(L2TP_UNIT, L2TP_HOOK, deviceNat("l2tp", emptyList(), "ppp", iptables = false, "1701"))
             nat.set(manager, "l2tp", listOfNotNull(after.network()), listOf("500/udp", "4500/udp"), true, policy = true, sealed = L2TP_SEALED)
         } else {
             root.natUnit(L2TP_UNIT, L2TP_HOOK, deviceNat("l2tp", listOfNotNull(after.network()), "ppp", "iptables-save" in tools(), "1701"))
