@@ -83,6 +83,87 @@ class LinuxAdminTest {
         assertEquals(listOf("deny", "out", "25", "true"), listOf("action", "direction", "to-port", "v6").map { rules[3][it] })
     }
 
+    // ssh and web for any address, 8080 for one network, 9090 for IPv4 alone, then ssh and web of IPv6 and mail for IPv6 alone
+    private fun ufwHost() = Host(
+        listOf(
+            "for t in" to ok("ufw\n"), "id -u" to ok("0\n"), "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"), "ufw" to ok(), "true" to ok(), "kill" to ok(),
+            "cat /etc/ufw/user.rules" to ok(
+                "### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow tcp 80 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow tcp 9090 0.0.0.0/0 any 0.0.0.0/0 in\n" +
+                    "### tuple ### allow tcp 8080 0.0.0.0/0 any 192.0.2.0/24 in\n--nh-section--\n" +
+                    "### tuple ### allow tcp 22 ::/0 any ::/0 in\n### tuple ### allow tcp 80 ::/0 any ::/0 in\n### tuple ### allow tcp 25 ::/0 any ::/0 in\n",
+            ),
+        ),
+    )
+
+    private val ufw = MenuPath.parse("firewall/ufw")
+
+    // the id of the rule the window shows under this number
+    private suspend fun SshHostSession.ufwRule(number: Int) = rows("firewall/ufw").single { it["number"] == "$number" }.id
+
+    private suspend fun ufwSteps(change: suspend (SshHostSession) -> Unit): List<String> {
+        val host = ufwHost()
+        change(SshHostSession(host, device, linux = true))
+        return host.ran.single { it.startsWith("ufw ") }.split(" && ")
+    }
+
+    @Test
+    fun aUfwRuleEditedKeepsItsPlaceAmongTheRulesOfItsFamily() = runTest {
+        assertEquals(
+            listOf(
+                "ufw --force delete 6", "ufw --force delete 2",
+                "ufw insert 5 allow in proto tcp from ::/0 to any port 80 comment 'rd web'", "ufw insert 2 allow in proto tcp from 0.0.0.0/0 to any port 80 comment 'rd web'",
+            ),
+            ufwSteps { it.set(ufw, it.ufwRule(2), mapOf("comment" to "rd web")) },
+        )
+        assertEquals(
+            listOf("ufw --force delete 4", "ufw allow in proto tcp from 192.0.2.0/24 to any port 8080 comment 'rd proxy'"),
+            ufwSteps { it.set(ufw, it.ufwRule(4), mapOf("comment" to "rd proxy")) },
+            "ufw takes no number of an IPv6 rule for one of IPv4",
+        )
+        assertEquals(
+            listOf("ufw --force delete 6", "ufw --force delete 2", "ufw insert 2 allow in proto tcp from 198.51.100.0/24 to any port 80"),
+            ufwSteps { it.set(ufw, it.ufwRule(2), mapOf("from" to "198.51.100.0/24")) },
+            "an IPv4 address leaves nothing for IPv6",
+        )
+        assertEquals(
+            listOf("ufw --force delete 3", "ufw allow in proto tcp from 2001:db8::/32 to any port 9090"),
+            ufwSteps { it.set(ufw, it.ufwRule(3), mapOf("from" to "2001:db8::/32")) },
+        )
+    }
+
+    @Test
+    fun aUfwRuleOfOneFamilyOpensNothingForTheOther() = runTest {
+        assertEquals(listOf("ufw --force delete 3", "ufw insert 3 allow in proto tcp from 0.0.0.0/0 to any port 9091"), ufwSteps { it.set(ufw, it.ufwRule(3), mapOf("to-port" to "9091")) })
+        assertEquals(listOf("ufw --force delete 7", "ufw allow in proto tcp from ::/0 to any port 587"), ufwSteps { it.set(ufw, it.ufwRule(7), mapOf("to-port" to "587")) })
+        assertEquals(
+            listOf("ufw --force delete 7", "ufw insert 5 allow in proto tcp from ::/0 to any port 25"),
+            ufwSteps { it.move(ufw, listOf(it.ufwRule(7)), it.ufwRule(5)) },
+        )
+    }
+
+    @Test
+    fun movedUfwRulesKeepTheirOrderAndStayInTheirFamily() = runTest {
+        assertEquals(
+            listOf(
+                "ufw --force delete 4", "ufw --force delete 3",
+                "ufw insert 1 allow in proto tcp from 0.0.0.0/0 to any port 9090", "ufw insert 2 allow in proto tcp from 192.0.2.0/24 to any port 8080",
+            ),
+            ufwSteps { it.move(ufw, listOf(it.ufwRule(3), it.ufwRule(4)), it.ufwRule(1)) },
+        )
+        assertEquals(
+            listOf(
+                "ufw --force delete 5", "ufw --force delete 1",
+                "ufw allow in proto tcp from ::/0 to any port 22", "ufw allow in proto tcp from 0.0.0.0/0 to any port 22",
+            ),
+            ufwSteps { it.move(ufw, listOf(it.ufwRule(1)), it.ufwRule(5)) },
+            "put above the first IPv6 rule is put at the end of the IPv4 ones",
+        )
+        assertEquals(
+            listOf("ufw --force delete 7", "ufw --force delete 6", "ufw insert 5 allow in proto tcp from ::/0 to any port 80", "ufw insert 6 allow in proto tcp from ::/0 to any port 25"),
+            ufwSteps { it.move(ufw, listOf(it.ufwRule(6), it.ufwRule(7)), it.ufwRule(5)) },
+        )
+    }
+
     @Test
     fun firewalldZonesGiveOneRowAnEntryRichRulesIncluded() {
         val zones = parseFirewalldZones(

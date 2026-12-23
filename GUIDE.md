@@ -588,7 +588,7 @@ The window shows what manages the rules of the host and has a tab for each tool 
 - iptables and ip6tables: the rules of each table and chain in the order the kernel checks them. They are added at the end or at a given position. Chains with policies and counters.
 - ipset: the sets of the kernel that iptables rules match with `-m set --match-set`, with type, family, timeout, options and elements. A set is created, renamed and removed, and its form adds and deletes elements. ipset changes no type, family, timeout or options of a set in place.
 
-Rules of ufw, nftables and iptables are edited in place and reordered by dragging rows, firewalld rules are edited in place.
+Rules of ufw, nftables and iptables are edited in place and reordered by dragging rows, firewalld rules are edited in place. ufw keeps the rules of IPv4 and IPv6 apart, so a rule of ufw moves among those of its family.
 
 "Save for Boot" writes the rules where the service of the distribution takes them from:
 

@@ -104,7 +104,8 @@ internal class LinuxFirewall(
         return ""
     }
 
-    private fun ufwRule(values: Map<String, String>, position: String): String {
+    // ufw makes a rule without addresses for both families, and one from the whole of a family for that family alone
+    private fun ufwRule(values: Map<String, String>, position: String, six: Boolean? = null): String {
         val action = values["action"].orEmpty().ifEmpty { "allow" }.also { require(it in listOf("allow", "deny", "reject", "limit"), "action", it) }
         val direction = values["direction"].orEmpty().ifEmpty { "in" }.also { require(it in listOf("in", "out"), "direction", it) }
         val protocol = values["protocol"].orEmpty().ifEmpty { "any" }.also { require(it in listOf("any", "tcp", "udp"), "protocol", it) }
@@ -113,6 +114,7 @@ internal class LinuxFirewall(
         val port = values["to-port"].orEmpty().also { require(it.isEmpty() || PORTS.matches(it), "to-port", it) }
         val source = values["from-port"].orEmpty().also { require(it.isEmpty() || PORTS.matches(it), "from-port", it) }
         val face = values["interface"].orEmpty().also { require(it.isEmpty() || NAME.matches(it), "interface", it) }
+        val network = if (six == null || from != "any" || to != "any") from else if (six) "::/0" else "0.0.0.0/0"
         require(position.isEmpty() || position.toIntOrNull() != null, "position", position)
         return buildList {
             add("ufw")
@@ -121,7 +123,7 @@ internal class LinuxFirewall(
             add(direction)
             if (face.isNotEmpty()) add("on $face")
             if (protocol != "any") add("proto $protocol")
-            add("from $from")
+            add("from $network")
             if (source.isNotEmpty()) add("port $source")
             add("to $to")
             if (port.isNotEmpty()) add("port $port")
@@ -134,31 +136,56 @@ internal class LinuxFirewall(
         guardedSteps(UFW_BACKUP, numbers.map { "ufw --force delete $it" })
     }
 
+    // the numbers go down from the last, so each still points at its rule
+    private fun ufwRemoval(rules: List<Item>, gone: List<Item>) = rules.filter { it in gone }.reversed().map { "ufw --force delete ${it["number"]}" }
+
     // each command of ufw and firewalld takes up to a second or two, so a change of many rules has more time than a minute
     private suspend fun guardedSteps(backup: LinuxGuard.Backup, steps: List<String>) =
         guard.guarded(backup, maxOf(60, 30 + 2 * steps.size)) { root.output(steps.joinToString(" && ")) }
 
     private suspend fun changeUfwRule(id: String?, changes: Map<String, String?>) {
         val rules = ufwRules()
-        val old = rules.firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "ufw has no rule $id")
+        val old = rules.found("ufw", id)
         val was = ufwValues(old)
         val values = was + changes.filterKeys { it in was }.mapValues { it.value.orEmpty() }
-        if (values != was) placeUfw(rules, listOf(old), listOf(values), old.id.toInt())
+        if (values == was) return
+        val gone = listOfNotNull(old, twin(old, rules))
+        // an address is of one family: the rule of the other goes, and a rule new to a family comes last in it
+        val six = listOf("from", "to").map { values[it].orEmpty() }.firstOrNull { it.isNotEmpty() && it != "any" }?.let { ':' in it }
+        val placed = gone.filter { six == null || it.six == six }.map { rule -> UfwPlaced(values, rule.six, rules.dropWhile { it != rule }.firstOrNull { it.six == rule.six && it !in gone }) }
+        placeUfw(rules, gone, placed.ifEmpty { listOf(UfwPlaced(values, six == true, null)) })
     }
 
+    // a rule stays among those of its family: it goes before the first of them from the place on, its IPv6 twin before the twin of that,
+    // or to the end
     private suspend fun moveUfw(ids: List<String>, before: String?) {
         val rules = ufwRules()
-        val moved = ids.map { id -> rules.firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "ufw has no rule $id") }
-        val place = before?.let { id -> rules.firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "ufw has no rule $id") }
-        placeUfw(rules, moved, moved.map(::ufwValues), place?.id?.toInt())
+        val moved = ids.map { rules.found("ufw", it) }
+        val place = before?.let { rules.found("ufw", it) }
+        val twins = moved.mapNotNull { twin(it, rules) }.filter { it !in moved }
+        val gone = moved + twins
+        val after = if (place == null) emptyList() else rules.dropWhile { it != place }.filter { it !in gone }
+        placeUfw(
+            rules, gone,
+            moved.map { rule -> UfwPlaced(ufwValues(rule), rule.six, after.firstOrNull { it.six == rule.six }) } +
+                twins.map { rule -> UfwPlaced(ufwValues(rule), true, after.firstNotNullOfOrNull { twin(it, rules)?.takeIf { twin -> twin !in gone } }) },
+        )
     }
 
-    // the old rules go with their IPv6 twins, which ufw made from the same command, and the new ones come in at the place of the
-    // list the old ones left, or at its end
-    private suspend fun placeUfw(rules: List<Item>, gone: List<Item>, added: List<Map<String, String>>, place: Int?) {
-        val numbers = gone.flatMap { listOfNotNull(it, twin(it, rules)) }.map { it.id.toInt() }.distinct().sortedDescending()
-        val at = place?.let { it - numbers.count { number -> number < it } }?.takeIf { it in 1..rules.size - numbers.size }
-        val steps = numbers.map { "ufw --force delete $it" } + added.mapIndexed { index, values -> ufwRule(values, at?.let { "${it + index}" }.orEmpty()) }
+    private val Item.six get() = this["v6"] == "true"
+
+    // a rule and the one of its family it comes in before; without one it goes to the end
+    private class UfwPlaced(val values: Map<String, String>, val six: Boolean, val next: Item?)
+
+    // ufw numbers the IPv4 rules first and takes a number only from the family of the rule, so a rule and its IPv6 twin come in as two.
+    // Those of IPv6 come first, and none of them moves a place of IPv4
+    private suspend fun placeUfw(rules: List<Item>, gone: List<Item>, added: List<UfwPlaced>) {
+        val left = rules.filter { it !in gone }.toMutableList<Item?>()
+        val steps = ufwRemoval(rules, gone) + added.sortedByDescending { it.six }.map { rule ->
+            val at = rule.next?.let { left.indexOf(it) }
+            if (at != null) left.add(at, null)
+            ufwRule(rule.values, at?.let { "${it + 1}" }.orEmpty(), rule.six)
+        }
         guardedSteps(UFW_BACKUP, steps)
     }
 
@@ -629,6 +656,8 @@ internal class LinuxFirewall(
         root.output(SAVE_IPSETS)
         return emptyList()
     }
+
+    private fun List<Item>.found(tool: String, id: String?) = firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "$tool has no rule $id")
 
     private fun require(valid: Boolean, field: String, value: String) {
         if (!valid) throw DeviceException(ErrorCategory.ArgumentValue, "$field: $value is not a value it takes")
