@@ -132,8 +132,8 @@ internal class LinuxFirewall(
     }
 
     private suspend fun removeUfw(ids: List<String>) {
-        val numbers = ids.map { it.toIntOrNull() ?: throw DeviceException(ErrorCategory.MissingItem, "ufw has no rule $it") }.sortedDescending()
-        guardedSteps(UFW_BACKUP, numbers.map { "ufw --force delete $it" })
+        val rules = ufwRules()
+        guardedSteps(UFW_BACKUP, ufwRemoval(rules, ids.map { rules.found("ufw", it) }))
     }
 
     // the numbers go down from the last, so each still points at its rule
@@ -502,29 +502,25 @@ internal class LinuxFirewall(
         return "${family.tool} -w -t $table $where ${spec(values["rule"].orEmpty())}"
     }
 
-    // the numbers of a chain go down from the last, so each still points at its rule
+    // Docker and fail2ban put their rules above the others at any time, so the numbers are of the rules as they stand now. Those of a
+    // chain go down from the last, and each still points at its rule
     private suspend fun removeRules(family: Family, ids: List<String>) {
-        val rules = ids.map { iptRule(family, it) }.sortedWith(compareBy<Triple<String, String, Int>>({ it.first }, { it.second }).thenByDescending { it.third })
-        guard.guarded(backup(family)) { root.output(rules.joinToString(" && ") { (table, chain, number) -> "${family.tool} -w -t $table -D $chain $number" }) }
-    }
-
-    private fun iptRule(family: Family, id: String): Triple<String, String, Int> {
-        val parts = id.split('/')
-        if (parts.size != 3 || parts[0] !in IPT_TABLES || !NAME.matches(parts[1]) || parts[2].toIntOrNull() == null) throw DeviceException(ErrorCategory.MissingItem, "${family.tool} has no rule $id")
-        return Triple(parts[0], parts[1], parts[2].toInt())
+        val rules = iptables(family).second
+        val gone = ids.map { rules.found(family.tool, it) }.sortedWith(compareBy<Item>({ it["table"] }, { it["chain"] }).thenByDescending { it["number"]?.toInt() })
+        guard.guarded(backup(family)) { root.output(gone.joinToString(" && ") { "${family.tool} -w -t ${it["table"]} -D ${it["chain"]} ${it["number"]}" }) }
     }
 
     private fun spec(rule: String) = words(rule).ifEmpty { throw DeviceException(ErrorCategory.ArgumentValue, "a rule needs its matches and its action, as -p tcp --dport 22 -j ACCEPT") }.joinToString(" ") { quote(it) }
 
     // a rule changed in its chain keeps its place; one sent to another chain goes to its end
     private suspend fun changeRule(family: Family, id: String?, changes: Map<String, String?>) {
-        val old = iptables(family).second.firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "${family.tool} has no rule $id")
+        val old = iptables(family).second.found(family.tool, id)
         val line = ruleChange(family, old, changes).ifEmpty { return }
         guard.guarded(backup(family)) { root.output(line) }
     }
 
     private fun ruleChange(family: Family, old: Item, changes: Map<String, String?>): String {
-        val (table, chain, number) = iptRule(family, old.id)
+        val (table, chain, number) = listOf("table", "chain", "number").map { old[it].orEmpty() }
         val rule = changes["rule"] ?: old["rule"].orEmpty()
         val newTable = changes["table"]?.ifEmpty { null } ?: table
         val newChain = changes["chain"]?.ifEmpty { null } ?: chain
@@ -541,8 +537,8 @@ internal class LinuxFirewall(
     // the moved rules leave their chain from the last up and come back in their order before the rule they are put above
     private suspend fun moveRules(family: Family, ids: List<String>, before: String?) {
         val rules = iptables(family).second
-        val moved = ids.map { id -> rules.firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "${family.tool} has no rule $id") }
-        val (table, chain) = iptRule(family, moved.first().id)
+        val moved = ids.map { rules.found(family.tool, it) }
+        val (table, chain) = listOf("table", "chain").map { moved.first()[it].orEmpty() }
         val same = rules.filter { it["table"] == table && it["chain"] == chain }
         if (moved.any { it !in same }) throw DeviceException(ErrorCategory.ArgumentValue, "a rule moves within its chain")
         val left = same.filter { it !in moved }
@@ -779,7 +775,8 @@ internal class FirewalldZone(val name: String, val default: Boolean, val active:
 private const val SECTION = "--nh-section--"
 
 // ### tuple ### allow tcp 80 0.0.0.0/0 1000:2000 192.0.2.0/24 in_eth0 comment=72642062: action, protocol, port and address of the
-// destination, port and address of the source, the application profiles if any, the direction with the interface
+// destination, port and address of the source, the application profiles if any, the direction with the interface. The tuple is the id: a
+// number goes to another rule once one comes in above
 internal fun parseUfwTuples(v4: String, v6: String): List<Item> {
     fun tuples(text: String, six: Boolean) = text.lines().filter { it.startsWith("### tuple ### ") }.map { it.removePrefix("### tuple ### ").trim().split(' ') to six }
     // a profile with ports of two protocols, as Samba, has a tuple for each, and ufw counts them as one rule
@@ -792,11 +789,10 @@ internal fun parseUfwTuples(v4: String, v6: String): List<Item> {
         val way = words.getOrElse(if (apps) 8 else 6) { "in" }
         fun any(value: String) = value.takeIf { it != "any" && it != "-" && it != "0.0.0.0/0" && it != "::/0" }.orEmpty()
         val faces = way.split('!').filter { '_' in it }
-        val number = "${index + 1}"
         Item(
-            number,
+            words.joinToString(" "),
             linkedMapOf(
-                "number" to number,
+                "number" to "${index + 1}",
                 "action" to words[0].removePrefix("route:"),
                 "direction" to if (words[0].startsWith("route:")) "route" else way.substringBefore('_'),
                 "protocol" to same.map { (tuple, _) -> any(tuple.getOrElse(1) { "" }) }.filter { it.isNotEmpty() }.distinct().joinToString(", "),
@@ -1003,6 +999,7 @@ internal fun parseIptablesSave(text: String): Pair<List<Item>, List<Item>> {
     val rules = mutableListOf<Item>()
     var table = ""
     val numbers = mutableMapOf<String, Int>()
+    val seen = HashMap<String, Int>()
     for (line in text.lines()) {
         when {
             line.startsWith("*") -> table = line.drop(1).trim()
@@ -1021,6 +1018,9 @@ internal fun parseIptablesSave(text: String): Pair<List<Item>, List<Item>> {
                 val rule = spec.substringAfter(' ', "")
                 val number = (numbers["$table/$chain"] ?: 0) + 1
                 numbers["$table/$chain"] = number
+                val key = "$table/$chain/$rule"
+                val count = (seen[key] ?: 0) + 1
+                seen[key] = count
                 chains["$table/$chain"]?.set("rules", "$number")
                 val parts = try {
                     words(rule)
@@ -1029,7 +1029,7 @@ internal fun parseIptablesSave(text: String): Pair<List<Item>, List<Item>> {
                 }
                 fun after(option: String) = parts.indexOf(option).takeIf { it >= 0 }?.let { parts.getOrNull(it + 1) }.orEmpty()
                 rules += Item(
-                    "$table/$chain/$number",
+                    if (count == 1) key else "$key#$count",
                     linkedMapOf(
                         "table" to table, "chain" to chain, "number" to "$number", "rule" to rule, "target" to after("-j").ifEmpty { after("-g") },
                         "comment" to after("--comment"), "packets" to counters.getOrElse(0) { "" }, "bytes" to counters.getOrElse(1) { "" },

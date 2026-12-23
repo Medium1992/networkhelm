@@ -73,7 +73,8 @@ class LinuxAdminTest {
                 "### tuple ### route:allow any any 0.0.0.0/0 any 0.0.0.0/0 in_eth0!out_eth1\n",
             "### tuple ### deny any 25 ::/0 any ::/0 out\n",
         )
-        assertEquals(listOf("1", "2", "3", "4"), rules.map { it.id })
+        assertEquals(listOf("1", "2", "3", "4"), rules.map { it["number"] })
+        assertEquals("allow tcp 80 0.0.0.0/0 1000:2000 192.0.2.0/24 in_eth0", rules[0].id)
         assertEquals(
             listOf("allow", "in", "tcp", "", "80", "192.0.2.0/24", "1000:2000", "eth0", "rd b", "false"),
             listOf("action", "direction", "protocol", "to", "to-port", "from", "from-port", "interface", "comment", "v6").map { rules[0][it] },
@@ -217,7 +218,8 @@ class LinuxAdminTest {
         assertEquals(listOf("filter/INPUT", "filter/RDTEST", "nat/POSTROUTING"), chains.map { it.id })
         assertEquals(listOf("ACCEPT", "2"), listOf("policy", "rules").map { chains[0][it] })
         assertEquals("", chains[1]["policy"])
-        assertEquals(listOf("filter/INPUT/1", "filter/INPUT/2", "filter/RDTEST/1", "nat/POSTROUTING/1"), rules.map { it.id })
+        assertEquals(listOf("INPUT 1", "INPUT 2", "RDTEST 1", "POSTROUTING 1"), rules.map { "${it["chain"]} ${it["number"]}" })
+        assertEquals("nat/POSTROUTING/-o eth0 -j MASQUERADE", rules[3].id)
         assertEquals(listOf("ACCEPT", "rd ssh", "22", "4854"), listOf("target", "comment", "packets", "bytes").map { rules[0][it] })
         assertEquals("-o eth0 -j MASQUERADE", rules[3]["rule"])
     }
@@ -354,11 +356,11 @@ class LinuxAdminTest {
             listOf(
                 "for t in" to ok("iptables-save\nip6tables-save\nsystemctl\n"), "id -u" to ok("0\n"), "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"),
                 "iptables -w" to ok(), "true" to ok(), "kill" to ok(),
-                "iptables-save -c" to ok("*filter\n:INPUT ACCEPT [0:0]\n[0:0] -A INPUT -s 192.0.2.0/24 -j DROP\nCOMMIT\n"),
+                "iptables-save -c" to ok("*filter\n:INPUT ACCEPT [0:0]\n[0:0] -A INPUT -s 192.0.2.0/24 -j DROP\n[0:0] -A INPUT -i lo -j ACCEPT\n[0:0] -A INPUT -s 192.0.2.0/24 -j DROP\nCOMMIT\n"),
             ),
         )
         val session = SshHostSession(host, device, linux = true)
-        assertEquals(listOf("filter/INPUT/1"), session.rows("firewall/iptables").map { it.id })
+        assertEquals(listOf("filter/INPUT/-s 192.0.2.0/24 -j DROP", "filter/INPUT/-i lo -j ACCEPT", "filter/INPUT/-s 192.0.2.0/24 -j DROP#2"), session.rows("firewall/iptables").map { it.id })
         session.add(MenuPath.parse("firewall/iptables"), mapOf("table" to "filter", "chain" to "INPUT", "rule" to "-p tcp --dport 22 -m comment --comment \"rd ssh\" -j ACCEPT", "position" to "1"))
         val guard = host.ran.single { it.startsWith("B=") }
         assertTrue("iptables-save > \"\$B/rules\"" in guard && "sleep 60; { rm \"\$1/armed\" && { iptables-restore < \"\$1/rules\"; }" in guard, guard)
@@ -366,9 +368,38 @@ class LinuxAdminTest {
         assertEquals("iptables -w -t filter -I INPUT 1 '-p' 'tcp' '--dport' '22' '-m' 'comment' '--comment' 'rd ssh' '-j' 'ACCEPT'", host.ran[change])
         assertEquals("kill 4242; rm '/tmp/networkhelm-firewall.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-firewall.Ab12Cd'", host.ran.last())
 
-        session.remove(MenuPath.parse("firewall/iptables"), listOf("filter/INPUT/1", "filter/INPUT/3"))
+        session.remove(MenuPath.parse("firewall/iptables"), listOf("filter/INPUT/-s 192.0.2.0/24 -j DROP", "filter/INPUT/-s 192.0.2.0/24 -j DROP#2"))
         assertTrue("iptables -w -t filter -D INPUT 3 && iptables -w -t filter -D INPUT 1" in host.ran, "${host.ran}")
         assertEquals(listOf("ip6tables", "iptables"), session.describe(MenuPath.parse("firewall")).children)
+    }
+
+    @Test
+    fun aRuleIsTheOneTheWindowShowsThoughAnotherCameInAbove() = runTest {
+        fun host(rules: String, tuples: String) = Host(
+            listOf(
+                "for t in" to ok("iptables-save\nufw\n"), "id -u" to ok("0\n"), "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"),
+                "iptables -w" to ok(), "ufw --force" to ok(), "true" to ok(), "kill" to ok(),
+                "iptables-save -c" to ok("*filter\n:INPUT ACCEPT [0:0]\n${rules}COMMIT\n"), "cat /etc/ufw/user.rules" to ok("$tuples--nh-section--\n"),
+            ),
+        )
+        val iptables = MenuPath.parse("firewall/iptables")
+        val rules = "[0:0] -A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n[0:0] -A INPUT -p tcp -m tcp --dport 80 -j ACCEPT\n"
+        val tuples = "### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow tcp 80 0.0.0.0/0 any 0.0.0.0/0 in\n"
+        val shown = SshHostSession(host(rules, tuples), device, linux = true)
+        val web = shown.rows("firewall/iptables")[1].id
+        val webOfUfw = shown.ufwRule(2)
+
+        val host = host("[0:0] -A INPUT -p tcp -m tcp --dport 22 -j f2b-sshd\n$rules", "### tuple ### deny any any 0.0.0.0/0 any 198.51.100.7 in\n$tuples")
+        val session = SshHostSession(host, device, linux = true)
+        session.remove(iptables, listOf(web))
+        session.set(iptables, web, mapOf("rule" to "-p tcp --dport 8080 -j ACCEPT"))
+        session.remove(ufw, listOf(webOfUfw))
+        assertEquals(
+            listOf("iptables -w -t filter -D INPUT 3", "iptables -w -t filter -R INPUT 3 '-p' 'tcp' '--dport' '8080' '-j' 'ACCEPT'", "ufw --force delete 3"),
+            host.ran.filter { it.startsWith("iptables -w") || it.startsWith("ufw ") },
+        )
+        val gone = assertFailsWith<DeviceException> { session.remove(iptables, listOf("filter/INPUT/-p tcp -m tcp --dport 443 -j ACCEPT")) }
+        assertEquals(ErrorCategory.MissingItem, gone.category)
     }
 
     @Test
