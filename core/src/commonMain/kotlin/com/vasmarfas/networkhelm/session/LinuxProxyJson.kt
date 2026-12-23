@@ -87,7 +87,7 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
         refuseExample(kind, configJson(text, "config.json").listed("inbounds"))
         val host = full(kind)
         val file = host.file()
-        ProxyService(root, tools, kind.id).rewrite(file, host.text, text, running(host.state), "600", checkLine(kind, file))
+        ProxyService(root, tools, kind.id).rewrite(file, host.text, text, running(host.state), "600", checkLine(kind, file, text))
     }
 
     // the example inbound the package of sing-box ships has a password anyone can read, so the service neither starts, nor starts at boot,
@@ -212,7 +212,7 @@ internal class LinuxProxyJson(private val ssh: SshSession, private val root: Roo
         val inbound = if (listen.isEmpty()) made else kind.edited(made, "listen", listen)
         val text = host.with(inbounds + inbound, host.outboundList().ifEmpty { listOf(kind.direct) })
         val service = ProxyService(root, tools, kind.id)
-        service.rewrite(host.path, host.text.ifBlank { "{}" }, text, running(host.state), "600", checkLine(kind, host.path), start = true)
+        service.rewrite(host.path, host.text.ifBlank { "{}" }, text, running(host.state), "600", checkLine(kind, host.path, text), start = true)
         service.autostart(true)
         nat.open("${kind.id}-$tag", protocols.map { "$port/$it" })
         return "${inbounds.size + 1}"
@@ -907,9 +907,16 @@ internal fun configJson(text: String, file: String): JsonObject = try {
 internal fun JsonObject.listed(key: String) = (this[key] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 
 // the check of the program reads the new file in its place; its colours go, and what it says comes back masked. The PATH of sudo may leave
-// out /usr/local/bin, where a release puts the program
-internal fun checkLine(kind: JsonKind, file: String) =
-    $$"""PATH="$PATH:/usr/local/bin"; o=$($${kind.check} '$$file' 2>&1); r=$?; e=$(printf '\033'); printf '%s\n' "$o" | sed "s/$e\[[0-9;]*m//g" | $$PROXY_MASK; exit $r"""
+// out /usr/local/bin, where a release puts the program. The check of Xray opens the log files of the config, and one it makes belongs to
+// root alone: the service, which has a user of its own, could not write it, so a file that was not there before the check goes after it
+internal fun checkLine(kind: JsonKind, file: String, text: String = "{}"): String {
+    val log = configJson(text, file)["log"] as? JsonObject
+    val logs = if (kind.sing) emptyList() else listOf("access", "error").map { log.str(it) }.filter { it.isNotEmpty() && it != "none" }.map(::quote)
+    val before = logs.withIndex().joinToString("") { (i, name) -> "[ -e $name ]; l$i=$?; " }
+    val after = logs.withIndex().joinToString("") { (i, name) -> $$"[ $l$$i = 0 ] || rm -f $$name; " }
+    return $$"""$${before}PATH="$PATH:/usr/local/bin"; o=$($${kind.check} '$$file' 2>&1); r=$?; $${after}e=$(printf '\033'); """ +
+        $$"""printf '%s\n' "$o" | sed "s/$e\[[0-9;]*m//g" | $$PROXY_MASK; exit $r"""
+}
 
 // the ports something on the host listens on, as 443/tcp and 443/udp
 internal suspend fun listeningPorts(ssh: SshSession): Set<String> =
