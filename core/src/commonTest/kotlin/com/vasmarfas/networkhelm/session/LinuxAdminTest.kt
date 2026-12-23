@@ -83,6 +83,20 @@ class LinuxAdminTest {
         assertEquals(listOf("deny", "out", "25", "true"), listOf("action", "direction", "to-port", "v6").map { rules[3][it] })
     }
 
+    // ufw allow Samba writes a tuple for udp and one for tcp, and ufw status numbered counts them as one rule
+    @Test
+    fun aUfwProfileOfTwoProtocolsIsOneRuleWithOneNumber() {
+        fun samba(any: String) = "### tuple ### allow udp 137,138 $any any $any Samba - in\n### tuple ### allow tcp 139,445 $any any $any Samba - in\n"
+        val rules = parseUfwTuples(
+            "${samba("0.0.0.0/0")}### tuple ### allow tcp 139,445 0.0.0.0/0 any 192.0.2.0/24 Samba - in\n### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in\n",
+            "${samba("::/0")}### tuple ### allow tcp 22 ::/0 any ::/0 in\n",
+        )
+        assertEquals(
+            listOf("1 Samba udp, tcp false", "2 Samba tcp false", "3 22 tcp false", "4 Samba udp, tcp true", "5 22 tcp true"),
+            rules.map { rule -> listOf("number", "to-port", "protocol", "v6").joinToString(" ") { rule[it].orEmpty() } },
+        )
+    }
+
     // ssh and web for any address, 8080 for one network, 9090 for IPv4 alone, then ssh and web of IPv6 and mail for IPv6 alone
     private fun ufwHost() = Host(
         listOf(

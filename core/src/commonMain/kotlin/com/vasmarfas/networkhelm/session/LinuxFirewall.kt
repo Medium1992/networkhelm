@@ -782,7 +782,10 @@ private const val SECTION = "--nh-section--"
 // destination, port and address of the source, the application profiles if any, the direction with the interface
 internal fun parseUfwTuples(v4: String, v6: String): List<Item> {
     fun tuples(text: String, six: Boolean) = text.lines().filter { it.startsWith("### tuple ### ") }.map { it.removePrefix("### tuple ### ").trim().split(' ') to six }
-    return (tuples(v4, false) + tuples(v6, true)).mapIndexed { index, (all, six) ->
+    // a profile with ports of two protocols, as Samba, has a tuple for each, and ufw counts them as one rule
+    val rules = (tuples(v4, false) + tuples(v6, true)).withIndex().groupBy { (index, tuple) -> ufwProfile(tuple.first) ?: index }.values.map { same -> same.map { it.value } }
+    return rules.mapIndexed { index, same ->
+        val (all, six) = same.first()
         val comment = all.lastOrNull()?.takeIf { it.startsWith("comment=") }
         val words = if (comment != null) all.dropLast(1) else all
         val apps = words.size >= 9
@@ -796,7 +799,7 @@ internal fun parseUfwTuples(v4: String, v6: String): List<Item> {
                 "number" to number,
                 "action" to words[0].removePrefix("route:"),
                 "direction" to if (words[0].startsWith("route:")) "route" else way.substringBefore('_'),
-                "protocol" to any(words.getOrElse(1) { "" }),
+                "protocol" to same.map { (tuple, _) -> any(tuple.getOrElse(1) { "" }) }.filter { it.isNotEmpty() }.distinct().joinToString(", "),
                 "to" to any(words.getOrElse(3) { "" }),
                 "to-port" to (if (apps) any(words[6]) else "").ifEmpty { any(words.getOrElse(2) { "" }) },
                 "from" to any(words.getOrElse(5) { "" }),
@@ -807,6 +810,13 @@ internal fun parseUfwTuples(v4: String, v6: String): List<Item> {
             ),
         )
     }
+}
+
+// what ufw knows a rule of a profile by: the profile or the port at each end, the addresses and the way with its interfaces
+private fun ufwProfile(tuple: List<String>): List<String>? {
+    val words = tuple.filterNot { it.startsWith("comment=") }
+    if (words.size < 9) return null
+    return listOf(words[6].takeIf { it != "-" } ?: words[2], words[3], words[7].takeIf { it != "-" } ?: words[4], words[5], words[8])
 }
 
 internal fun parseFirewalldZones(text: String): List<FirewalldZone> {
