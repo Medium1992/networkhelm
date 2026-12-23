@@ -134,6 +134,9 @@ internal class LinuxStorage(private val ssh: SshSession, private val root: Root,
             root.output("cp -p $BACKUP $FSTAB_FILE")
             throw DeviceException(ErrorCategory.ArgumentValue, "findmnt --verify: ${found.joinToString("; ")}. $FSTAB_FILE is back as it was")
         }
+        // systemd made its mount units of the old file. Until it reads the new one it may mount the old device at the same point
+        // or a line that is gone, and an older one, as 247 of Debian 11, at once unmounts what is mounted there from a new disk
+        root.output("if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi")
         return lines
     }
 

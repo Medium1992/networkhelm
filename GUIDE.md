@@ -558,7 +558,7 @@ Limits:
 
 - Mounted file systems with how full they are: mount, remount and unmount.
 - Disks and partitions (`lsblk`) with model, serial number and file system.
-- Entries of `/etc/fstab`.
+- Entries of `/etc/fstab`: a new file is checked with `findmnt --verify`, and systemd reads it again at once.
 - SMART (`smartctl`): health, temperature, power-on hours, reallocated and pending sectors, wear and a short test of the chosen disk. A container has no SMART: it has no disks.
 
 #### Log
