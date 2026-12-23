@@ -234,7 +234,7 @@ internal fun parseSquid(text: String): SquidState {
             mark == "--nh-squid--" -> head = rest.split(' ')
             mark == "--nh-squid-version--" -> version = rest
             mark == "--nh-squid-helper--" -> helper = rest
-            mark == "--nh-squid-parent-user--" -> parentUser = rest
+            mark == "--nh-squid-parent-user--" -> parentUser = rest.replace("%25", "%")
             mark == "--nh-squid-conf--" -> section = "conf"
             mark == "--nh-squid-users--" -> {
                 passwd = rest
@@ -329,20 +329,20 @@ private class SquidText(text: String) {
         insert(HTTP_ACCESS, "http_access allow $USERS_ACL", catchAll())
     }
 
-    // the first parent of cache_peer, through which never_direct sends every request; its login stays where the form leaves it, and its
-    // password where its user stays
+    // the first parent of cache_peer, through which never_direct sends every request; its login stays where the form leaves it, as one of
+    // login=PASS, and its password where its user stays. Squid reads %xx in a login as a character
     fun parent(target: String?, user: String?, password: String?) {
         val index = indices(PEER).firstOrNull { lines[it].trim().split(BLANKS).getOrNull(2) == "parent" }
         val words = index?.let { lines[it].trim().split(BLANKS) }.orEmpty()
-        val login = words.firstOrNull { it.startsWith("login=") }?.removePrefix("login=").orEmpty()
-        val oldUser = login.substringBefore(':', "")
+        val old = words.firstOrNull { it.startsWith("login=") }
+        val oldUser = old.orEmpty().removePrefix("login=").substringBefore(':')
         val newTarget = target ?: if (index == null) "" else "${words[1]}:${words.getOrElse(3) { "" }}"
-        val newUser = user ?: oldUser
-        val newPassword = password?.ifEmpty { null } ?: login.substringAfter(':', "").takeIf { newUser == oldUser }.orEmpty()
+        val newUser = user?.replace("%", "%25") ?: oldUser
+        val newPassword = password?.ifEmpty { null }?.replace("%", "%25") ?: old.orEmpty().substringAfter(':', "").takeIf { newUser == oldUser }.orEmpty()
+        val login = if (user == null && password.isNullOrEmpty()) old else newUser.ifEmpty { null }?.let { "login=$it:$newPassword" }
         val options = (if (index == null) listOf("0", "no-query", "default") else words.drop(4)).filterNot { it.startsWith("login=") }
         val line = newTarget.ifEmpty { null }?.let { address ->
-            (listOf(PEER, address.substringBeforeLast(':'), "parent", address.substringAfterLast(':')) + options + listOfNotNull(newUser.ifEmpty { null }?.let { "login=$it:$newPassword" }))
-                .joinToString(" ")
+            (listOf(PEER, address.substringBeforeLast(':'), "parent", address.substringAfterLast(':')) + options + listOfNotNull(login)).joinToString(" ")
         }
         when {
             index != null && line != null -> lines[index] = line

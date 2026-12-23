@@ -157,6 +157,21 @@ class LinuxProxySquidTest {
         assertTrue(gone.given.single().lines().none { it.startsWith("cache_peer") || it.startsWith("never_direct") }, gone.given.single())
     }
 
+    // login=PASS hands the login of the client on, and %41 in a login is an A to Squid
+    @Test
+    fun aLoginOfAParentTheFormDoesNotKnowStaysAndAPercentSignGoesAsSquidReadsIt() = runTest {
+        suspend fun peer(login: String, changes: Map<String, String>): String {
+            val host = host(state(auth = false), "cat /etc/squid/squid.conf" to ok(file.replace("login=nh-peer:rd-test-peer", login)))
+            SshHostSession(host, device, linux = true).set(squid, "squid", changes)
+            return host.given.single().lines().single { it.startsWith("cache_peer") }.substringAfter("no-query ")
+        }
+        assertEquals("login=PASS", peer("login=PASS", mapOf("parent" to "proxy.example.net:8080")))
+        assertEquals("login=nh%25peer:rd%2541%25%25", peer("login=PASS", mapOf("parent-user" to "nh%peer", "parent-password" to "rd%41%%")))
+        assertEquals("login=nh%25peer:rd%25", peer("login=nh%25peer:rd%25", mapOf("parent" to "proxy.example.net:8080")))
+        val read = SshHostSession(host(state(auth = false).replace("user-- nh-peer", "user-- nh%25peer")), device, linux = true)
+        assertEquals("nh%peer", read.rows("proxy/squid").single()["parent-user"])
+    }
+
     @Test
     fun sizesAndTimesGoWithTheirUnitsAndCacheOffDeniesEveryObject() = runTest {
         val host = host(state(auth = false))
