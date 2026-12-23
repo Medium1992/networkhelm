@@ -537,6 +537,36 @@ class LinuxAdminTest {
         assertNull(session.hostCommand(sets, EditKind.Add, emptyList(), mapOf("table" to "filter", "name" to "rdtest", "type" to "ipv4_addr", "elements" to "192.0.2.1; flush ruleset")))
     }
 
+    private fun nftHost(vararg answers: Pair<String, ExecResult>) = Host(
+        answers.toList() + listOf(
+            "for t in" to ok("nft\n"), "id -u" to ok("0\n"), "nft -a list ruleset" to ok(ruleset), "nft --debug=netlink" to ok(),
+            "B=\$(mktemp" to ok("4242 /tmp/networkhelm-firewall.Ab12Cd\n"), "nft" to ok(), "true" to ok(), "kill" to ok(),
+        ),
+    )
+
+    @Test
+    fun aChangeOfNftablesKeepsAndPutsBackItsTableAlone() = runTest {
+        val host = nftHost()
+        val session = SshHostSession(host, device, linux = true)
+        session.remove(MenuPath.parse("firewall/nftables"), listOf("inet/filter/input/8", "inet/filter/input/9"))
+        val guard = host.ran.single { it.startsWith("B=") }
+        assertTrue("{ echo 'add table inet filter; delete table inet filter' && nft list table inet filter; } > \"\$B/rules\" && nft -c -f \"\$B/rules\"" in guard, guard)
+        assertTrue("{ nft -f \"\$1/rules\"; }" in guard && "ruleset" !in guard, guard)
+
+        session.remove(MenuPath.parse("firewall/nftables/set"), listOf("inet/filter/ports", "ip/rdnat/guests"))
+        assertTrue("nft list table inet filter && echo 'add table ip rdnat; delete table ip rdnat' && nft list table ip rdnat; }" in host.ran.last { it.startsWith("B=") }, "${host.ran}")
+    }
+
+    @Test
+    fun aTableMadeByIptablesIsNotEditedWithNft() = runTest {
+        val host = nftHost("nft --debug=netlink" to ok("ip rdnat\n"))
+        val session = SshHostSession(host, device, linux = true)
+        val refused = assertFailsWith<DeviceException> { session.add(MenuPath.parse("firewall/nftables"), mapOf("family" to "ip", "table" to "rdnat", "chain" to "post", "rule" to "ct state new accept")) }
+        assertEquals(ErrorCategory.Unsupported, refused.category)
+        assertTrue("ip rdnat" in refused.message.orEmpty(), refused.message)
+        assertTrue(host.ran.none { it.startsWith("B=") || it.startsWith("nft add") }, "${host.ran}")
+    }
+
     private val ipsetSave = "create blocked hash:net family inet hashsize 1024 maxelem 65536 timeout 600 bucketsize 12 initval 0x62bbba81\n" +
         "add blocked 198.51.100.7 timeout 99\nadd blocked 192.0.2.0/24 timeout 599\ncreate ports bitmap:port range 0-1023\nadd ports 22\nadd ports 80\n" +
         "create pairs hash:ip,port family inet hashsize 1024 maxelem 65536 counters comment bucketsize 12 initval 0x1d46a591\n" +

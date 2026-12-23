@@ -341,9 +341,29 @@ internal class LinuxFirewall(
 
     private suspend fun nft() = parseNftRuleset(root.output("nft -a list ruleset"))
 
+    // only the tables of the change are kept: a whole ruleset put back would take the rules of Docker with it. A copy nft would not load
+    // again stops the change before it begins
+    private suspend fun guardedNft(tables: List<String>, line: String) {
+        val kept = tables.distinct()
+        madeByIptables(kept).firstOrNull()?.let {
+            throw DeviceException(ErrorCategory.Unsupported, "the table $it was made by iptables, which could not read it after an edit with nft: change its rules on the iptables tab")
+        }
+        val copy = kept.joinToString(" && ") { "echo 'add table $it; delete table $it' && nft list table $it" }
+        guard.guarded(LinuxGuard.Backup("firewall", "{ $copy; } > \"\$B/rules\" && nft -c -f \"\$B/rules\"", "nft -f \"\$1/rules\"")) { root.output(line) }
+    }
+
+    // iptables has parts of its own in a rule. nft prints them in its words, and iptables, with Docker and fail2ban that work through it,
+    // turns down a table once nft has written them so
+    private suspend fun madeByIptables(tables: List<String>): List<String> =
+        root.output(tables.joinToString("") { "nft --debug=netlink list table $it 2>/dev/null | grep -q '\\[ \\(match\\|target\\) name' && echo '$it'; " } + "true").lines().filter { it.isNotEmpty() }
+
+    // the family and the table of a form, and of a rule or a set by its id
+    private fun nftTable(values: Map<String, String>) = "${values["family"].orEmpty().ifEmpty { "inet" }} ${values["table"]}"
+    private fun nftTable(id: String) = id.split('/').take(2).joinToString(" ")
+
     private suspend fun addNft(values: Map<String, String>): String {
         val line = nftAdding(values)
-        guard.guarded(NFT_BACKUP) { root.output(line) }
+        guardedNft(listOf(nftTable(values)), line)
         return ""
     }
 
@@ -357,7 +377,7 @@ internal class LinuxFirewall(
 
     private suspend fun removeNft(ids: List<String>) {
         val steps = ids.map { id -> nftRule(id).let { (family, table, chain, handle) -> "nft delete rule $family $table $chain handle $handle" } }
-        guard.guarded(NFT_BACKUP) { root.output(steps.joinToString(" && ")) }
+        guardedNft(ids.map { nftTable(it) }, steps.joinToString(" && "))
     }
 
     private fun nftRule(id: String): List<String> {
@@ -374,7 +394,7 @@ internal class LinuxFirewall(
     private suspend fun changeNft(id: String?, changes: Map<String, String?>) {
         val old = nft().second.firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "nftables has no rule $id")
         val line = nftChange(old, changes).ifEmpty { return }
-        guard.guarded(NFT_BACKUP) { root.output(line) }
+        guardedNft(listOf(nftTable(old.id)), line)
     }
 
     private fun nftChange(old: Item, changes: Map<String, String?>): String {
@@ -398,14 +418,14 @@ internal class LinuxFirewall(
             val text = quote(nftText(rule["rule"].orEmpty(), rule["comment"].orEmpty()))
             if (anchor == null) "nft add rule $family $table $chain $text" else "nft insert rule $family $table $chain position ${anchor["handle"]} $text"
         }
-        guard.guarded(NFT_BACKUP) { root.output(steps.joinToString(" && ")) }
+        guardedNft(listOf("$family $table"), steps.joinToString(" && "))
     }
 
     private suspend fun nftSets() = parseNftSets(root.output("nft -a list ruleset"))
 
     private suspend fun addNftSet(values: Map<String, String>): String {
         val line = nftSetAdding(values)
-        guard.guarded(NFT_BACKUP) { root.output(line) }
+        guardedNft(listOf(nftTable(values)), line)
         return ""
     }
 
@@ -440,12 +460,12 @@ internal class LinuxFirewall(
     private suspend fun changeNftSet(id: String?, changes: Map<String, String?>) {
         val old = nftSets().firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "nftables has no set $id")
         val line = nftSetChange(old, changes).ifEmpty { return }
-        guard.guarded(NFT_BACKUP) { root.output(line) }
+        guardedNft(listOf(nftTable(old.id)), line)
     }
 
     private suspend fun removeNftSets(ids: List<String>) {
         val steps = ids.map { id -> "nft delete set ${nftSetId(id).joinToString(" ")}" }
-        guard.guarded(NFT_BACKUP) { root.output(steps.joinToString(" && ")) }
+        guardedNft(ids.map { nftTable(it) }, steps.joinToString(" && "))
     }
 
     private fun nftSetId(id: String): List<String> =
@@ -672,7 +692,6 @@ internal class LinuxFirewall(
         val TARGETS = listOf("default", "ACCEPT", "DROP", "%%REJECT%%")
         val NFT_FAMILIES = listOf("inet", "ip", "ip6", "arp", "bridge", "netdev")
         val IPT_TABLES = listOf("filter", "nat", "mangle", "raw", "security")
-        val NFT_BACKUP = LinuxGuard.Backup("firewall", "nft list ruleset > \"\$B/rules\"", "{ echo 'flush ruleset'; cat \"\$1/rules\"; } | nft -f -")
 
         // the sets there now are emptied and the gone ones made again before the elements come back. Only the missing ones are created:
         // a set whose hash grew since would refuse its old create line and stop the restore
