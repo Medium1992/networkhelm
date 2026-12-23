@@ -264,7 +264,7 @@ private val PROXY_SECRETS = listOf(
     Regex("(proxy_password\\s*=).*") to "\$1 (hidden)",
     Regex("(cachemgr_passwd\\s+)\\S+") to "\$1(hidden)",
     Regex("(:[A-Z]{2}:)[^\\s\"]+") to "\$1(hidden)",
-    Regex("(\"(?:password|uuid|id|private_key|privateKey|psk)\"\\s*:\\s*\")[^\"]*\"") to "\$1(hidden)\"",
+    Regex("(\"(?:password|uuid|id|private_key|privateKey|psk)\"\\s*:\\s*\")[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"") to "\$1(hidden)\"",
 )
 
 // the same masks on the host, for what a check prints
@@ -272,7 +272,7 @@ internal const val PROXY_MASK = """sed -e 's/\(login=\)[^[:space:]]*/\1(hidden)/
     """-e 's/\([Bb][Aa][Ss][Ii][Cc][Aa][Uu][Tt][Hh][[:space:]][[:space:]]*[^[:space:]][^[:space:]]*\)[[:space:]].*/\1 (hidden)/' """ +
     """-e 's/^\([[:space:]]*[Uu][Pp][Ss][Tt][Rr][Ee][Aa][Mm][[:space:]].*[[:space:]][^[:space:]:@]*:\)[^@[:space:]]*@/\1(hidden)@/' """ +
     """-e 's/\(proxy_password[[:space:]]*=\).*/\1 (hidden)/' -e 's/\(cachemgr_passwd[[:space:]][[:space:]]*\)[^[:space:]]*/\1(hidden)/' """ +
-    """-e 's/\("password"[[:space:]]*:[[:space:]]*"\)[^"]*"/\1(hidden)"/g' -e 's/\("uuid"[[:space:]]*:[[:space:]]*"\)[^"]*"/\1(hidden)"/g' -e 's/\("id"[[:space:]]*:[[:space:]]*"\)[^"]*"/\1(hidden)"/g' -e 's/\("private_key"[[:space:]]*:[[:space:]]*"\)[^"]*"/\1(hidden)"/g' -e 's/\("privateKey"[[:space:]]*:[[:space:]]*"\)[^"]*"/\1(hidden)"/g' -e 's/\("psk"[[:space:]]*:[[:space:]]*"\)[^"]*"/\1(hidden)"/g'"""
+    """-e 's/\("password"[[:space:]]*:[[:space:]]*"\)[^"\\]*\(\\.[^"\\]*\)*"/\1(hidden)"/g' -e 's/\("uuid"[[:space:]]*:[[:space:]]*"\)[^"\\]*\(\\.[^"\\]*\)*"/\1(hidden)"/g' -e 's/\("id"[[:space:]]*:[[:space:]]*"\)[^"\\]*\(\\.[^"\\]*\)*"/\1(hidden)"/g' -e 's/\("private_key"[[:space:]]*:[[:space:]]*"\)[^"\\]*\(\\.[^"\\]*\)*"/\1(hidden)"/g' -e 's/\("privateKey"[[:space:]]*:[[:space:]]*"\)[^"\\]*\(\\.[^"\\]*\)*"/\1(hidden)"/g' -e 's/\("psk"[[:space:]]*:[[:space:]]*"\)[^"\\]*\(\\.[^"\\]*\)*"/\1(hidden)"/g'"""
 
 // the state of a service and whether it starts at boot, as systemd or OpenRC tell them: active enabled, stopped disabled
 internal const val SERVICE_STATE = $$"""s() { x=$(systemctl is-active "$1" 2>/dev/null); [ -n "$x" ] || x=$(rc-service "$1" status 2>/dev/null | sed -n 's/.*status: *//p'); y=$(systemctl is-enabled "$1" 2>/dev/null); [ ! -e "/etc/runlevels/default/$1" ] || y=enabled; echo "${x:-unknown} ${y:-disabled}"; }"""

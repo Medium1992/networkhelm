@@ -915,8 +915,9 @@ internal fun checkLine(kind: JsonKind, file: String) =
 internal suspend fun listeningPorts(ssh: SshSession): Set<String> =
     parseListening(ssh.exec("ss -H -tuln 2>/dev/null").output, "").map { "${it["port"]}/${it["protocol"].orEmpty().removeSuffix("6")}" }.toSet()
 
-// a config with its passwords, UUIDs and private keys masked, as the tables read it
-internal const val JSON_MASK = """sed -E 's/("(password|uuid|id|private_key|privateKey|psk)"[[:space:]]*:[[:space:]]*")[^"]*"/\1(hidden)"/g'"""
+// a config with its passwords, UUIDs and private keys masked, as the tables read it; a password may hold a quote or a backslash, which
+// JSON writes after a backslash
+internal const val JSON_MASK = """sed -E 's/("(password|uuid|id|private_key|privateKey|psk)"[[:space:]]*:[[:space:]]*")([^"\\]|\\.)*"/\1(hidden)"/g'"""
 
 private fun JsonObject?.str(key: String) = this?.get(key).str()
 
