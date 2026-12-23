@@ -10,7 +10,7 @@ internal class LinuxVpnNat(private val root: Root, private val tools: suspend ()
     suspend fun manager(): String? {
         val present = tools()
         return when {
-            "ufw" in present && root.masked("ufw status").lineSequence().first().substringAfter("Status:").trim() == "active" -> UFW
+            "ufw" in present && root.masked("LC_ALL=C ufw status").lineSequence().first().substringAfter("Status:").trim() == "active" -> UFW
             "firewall-cmd" in present && root.exec("firewall-cmd --state").output.trim() == "running" -> FIREWALLD
             else -> null
         }

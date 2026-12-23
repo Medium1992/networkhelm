@@ -329,7 +329,7 @@ class LinuxVpnWireGuardTest {
             listOf(
                 "for t in" to ok("wg\nwg-quick\nsystemctl\nufw\n"), "id -u" to ok("0\n"), "echo \"--nh-now--" to ok(other), "ls /sys/class/net" to ok("eth0\nlo\n--nh-udp--\n$udp"),
                 "wg genkey" to ok("$serverPrivate\n"), "umask 077; mkdir -p '/etc/wireguard'" to ok(), "rm -f" to ok(), "systemctl enable" to ok(),
-                "ufw status" to ok("Status: active\n\nTo                         Action      From\n"), "for n in" to ok(), "B=\$(mktemp" to ok("4242 /tmp/networkhelm-vpn.Ab12Cd\n"),
+                "LC_ALL=C ufw status" to ok("Status: active\n\nTo                         Action      From\n"), "for n in" to ok(), "B=\$(mktemp" to ok("4242 /tmp/networkhelm-vpn.Ab12Cd\n"),
                 "if systemctl cat" to ok(), "kill" to ok(), "cat '/etc/wireguard/wg9.conf'" to ok("[Interface]\nListenPort = 51822\nPrivateKey = $clientPrivate\n"),
             ),
         )

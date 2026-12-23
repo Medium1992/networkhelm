@@ -81,13 +81,14 @@ internal class LinuxFirewall(
         return linkedMapOf("manager" to manager, "ufw" to ufw, "firewalld" to firewalld, "nftables-rules" to nft, "iptables-rules" to four, "ip6tables-rules" to six, "iptables-backend" to backend)
     }
 
-    private suspend fun ufwStatus() = root.output("ufw status").lineSequence().first().substringAfter("Status:").trim()
+    // ufw speaks the language of the host
+    private suspend fun ufwStatus() = root.output("LC_ALL=C ufw status").lineSequence().first().substringAfter("Status:").trim()
 
     // the rule files number the rules as ufw delete does, the IPv4 ones first, whether ufw is on or off
     private suspend fun ufwRules(): List<Item> = root.output("cat /etc/ufw/user.rules; echo $SECTION; cat /etc/ufw/user6.rules").split("$SECTION\n").let { parseUfwTuples(it[0], it.getOrElse(1) { "" }) }
 
     private suspend fun ufwSettings(): Map<String, String> {
-        val (status, defaults, conf) = root.output("ufw status; echo $SECTION; cat /etc/default/ufw; echo $SECTION; cat /etc/ufw/ufw.conf").split("$SECTION\n") + List(3) { "" }
+        val (status, defaults, conf) = root.output("LC_ALL=C ufw status; echo $SECTION; cat /etc/default/ufw; echo $SECTION; cat /etc/ufw/ufw.conf").split("$SECTION\n") + List(3) { "" }
         fun value(text: String, key: String) = text.lines().firstOrNull { it.startsWith("$key=") }?.substringAfter('=')?.trim('"', ' ').orEmpty()
         fun policy(key: String) = POLICIES[value(defaults, key)].orEmpty()
         return linkedMapOf(

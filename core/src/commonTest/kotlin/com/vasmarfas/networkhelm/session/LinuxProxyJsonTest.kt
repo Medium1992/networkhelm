@@ -468,7 +468,7 @@ class LinuxProxyJsonTest {
 
     @Test
     fun theWizardOpensItsPortInUfwAndARemovedInboundClosesIt() = runTest {
-        val host = host(xrayKeys, "for t in" to ok("sing-box\nxray\nsystemctl\nufw\n"), "ufw status" to ok("Status: active\n"), "for n in \$(ufw status numbered" to ok())
+        val host = host(xrayKeys, "for t in" to ok("sing-box\nxray\nsystemctl\nufw\n"), "LC_ALL=C ufw status" to ok("Status: active\n"), "for n in \$(ufw status numbered" to ok())
         val session = SshHostSession(host, device, linux = true)
         session.add(MenuPath.parse("proxy/xray/inbound"), emptyMap())
         assertTrue(host.ran.any { it.startsWith("for n in \$(ufw status numbered") && it.endsWith(" && ufw allow 443/tcp comment networkhelm-port-xray-vless-reality") }, "${host.ran}")
@@ -627,7 +627,7 @@ class LinuxProxyJsonTest {
 
     @Test
     fun aNewPortOrTagOfAnInboundMovesItsRuleInUfw() = runTest {
-        val host = host("for t in" to ok("sing-box\nxray\nsystemctl\nufw\n"), "ufw status" to ok("Status: active\n"), "for n in \$(ufw status numbered" to ok())
+        val host = host("for t in" to ok("sing-box\nxray\nsystemctl\nufw\n"), "LC_ALL=C ufw status" to ok("Status: active\n"), "for n in \$(ufw status numbered" to ok())
         val session = SshHostSession(host, device, linux = true)
         val inbound = MenuPath.parse("proxy/xray/inbound")
         session.set(inbound, "1", mapOf("port" to "9443"))

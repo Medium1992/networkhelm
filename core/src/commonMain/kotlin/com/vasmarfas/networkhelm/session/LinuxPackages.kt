@@ -46,8 +46,8 @@ internal class LinuxPackages(private val ssh: SshSession, private val root: Root
     private suspend fun updates(): List<Item> {
         val manager = need()
         val rows = when (manager) {
-            Manager.Apt -> parseAptUpgradable(output("apt list --upgradable 2>/dev/null"))
-            Manager.Dnf, Manager.Yum -> parseDnfUpdates(output("${manager.tool} -q check-update"))
+            Manager.Apt -> parseAptUpgradable(output("LC_ALL=C apt list --upgradable 2>/dev/null"))
+            Manager.Dnf, Manager.Yum -> parseDnfUpdates(output("LC_ALL=C ${manager.tool} -q check-update"))
             Manager.Zypper -> parseZypperUpdates(output("zypper -q --no-refresh list-updates"))
             Manager.Pacman -> parsePacmanUpdates(ssh.exec("pacman -Qu").output)
             Manager.Apk -> parseApkUpdates(output("apk list -u"))

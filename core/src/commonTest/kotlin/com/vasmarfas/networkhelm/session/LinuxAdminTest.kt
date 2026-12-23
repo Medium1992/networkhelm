@@ -475,7 +475,7 @@ class LinuxAdminTest {
     @Test
     fun aCheckForUpdatesThatFailedIsNoEmptyList() = runTest {
         fun session(check: ExecResult) = SshHostSession(
-            Host(listOf("for t in" to ok("dnf\n"), "id -u" to ok("0\n"), "dnf -q check-update" to check, "rpm -qa" to ok("coreutils\t9.9-1.fc44\tx86_64\t1\tGNU\n"))), device, linux = true,
+            Host(listOf("for t in" to ok("dnf\n"), "id -u" to ok("0\n"), "LC_ALL=C dnf -q check-update" to check, "rpm -qa" to ok("coreutils\t9.9-1.fc44\tx86_64\t1\tGNU\n"))), device, linux = true,
         )
         val found = session(ExecResult("coreutils.x86_64  9.10-5.fc44  updates\n", "", 100)).rows("system/package/update").single()
         assertEquals("9.9-1.fc44" to "9.10-5.fc44", found["version"] to found["new-version"])

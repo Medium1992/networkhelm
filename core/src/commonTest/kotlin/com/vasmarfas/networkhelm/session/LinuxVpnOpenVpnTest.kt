@@ -77,7 +77,7 @@ class LinuxVpnOpenVpnTest {
         val host = VpnHost(
             listOf(
                 "for t in" to ok("openvpn\nsystemctl\nufw\n"), login, "full=1" to ok("--nh-zone-- +0300\n"), "d='/etc/openvpn/server/srv'" to ok(),
-                "umask 077; mkdir -p '/etc/openvpn/server'" to ok(), "rm -f" to ok(), "systemctl enable" to ok(), "ufw status" to ok("Status: active\n"), "for n in" to ok(),
+                "umask 077; mkdir -p '/etc/openvpn/server'" to ok(), "rm -f" to ok(), "systemctl enable" to ok(), "LC_ALL=C ufw status" to ok("Status: active\n"), "for n in" to ok(),
                 "B=\$(mktemp" to ok("4242 /tmp/networkhelm-vpn.Ab12Cd\n"), "systemctl start" to ok(), "kill" to ok(),
             ),
         )
