@@ -148,7 +148,9 @@ internal class LinuxPackages(private val ssh: SshSession, private val root: Root
     private fun List<String>.joined() = joinToString(" ") { quote(it) }
 
     private companion object {
-        const val APT = "DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=60"
+        // dpkg asks what to do with a setting file the host has changed, and with nobody to answer it leaves the package not set up:
+        // the file of the host stays, and the new one lies beside it as .dpkg-dist
+        const val APT = "DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=60 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold"
         val PACKAGE = Regex("[A-Za-z0-9][A-Za-z0-9+._:@-]*")
         val INSTALLED = listOf("name", "version", "architecture", "size", "description")
         val UPDATE = listOf("name", "version", "new-version", "architecture", "repository")

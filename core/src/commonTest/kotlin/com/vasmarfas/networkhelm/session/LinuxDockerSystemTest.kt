@@ -75,7 +75,7 @@ class LinuxDockerSystemTest {
         val install = assertNotNull(docker(fresh, setOf("apt-get", "systemctl")).tables.getValue("container-engine").run)
         assertEquals("apt said\nsystemctl said", install("install", mapOf("numbers" to "docker,compose")).single()["output"])
         assertEquals(
-            listOf("DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=60 install 'docker.io' 'docker-compose-v2' 2>&1"),
+            listOf("DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=60 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold install 'docker.io' 'docker-compose-v2' 2>&1"),
             fresh.ran.filter { it.startsWith("DEBIAN_FRONTEND=") },
         )
         assertTrue(fresh.ran.last().startsWith("if command -v systemctl >/dev/null 2>&1; then systemctl enable --now docker; else rc-update add docker default"))

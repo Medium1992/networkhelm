@@ -460,7 +460,7 @@ class LinuxAdminTest {
         val session = SshHostSession(host, device, linux = true)
         val menuAgain = async(start = CoroutineStart.UNDISPATCHED) { session.structure.first() }
         assertEquals("rd-test", session.add(MenuPath.parse("system/package"), mapOf("name" to "rd-test")))
-        assertEquals("DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=60 install 'rd-test' 2>&1", host.ran.last())
+        assertEquals("DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=60 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold install 'rd-test' 2>&1", host.ran.last())
         menuAgain.await()
         val upgraded = session.run(MenuPath.parse("system/package/update"), "upgrade", mapOf("numbers" to "bash,apt")).toList()
         assertEquals("Setting up rd-test (1.0) ...", upgraded.single()["output"])
