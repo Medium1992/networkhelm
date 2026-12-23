@@ -80,7 +80,7 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
                 service.bring("up")
             }
             cacheDir -> root.proxied("squid -N -z -f $SQUID_CONF >/dev/null")
-            running -> root.proxied("squid -k reconfigure -f $SQUID_CONF")
+            running -> root.proxied(SQUID_RECONFIGURE)
         }
     }
 
@@ -124,6 +124,7 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
         val file = host.passwd ?: throw noUsers()
         if (name in host.users) throw DeviceException(ErrorCategory.ArgumentValue, "Squid has the user $name already")
         putUser(file, name, values["password"].orEmpty())
+        reread(host)
         return name
     }
 
@@ -131,14 +132,25 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
         val host = state()
         val file = host.passwd ?: throw noUsers()
         val name = id?.takeIf { it in host.users } ?: throw DeviceException(ErrorCategory.MissingItem, "Squid has no user $id")
-        changes["password"]?.ifEmpty { null }?.let { putUser(file, name, it) }
+        changes["password"]?.ifEmpty { null }?.let {
+            putUser(file, name, it)
+            reread(host)
+        }
     }
 
     private suspend fun removeUsers(ids: List<String>) {
-        val file = state().passwd ?: throw noUsers()
+        val host = state()
+        val file = host.passwd ?: throw noUsers()
         root.proxied(
             $$"""umask 077; t=$(mktemp) || exit 1; for u in $${ids.joinToString(" ") { quote(it) }}; do awk -F: -v u="$u" '$1 != u' $${quote(file)} > "$t" && cat "$t" > $${quote(file)} || { rm -f "$t"; exit 1; }; done; rm -f "$t"""",
         )
+        reread(host)
+    }
+
+    // Squid lets a login it knows in for two hours without a look at the file, and its helper misses the second of two changes made within
+    // a second: only a reconfigure ends the login of a removed user and of an old password at once
+    private suspend fun reread(host: SquidState) {
+        if (running(host.state)) root.proxied(SQUID_RECONFIGURE)
     }
 
     // the hash is made on the host from the input, by openssl or, on Alpine without it, by cryptpw of busybox; the file is written in place
@@ -512,6 +524,8 @@ for g in "$f" "$f".*; do [ -f "$g" ] || continue; case "$g" in *.gz) gzip -dc "$
   if (t >= now - 86400) { y["client " $3] += b; y["domain " d] += b } }
 END { for (k in r) print k, r[k], y[k] + 0, w[k] + 0, m[k] }' | sort -k6,6nr | awk '++n[$1] <= 500'
 true"""
+
+private const val SQUID_RECONFIGURE = "squid -k reconfigure -f $SQUID_CONF"
 
 // squid -k parse prints each line it reads; only what failed comes back, masked, with the status of Squid
 private val SQUID_CHECK = $$"""o=$(squid -k parse -f $$SQUID_CONF 2>&1); r=$?; printf '%s\n' "$o" | grep -E 'FATAL|ERROR|Bungled' | $$PROXY_MASK; exit $r"""

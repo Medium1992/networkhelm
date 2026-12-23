@@ -108,6 +108,22 @@ class LinuxProxySquidTest {
         assertTrue(host.sent.none { "rd-test-carol" in it }, "${host.sent}")
     }
 
+    // Squid lets a login it knows in for two hours without a look at the file
+    @Test
+    fun aRemovedUserAndAnOldPasswordEndAtOnceInARunningSquid() = runTest {
+        val changes = listOf<suspend SshHostSession.() -> Unit>(
+            { remove(user, listOf("bob")) }, { set(user, "bob", mapOf("password" to "rd-test-new")) }, { add(user, mapOf("name" to "carol", "password" to "rd-test-carol")) },
+        )
+        for (change in changes) {
+            val host = host(state(auth = true))
+            SshHostSession(host, device, linux = true).change()
+            assertEquals("squid -k reconfigure -f /etc/squid/squid.conf", host.ran.last())
+            val stopped = host(state(auth = true).replace("active", "inactive"))
+            SshHostSession(stopped, device, linux = true).change()
+            assertTrue(stopped.ran.none { it.startsWith("squid -k") }, "${stopped.ran}")
+        }
+    }
+
     // what the summary of the host printed for an access log of four requests, one of them older than 30 days, in a file of gzip beside it
     @Test
     fun theClientsAndSitesOfTheAccessLogComeByTheirBytes() {
