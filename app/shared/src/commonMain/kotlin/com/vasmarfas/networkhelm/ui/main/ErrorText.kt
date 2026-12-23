@@ -431,8 +431,11 @@ import networkhelm.app.shared.generated.resources.error_router_refused_login
 import networkhelm.app.shared.generated.resources.error_router_silent
 import networkhelm.app.shared.generated.resources.error_rule_parts
 import networkhelm.app.shared.generated.resources.error_rule_within_chain
+import networkhelm.app.shared.generated.resources.error_rules_late
 import networkhelm.app.shared.generated.resources.error_rules_lost
 import networkhelm.app.shared.generated.resources.error_rules_lost_detail
+import networkhelm.app.shared.generated.resources.error_rules_not_back
+import networkhelm.app.shared.generated.resources.error_rules_not_back_kept
 import networkhelm.app.shared.generated.resources.error_rules_rollback
 import networkhelm.app.shared.generated.resources.error_server_closed_no_answer
 import networkhelm.app.shared.generated.resources.error_session_closed
@@ -798,7 +801,10 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "%1\$s has no chain %2\$s" to Res.string.error_no_chain,
     "the host did not keep what it had before the change: %1\$s" to Res.string.error_rules_lost_detail,
     "the host did not keep what it had before the change" to Res.string.error_rules_lost,
-    "the host stopped answering after the change: what it had comes back in a minute" to Res.string.error_rules_rollback,
+    "the host stopped answering after the change: what it had comes back in %1\$s s" to Res.string.error_rules_rollback,
+    "the change took longer than %1\$s s, and the host put back what it had" to Res.string.error_rules_late,
+    "the host did not put back what it had before the change: %1\$s" to Res.string.error_rules_not_back,
+    "the host did not put back what it had before the change and keeps it in %1\$s: %2\$s" to Res.string.error_rules_not_back_kept,
     "%1\$s: %2\$s is not a value it takes" to Res.string.error_value_not_taken,
     "%1\$s: a value is needed" to Res.string.error_value_needed,
     "%1\$s gave no JSON" to Res.string.error_command_no_json,

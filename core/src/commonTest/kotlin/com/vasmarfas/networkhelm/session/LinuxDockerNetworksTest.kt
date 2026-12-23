@@ -27,6 +27,7 @@ class LinuxDockerNetworksTest {
             "ls /sys/class/net" to ok("eth0\nlo\nwlan0\n"),
             "id -u" to ok("0\n"),
             "B=" to ok("4242 /tmp/networkhelm-docker.k3Jd9a\n"),
+            "kill 4242" to ok(),
             "true" to ok(),
         ),
     ) { DockerEngine(listOf("GET /version " to engineAnswer(VERSION)) + answers) }

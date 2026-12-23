@@ -1669,7 +1669,10 @@
     <string name="error_no_chain">%1$s has no chain %2$s</string>
     <string name="error_rules_lost_detail">the host did not keep what it had before the change: %1$s</string>
     <string name="error_rules_lost">the host did not keep what it had before the change</string>
-    <string name="error_rules_rollback">the host stopped answering after the change: what it had comes back in a minute</string>
+    <string name="error_rules_rollback">the host stopped answering after the change: what it had comes back in %1$s s</string>
+    <string name="error_rules_late">the change took longer than %1$s s, and the host put back what it had</string>
+    <string name="error_rules_not_back">the host did not put back what it had before the change: %1$s</string>
+    <string name="error_rules_not_back_kept">the host did not put back what it had before the change and keeps it in %1$s: %2$s</string>
     <string name="error_value_not_taken">%1$s: %2$s is not a value it takes</string>
     <string name="error_value_needed">%1$s: a value is needed</string>
     <string name="error_command_no_json">%1$s gave no JSON</string>

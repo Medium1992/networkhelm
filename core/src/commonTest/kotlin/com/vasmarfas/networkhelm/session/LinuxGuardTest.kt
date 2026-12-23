@@ -15,8 +15,8 @@ import kotlin.test.assertTrue
 
 class LinuxGuardTest {
 
-    // a host whose session ends with the change, as one that sends its answers into a new tunnel does
-    private class Cut : SshSession {
+    // a host whose session may end with the change, as one that sends its answers into a new tunnel does
+    private class Cut(private val end: ExecResult = ExecResult("", "", 0)) : SshSession {
         val ran = mutableListOf<String>()
         var alive = true
 
@@ -26,6 +26,7 @@ class LinuxGuardTest {
             return when {
                 command == "id -u" -> ExecResult("0\n", "", 0)
                 command.startsWith("B=") -> ExecResult("4242 /tmp/networkhelm-vpn.Ab12Cd\n", "", 0)
+                command.startsWith("kill") -> end
                 else -> ExecResult("", "", 0)
             }
         }
@@ -48,7 +49,26 @@ class LinuxGuardTest {
             }
         }
         assertEquals(ErrorCategory.ConnectionLost, failed.category)
-        assertEquals("the host stopped answering after the change: what it had comes back in a minute", failed.message)
+        assertEquals("the host stopped answering after the change: what it had comes back in 60 s", failed.message)
         assertTrue(host.ran.none { it.startsWith("kill") }, "${host.ran}")
+    }
+
+    @Test
+    fun aRestoreThatFailsIsToldWithThePlaceOfTheCopy() = runTest {
+        val host = Cut(ExecResult("", "cp: cannot stat\n", 1))
+        val files = LinuxGuard.Backup("vpn", "cp -a /etc/wireguard \"\$B/wg\"", "cp -a \"\$1/wg\" /etc")
+        val failed = assertFailsWith<DeviceException> { LinuxGuard(host, Root(host, null), null).guarded(files) { throw IllegalStateException("wg-quick failed") } }
+        assertEquals("the host did not put back what it had before the change and keeps it in /tmp/networkhelm-vpn.Ab12Cd: wg-quick failed\ncp: cannot stat", failed.message)
+
+        // the change made no network, so there is none to take away
+        val undone = LinuxGuard.Backup("vpn", "true", "docker network rm rdtest")
+        assertEquals("no such driver", assertFailsWith<IllegalStateException> { LinuxGuard(host, Root(host, null), null).guarded(undone) { throw IllegalStateException("no such driver") } }.message)
+    }
+
+    @Test
+    fun aChangeTheHostTookBackUnderWayIsNoSuccess() = runTest {
+        val host = Cut(ExecResult("", "rm: cannot remove '/tmp/networkhelm-vpn.Ab12Cd/armed'\n", 1))
+        val failed = assertFailsWith<DeviceException> { LinuxGuard(host, Root(host, null), null).guarded(LinuxGuard.Backup("vpn", "true", "tailscale down"), 90) { } }
+        assertEquals("the change took longer than 90 s, and the host put back what it had", failed.message)
     }
 }

@@ -266,10 +266,10 @@ class LinuxAdminTest {
         assertEquals(listOf("filter/INPUT/1"), session.rows("firewall/iptables").map { it.id })
         session.add(MenuPath.parse("firewall/iptables"), mapOf("table" to "filter", "chain" to "INPUT", "rule" to "-p tcp --dport 22 -m comment --comment \"rd ssh\" -j ACCEPT", "position" to "1"))
         val guard = host.ran.single { it.startsWith("B=") }
-        assertTrue("iptables-save > \"\$B/rules\"" in guard && "sleep 60; iptables-restore < \"\$1/rules\"" in guard, guard)
+        assertTrue("iptables-save > \"\$B/rules\"" in guard && "sleep 60; { rm \"\$1/armed\" && { iptables-restore < \"\$1/rules\"; }" in guard, guard)
         val change = host.ran.indexOfFirst { it.startsWith("iptables -w") }
         assertEquals("iptables -w -t filter -I INPUT 1 '-p' 'tcp' '--dport' '22' '-m' 'comment' '--comment' 'rd ssh' '-j' 'ACCEPT'", host.ran[change])
-        assertEquals("kill 4242; rm -rf '/tmp/networkhelm-firewall.Ab12Cd'", host.ran.last())
+        assertEquals("kill 4242; rm '/tmp/networkhelm-firewall.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-firewall.Ab12Cd'", host.ran.last())
 
         session.remove(MenuPath.parse("firewall/iptables"), listOf("filter/INPUT/1", "filter/INPUT/3"))
         assertTrue("iptables -w -t filter -D INPUT 3 && iptables -w -t filter -D INPUT 1" in host.ran, "${host.ran}")
@@ -291,7 +291,10 @@ class LinuxAdminTest {
         val refused = assertFailsWith<DeviceException> { session.add(MenuPath.parse("firewall/iptables"), rule) }
         assertTrue("no new SSH session" in refused.message.orEmpty(), refused.message)
         assertEquals(2, logins)
-        assertEquals("kill 4242; sh -c 'iptables-restore < \"\$1/rules\"' restore '/tmp/networkhelm-firewall.Ab12Cd'; rm -rf '/tmp/networkhelm-firewall.Ab12Cd'", locked.ran.last())
+        assertEquals(
+            "kill 4242; [ ! -e '/tmp/networkhelm-firewall.Ab12Cd/armed' ] || sh -c 'rm \"\$1/armed\" && { iptables-restore < \"\$1/rules\"; } && rm -rf \"\$1\"' restore '/tmp/networkhelm-firewall.Ab12Cd'",
+            locked.ran.last(),
+        )
 
         val single = host()
         var tried = 0
@@ -300,7 +303,7 @@ class LinuxAdminTest {
             throw DeviceException(ErrorCategory.PermissionDenied, "a second session is refused")
         }.add(MenuPath.parse("firewall/iptables"), rule)
         assertEquals(1, tried)
-        assertEquals("kill 4242; rm -rf '/tmp/networkhelm-firewall.Ab12Cd'", single.ran.last())
+        assertEquals("kill 4242; rm '/tmp/networkhelm-firewall.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-firewall.Ab12Cd'", single.ran.last())
     }
 
     @Test

@@ -106,7 +106,7 @@ class LinuxVpnOpenVpnTest {
             "systemctl start 'openvpn-server@srv'; sleep 5; if systemctl is-active -q 'openvpn-server@srv'; then exit 0; fi; journalctl -u 'openvpn-server@srv' -n 12 --no-pager -o cat; exit 1",
             host.ran[host.ran.indexOf(guard) + 1],
         )
-        assertEquals(listOf("kill 4242; rm -rf '/tmp/networkhelm-vpn.Ab12Cd'", "systemctl enable 'openvpn-server@srv'"), host.ran.takeLast(2), "it starts at boot once the guard let it start")
+        assertEquals(listOf("kill 4242; rm '/tmp/networkhelm-vpn.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-vpn.Ab12Cd'", "systemctl enable 'openvpn-server@srv'"), host.ran.takeLast(2), "it starts at boot once the guard let it start")
 
         val taken = VpnHost(listOf(tools, login, "full=1" to ok("--nh-zone-- +0300\n"), "[ -e '/etc/openvpn/server/srv' ]" to ok()))
         val there = assertFailsWith<DeviceException> { SshHostSession(taken, device, linux = true).add(servers, mapOf("name" to "srv")) }
@@ -135,7 +135,7 @@ class LinuxVpnOpenVpnTest {
             host.ran.single { it.startsWith("systemctl restart") },
         )
         val restore = host.ran.last()
-        assertTrue(restore.startsWith("kill 4242; sh -c '") && "cp -p \"\$1/conf\"" in restore && "systemctl start" in restore, restore)
+        assertTrue(restore.startsWith("kill 4242; [ ! -e '/tmp/networkhelm-vpn.Ab12Cd/armed' ] || sh -c '") && "cp -p \"\$1/conf\"" in restore && "systemctl start" in restore, restore)
     }
 
     @Test
@@ -228,7 +228,7 @@ class LinuxVpnOpenVpnTest {
         )
         val wanted = host.ran.indexOfFirst { it.startsWith("systemctl enable 'networkhelm-nat-openvpn-srv.service' && ") }
         assertTrue(wanted in 0 until host.ran.indexOf(host.ran.single { it.startsWith("B=") }), "the unit of NAT is wanted by the server before it starts: ${host.ran}")
-        val started = host.ran.indexOf("kill 4242; rm -rf '/tmp/networkhelm-vpn.Ab12Cd'")
+        val started = host.ran.indexOf("kill 4242; rm '/tmp/networkhelm-vpn.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-vpn.Ab12Cd'")
         assertEquals("systemctl enable 'openvpn-server@srv'", host.ran[started + 1], "it starts at boot once the guard let it start")
         assertTrue(host.ran.drop(started).any { it.startsWith("umask 077; e=") && it.endsWith("\"\$e\" build-client-full 'client1' nopass >/dev/null") }, "${host.ran}")
     }

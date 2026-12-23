@@ -21,7 +21,7 @@ class LinuxDockerSystemTest {
 
     // root is the login, and the guard keeps its folder and answers after the change
     private fun host(vararg answers: Pair<String, ByteArray>, commands: List<Pair<String, ExecResult>> = emptyList(), tool: String = "docker") = DockerHost(
-        listOf("$tool system dial-stdio </dev/null" to ok(), "date +%z" to ok("+0300\n"), "id -u" to ok("0\n"), "B=" to ok("4242 /tmp/networkhelm-docker.k3Jd9a\n"), "true" to ok()) +
+        listOf("$tool system dial-stdio </dev/null" to ok(), "date +%z" to ok("+0300\n"), "id -u" to ok("0\n"), "B=" to ok("4242 /tmp/networkhelm-docker.k3Jd9a\n"), "kill 4242" to ok(), "true" to ok()) +
             commands,
     ) { DockerEngine(listOf("GET /version " to engineAnswer(VERSION)) + answers) }
 

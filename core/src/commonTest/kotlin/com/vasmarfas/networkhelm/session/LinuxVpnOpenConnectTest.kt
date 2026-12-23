@@ -105,7 +105,7 @@ class LinuxVpnOpenConnectTest {
         val refused = host("inactive", "systemctl start" to ExecResult("", journal, 1))
         val failed = assertFailsWith<DeviceException> { SshHostSession(refused, device, linux = true).run(connections, "up", mapOf("numbers" to "office")).toList() }
         assertEquals(journal.trim(), failed.message)
-        assertTrue(refused.ran.last().startsWith("kill 4242; sh -c 'systemctl stop networkhelm-openconnect-office.service'"), refused.ran.last())
+        assertTrue(refused.ran.last().startsWith("kill 4242; [ ! -e '/tmp/networkhelm-vpn.Ab12Cd/armed' ] || sh -c 'rm \"\$1/armed\" && rm -rf \"\$1\" && { systemctl stop networkhelm-openconnect-office.service; }'"), refused.ran.last())
 
         val running = host("active")
         SshHostSession(running, device, linux = true).run(connections, "down", mapOf("numbers" to "office")).toList()

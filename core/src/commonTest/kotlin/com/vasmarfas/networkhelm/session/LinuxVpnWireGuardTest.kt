@@ -249,7 +249,7 @@ class LinuxVpnWireGuardTest {
             "if systemctl cat wg-quick@'wg0' >/dev/null 2>&1 && ! systemctl is-active -q wg-quick@'wg0'; then systemctl start wg-quick@'wg0'; else wg-quick up 'wg0'; fi",
             host.ran[host.ran.indexOf(guard) + 1],
         )
-        assertTrue(host.ran.last().startsWith("kill 4242; sh -c '") && "wg-quick down" in host.ran.last(), host.ran.last())
+        assertTrue(host.ran.last().startsWith("kill 4242; [ ! -e '/tmp/networkhelm-vpn.Ab12Cd/armed' ] || sh -c '") && "wg-quick down" in host.ran.last(), host.ran.last())
     }
 
     @Test
@@ -344,7 +344,7 @@ class LinuxVpnWireGuardTest {
             "if systemctl cat wg-quick@'wg1' >/dev/null 2>&1 && ! systemctl is-active -q wg-quick@'wg1'; then systemctl start wg-quick@'wg1'; else wg-quick up 'wg1'; fi",
             host.ran[host.ran.indexOf(guard) + 1],
         )
-        assertEquals(listOf("kill 4242; rm -rf '/tmp/networkhelm-vpn.Ab12Cd'", "systemctl enable wg-quick@'wg1'"), host.ran.takeLast(2), "it starts at boot once the guard let it come up")
+        assertEquals(listOf("kill 4242; rm '/tmp/networkhelm-vpn.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-vpn.Ab12Cd'", "systemctl enable wg-quick@'wg1'"), host.ran.takeLast(2), "it starts at boot once the guard let it come up")
 
         session.set(wg, "wg9", mapOf("listen-port" to "51830"))
         assertTrue(host.ran.last().endsWith(" && ufw allow 51830/udp comment networkhelm-port-wg9"), host.ran.last())

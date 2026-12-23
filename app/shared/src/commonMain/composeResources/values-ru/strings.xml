@@ -1683,7 +1683,10 @@
     <string name="error_no_chain">%1$s: нет цепочки %2$s</string>
     <string name="error_rules_lost_detail">хост не сохранил то, что было до правки: %1$s</string>
     <string name="error_rules_lost">хост не сохранил то, что было до правки</string>
-    <string name="error_rules_rollback">после правки хост перестал отвечать: прежнее состояние вернётся через минуту</string>
+    <string name="error_rules_rollback">после правки хост перестал отвечать: прежнее состояние вернётся через %1$s с</string>
+    <string name="error_rules_late">правка заняла больше %1$s с, и хост вернул прежнее состояние</string>
+    <string name="error_rules_not_back">хост не вернул то, что было до правки: %1$s</string>
+    <string name="error_rules_not_back_kept">хост не вернул то, что было до правки, копия лежит в %1$s: %2$s</string>
     <string name="error_value_not_taken">%1$s: значение %2$s не подходит</string>
     <string name="error_value_needed">%1$s: нужно значение</string>
     <string name="error_command_no_json">%1$s не выдал JSON</string>

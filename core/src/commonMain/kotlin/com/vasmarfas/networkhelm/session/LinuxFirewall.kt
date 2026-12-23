@@ -131,8 +131,12 @@ internal class LinuxFirewall(
 
     private suspend fun removeUfw(ids: List<String>) {
         val numbers = ids.map { it.toIntOrNull() ?: throw DeviceException(ErrorCategory.MissingItem, "ufw has no rule $it") }.sortedDescending()
-        guard.guarded(UFW_BACKUP) { root.output(numbers.joinToString(" && ") { "ufw --force delete $it" }) }
+        guardedSteps(UFW_BACKUP, numbers.map { "ufw --force delete $it" })
     }
+
+    // each command of ufw and firewalld takes up to a second or two, so a change of many rules has more time than a minute
+    private suspend fun guardedSteps(backup: LinuxGuard.Backup, steps: List<String>) =
+        guard.guarded(backup, maxOf(60, 30 + 2 * steps.size)) { root.output(steps.joinToString(" && ")) }
 
     private suspend fun changeUfwRule(id: String?, changes: Map<String, String?>) {
         val rules = ufwRules()
@@ -155,7 +159,7 @@ internal class LinuxFirewall(
         val numbers = gone.flatMap { listOfNotNull(it, twin(it, rules)) }.map { it.id.toInt() }.distinct().sortedDescending()
         val at = place?.let { it - numbers.count { number -> number < it } }?.takeIf { it in 1..rules.size - numbers.size }
         val steps = numbers.map { "ufw --force delete $it" } + added.mapIndexed { index, values -> ufwRule(values, at?.let { "${it + index}" }.orEmpty()) }
-        guard.guarded(UFW_BACKUP) { root.output(steps.joinToString(" && ")) }
+        guardedSteps(UFW_BACKUP, steps)
     }
 
     private fun ufwValues(rule: Item): Map<String, String> {
@@ -177,7 +181,7 @@ internal class LinuxFirewall(
         val steps = ufwSteps(changes)
         if (steps.isEmpty()) return
         if (changes["enabled"] in ValueType.Flag.on) sshAllowedByUfw()
-        guard.guarded(UFW_BACKUP) { root.output(steps.joinToString(" && ")) }
+        guardedSteps(UFW_BACKUP, steps)
     }
 
     private fun ufwSteps(changes: Map<String, String?>): List<String> = buildList {
@@ -244,8 +248,7 @@ internal class LinuxFirewall(
     }
 
     private suspend fun removeFirewalld(ids: List<String>) {
-        val steps = ids.map(::firewalldRemoval)
-        guard.guarded(FIREWALLD_BACKUP) { root.output(steps.joinToString(" && ")) }
+        guardedSteps(FIREWALLD_BACKUP, ids.map(::firewalldRemoval))
     }
 
     private fun firewalldRemoval(id: String): String {
@@ -288,7 +291,7 @@ internal class LinuxFirewall(
 
     private suspend fun setZone(id: String?, changes: Map<String, String?>) {
         val steps = zoneSteps(id.orEmpty(), changes)
-        if (steps.isNotEmpty()) guard.guarded(FIREWALLD_BACKUP) { root.output(steps.joinToString(" && ")) }
+        if (steps.isNotEmpty()) guardedSteps(FIREWALLD_BACKUP, steps)
     }
 
     private fun zoneSteps(id: String, changes: Map<String, String?>): List<String> {
