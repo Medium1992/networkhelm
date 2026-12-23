@@ -412,6 +412,9 @@ class LayoutTest {
         assertTrue("ping" in paths())
         assertTrue("tool/ping" !in paths())
         assertTrue("interface" in paths())
+        assertTrue(paths().none { it in setOf("interface/wifi", "interface/wireguard", "ip/vrf", "routing/table") }, "menus of RouterOS 7 only: ${paths()}")
+        val routing = tab.menu.orEmpty().single { it.title == "Routing" }.items.map { it.title }
+        assertEquals(routing.distinct(), routing, "the menu of each version stands alone")
         resume.complete(Unit)
         job.join()
         assertTrue("ping" in paths())
