@@ -860,7 +860,7 @@ Dante is called danted in Debian and Ubuntu and sockd in Fedora, Arch and Alpine
 
 - the settings outside the rules: internal, external and the rotation of its addresses, SOCKS and client methods, the users it runs as, negotiation, connect and idle timeouts, the log.
 - client and socks rules in the order Dante checks them. A new rule goes before the rule of its kind for any addresses.
-- the users of the username method. These are system accounts without a shell, their passwords go to chpasswd.
+- the users of the username method. These are system accounts without a shell, their passwords go to chpasswd. An SSH server that takes passwords still lets them open tunnels (`ssh -N -L`) into the network of the host: `DenyUsers` or `AllowGroups` in sshd_config shuts them out.
 
 A changed file goes through `danted -V` or `sockd -V` and comes back on an error. The file from the packages does not set internal and does not pass the check until the address is set.
 
