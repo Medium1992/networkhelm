@@ -6,6 +6,7 @@ import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.ValueType
 import com.vasmarfas.networkhelm.nettools.Ipv4
+import com.vasmarfas.networkhelm.nettools.inBlock
 import com.vasmarfas.networkhelm.openwrt.quote
 import com.vasmarfas.networkhelm.ssh.SshSession
 import kotlinx.serialization.SerializationException
@@ -135,16 +136,19 @@ internal class LinuxVpnIpsec(private val ssh: SshSession, private val root: Root
         if (manager != null) nat.set(manager, "ipsec-$name", pools, emptyList(), true, policy = true) else unit?.let { root.natUnit(it, hookFile(it, name), ipsecNat(name, pools, "iptables-save" in tools())) }
     }
 
+    // charon keeps the sessions of a connection it no longer has, so they end once it is gone
     private suspend fun remove(ids: List<String>) {
         val host = state()
         val gone = ids.map { own(host, it) }
+        val from = ssh.exec("echo \"\$SSH_CONNECTION\"").output.substringBefore(' ').removePrefix("::ffff:")
+        gone.firstOrNull { inBlock(it.pool, from) || inBlock(it.pool6, from) }?.let { throw DeviceException(ErrorCategory.ArgumentValue, "this session goes over ${it.name}, and it would end with it") }
         for (connection in gone) {
             if ("ipsec-${connection.name}" in host.nat) natFor(host, connection.name, listOf(connection.pool, connection.pool6).filter { it.isNotEmpty() }, false)
             nat.open("ipsec-${connection.name}", emptyList())
         }
         root.masked(
             "cd /etc/swanctl && rm -f " + gone.joinToString(" ") { "conf.d/$PREFIX${it.name}.conf networkhelm/$PREFIX${it.name}-ca.key x509ca/$PREFIX${it.name}-ca.crt private/$PREFIX${it.name}.key x509/$PREFIX${it.name}.crt" } +
-                " && swanctl --load-all >/dev/null",
+                " && swanctl --load-all >/dev/null && " + gone.joinToString(" && ") { ikeTerminate(it.name) },
         )
     }
 
@@ -323,18 +327,24 @@ internal class LinuxVpnIpsec(private val ssh: SshSession, private val root: Root
         writeSecrets(users + EapSecret(name, password.ifEmpty { newSecret() }, disabled))
     }
 
-    // an empty password leaves the one there is; a user turned off loses its sessions
+    // an empty password leaves the one there is
     suspend fun setEap(name: String, password: String?, disabled: Boolean?) {
         val users = secrets()
         val user = users.firstOrNull { it.name == name } ?: throw DeviceException(ErrorCategory.MissingItem, "the host has no VPN user $name")
         writeSecrets(users.map { if (it === user) EapSecret(name, password?.ifEmpty { null } ?: user.secret, disabled ?: user.disabled) else it })
-        if (disabled == true) {
-            val ids = root.masked("swanctl --list-sas --raw 2>/dev/null; true").lines().filter { " remote-eap-id=$name " in it }.mapNotNull { UNIQUE.find(it)?.groupValues?.get(1) }
-            for (id in ids) root.masked("swanctl --terminate --ike-id $id --force >/dev/null")
-        }
+        if (disabled == true) endSessions(listOf(name))
     }
 
-    suspend fun removeEap(names: List<String>) = writeSecrets(secrets().filter { it.name !in names })
+    suspend fun removeEap(names: List<String>) {
+        writeSecrets(secrets().filter { it.name !in names })
+        endSessions(names)
+    }
+
+    // charon asks for the secret only as a client comes in, so the sessions of a user turned off or removed end here
+    private suspend fun endSessions(users: List<String>) {
+        val sas = root.masked("swanctl --list-sas --raw 2>/dev/null; true").lines().filter { line -> users.any { " remote-eap-id=$it " in line } }
+        for (id in sas.mapNotNull { UNIQUE.find(it)?.groupValues?.get(1) }) root.masked("swanctl --terminate --ike-id $id --force >/dev/null")
+    }
 
     // the server, the login and the password of a user for each server of IKEv2 made here
     suspend fun credentials(name: String): List<Item> {

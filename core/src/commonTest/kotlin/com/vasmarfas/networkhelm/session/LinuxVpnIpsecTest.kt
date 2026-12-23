@@ -345,6 +345,22 @@ class LinuxVpnIpsecTest {
         session.set(users, "alice", mapOf("disabled" to "yes"))
         assertTrue("#[disabled]     eap-alice {" in host.given.last(), host.given.last())
         assertEquals("swanctl --terminate --ike-id 7 --force >/dev/null", host.ran.last())
+        host.ran.clear()
+        session.remove(users, listOf("alice"))
+        assertEquals("swanctl --terminate --ike-id 7 --force >/dev/null", host.ran.last())
+    }
+
+    // charon keeps the sessions of a connection that is gone, and a client of a removed server stayed in
+    @Test
+    fun aServerGoesWithItsSessionsUnlessThisOneIsAmongThem() = runTest {
+        val host = host()
+        SshHostSession(host, device, linux = true).remove(ipsec, listOf("rw"))
+        assertTrue(host.ran.last().endsWith(" && swanctl --load-all >/dev/null && ${ikeTerminate("rw")}"), host.ran.last())
+
+        val over = host(true, "echo \"\$SSH_CONNECTION\"" to ok("10.10.10.4 50000 192.168.10.250 22\n"))
+        val kept = assertFailsWith<DeviceException> { SshHostSession(over, device, linux = true).remove(ipsec, listOf("rw")) }
+        assertEquals("this session goes over rw, and it would end with it", kept.message)
+        assertTrue(over.ran.none { "rm -f" in it }, "${over.ran}")
     }
 
     @Test
