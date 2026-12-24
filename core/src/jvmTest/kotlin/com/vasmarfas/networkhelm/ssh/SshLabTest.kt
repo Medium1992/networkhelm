@@ -96,6 +96,21 @@ class SshLabTest {
         }
     }
 
+    // dropbear gives each connection a process of its own, the parent of what runs over it
+    @Test
+    fun aCommandCutOffWithItsConnectionIsNoFinishedOne() {
+        val cut = "echo rd-test; kill \$PPID; sleep 5"
+        session("openwrt") { ssh, _ ->
+            assertEquals("rd-test\n" to 0, ssh.exec("echo rd-test").let { it.output to it.exitStatus })
+            assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { ssh.exec(cut) }.category)
+            assertFalse(ssh.connected)
+        }
+        session("openwrt") { ssh, _ ->
+            assertEquals("rd-test\n", ssh.process("echo rd-test").readUntil("\u0000"))
+            assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { ssh.process(cut).readUntil("\u0000") }.category)
+        }
+    }
+
     @Test
     fun routerOs6AgreesOnAlgorithmsWithJsch() = runBlocking {
         val lab = Lab.require("chr6.host", "chr6.ssh.hostKey")
