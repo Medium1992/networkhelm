@@ -106,6 +106,18 @@ class LinuxVpnUsersTest {
         assertEquals(changes, host.given.size)
     }
 
+    // pptpd takes no user without a password, and a peer of WireGuard made before it would leave the name taken
+    @Test
+    fun aUserWithoutThePasswordAServerNeedsGetsNoServer() = runTest {
+        val pptp = "--nh-pptp-- active enabled\nlocalip 10.86.0.1\nremoteip 10.86.0.10-100\n--nh-pptp-options-- /etc/ppp/pptpd-options\nname pptpd\n--nh-pptp-users-- pptpd\n"
+        val host = host("for t in" to ok("wg\nwg-quick\nopenvpn\npptpd\nsystemctl\n"), "c=/etc/pptpd.conf" to ok(pptp))
+        val session = SshHostSession(host, device, linux = true)
+        val added = assertFailsWith<DeviceException> { session.add(users, mapOf("name" to "tv", "servers" to "wireguard/wg0,pptp")) }
+        val changed = assertFailsWith<DeviceException> { session.set(users, "phone", mapOf("servers" to "wireguard/wg0,openvpn/srv,pptp")) }
+        assertEquals(listOf("password: a value is needed", "password: a value is needed"), listOf(added.message, changed.message))
+        assertEquals(emptyList(), host.given)
+    }
+
     @Test
     fun theLimitsOfAPeerAndOfAnInterfaceGoWithThem() = runTest {
         val kept = "laptop wg0 10.66.0.2/32 1000 1000\nphone wg0 10.66.0.3/32 2000 2000\nguest wg1 10.66.0.3/32 3000 3000\n"

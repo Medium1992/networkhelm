@@ -100,6 +100,7 @@ internal class LinuxVpnUsers(
         val chosen = chosen(values["servers"])
         val rates = values["rate-limit"]?.ifEmpty { null }?.let { rates(it, chosen) }
         val password = values["password"].orEmpty().ifEmpty { if (EAP in chosen) ipsec.newSecret() else "" }
+        needed(password, chosen)
         for (server in chosen) give(name, server, values["disabled"].orEmpty(), password)
         rates?.let { limit(name, owned(name), it) }
         return name
@@ -114,7 +115,10 @@ internal class LinuxVpnUsers(
         val rates = changes["rate-limit"]?.let { rates(it, servers ?: own.map { access -> access.server }) }
         servers?.let { chosen ->
             val disabled = changes["disabled"] ?: if (own.all { it.disabled }) "yes" else ""
-            for (server in chosen - own.map { it.server }.toSet()) give(name, server, disabled, changes["password"].orEmpty())
+            val password = changes["password"].orEmpty()
+            val more = chosen - own.map { it.server }.toSet()
+            needed(password, more)
+            for (server in more) give(name, server, disabled, password)
             take(own.filter { it.server !in chosen })
         }
         val now = owned(id)
@@ -137,6 +141,11 @@ internal class LinuxVpnUsers(
             if (now.any { it.server == PPTP }) pptp.setUser(name, password, null)
         }
         rates?.let { limit(name, now, it) }
+    }
+
+    // told before anything is changed, as the servers before the one that refuses would keep the user
+    private fun needed(password: String, servers: List<String>) {
+        if (password.isEmpty() && servers.any { it == OCSERV || it == L2TP || it == PPTP }) throw DeviceException(ErrorCategory.ArgumentValue, "password: a value is needed")
     }
 
     // read before anything is changed
