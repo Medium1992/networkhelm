@@ -627,6 +627,27 @@ class ConsoleClientTest {
     private fun classic(handler: suspend (String) -> String) = ConsoleClient(1, Dialect.Classic) { FakeConsole(handler = handler).also { consoles += it } }
 
     @Test
+    fun aNumberThatStandsForAWordAndThePartsOfASecondAreReadOnRouterOs6Too() = runTest {
+        fun row(vararg fields: String) = fields.joinToString("\n") { "\u0001" + it.replace("|", "\u0002") } + "\n\u0003"
+        val client = classic { command ->
+            when {
+                "/interface eoip get" in command -> row(".id|id|*1", "mtu|num|0", "dscp|num|256", "tunnel-id|num|0", "loop-protect-send-interval|time|00:00:05")
+                "/interface bonding get" in command -> row(".id|id|*1", "mii-interval|time|00:00:00.100", "up-delay|time|00:01:30.5")
+                "/caps-man channel get" in command -> row(".id|id|*1", "frequency|num|2412")
+                "/system clock find" in command -> "!bad command name find (line 1 column 30)"
+                "/system clock get" in command -> row("time|time|16:50:19", "gmt-offset|num|7200")
+                else -> ""
+            }
+        }
+        suspend fun read(menu: String) = client.call(listOf("$menu/print")).rows.single()
+        client.scale(MenuPath.parse("caps-man/channel"), mapOf("frequency" to 1_000))
+        assertEquals(mapOf(".id" to "*1", "mtu" to "auto", "dscp" to "inherit", "tunnel-id" to "0", "loop-protect-send-interval" to "5s"), read("/interface/eoip"))
+        assertEquals(mapOf(".id" to "*1", "mii-interval" to "100ms", "up-delay" to "1m30s500ms"), read("/interface/bonding"))
+        assertEquals("2412", read("/caps-man/channel")["frequency"], "get gives a decimal number as it is")
+        assertEquals(mapOf("time" to "16:50:19", "gmt-offset" to "+02:00"), read("/system/clock"))
+    }
+
+    @Test
     fun aClassicListPreviewsOnlyTheFirst128RowsBeforeTheFullRead() = runTest {
         val sent = mutableListOf<String>()
         val client = classic { line ->

@@ -127,18 +127,19 @@ internal fun unscaled(value: String, scale: Int): String = value.split(',').join
     sign + (number / scale) + if (fraction.isEmpty()) "" else ".$fraction"
 }
 
-// :serialize gives the number the router keeps where print has a word for it, and an offset of the clock in seconds
+// :serialize, and get of RouterOS 6, give the number the router keeps where print has a word for it, and an offset of the clock in seconds
 internal fun word(menu: String, name: String, value: String): String? = when (name.substringAfterLast('.')) {
     "mtu", "max-mtu", "max-mru" -> "auto".takeIf { value == "0" }
     "mrru", "sae-max-failure-rate" -> "disabled".takeIf { value == "0" }
     "max-sessions" -> "unlimited".takeIf { value == "0" }
     "horizon", "bridge-horizon" -> "none".takeIf { value == "0" }
     "dscp" -> "inherit".takeIf { value == "256" }
-    "cpu" -> "auto".takeIf { value == LARGEST }
+    "cpu", "metric-bgp", "metric-other-ospf" -> "auto".takeIf { value == LARGEST }
     "compute-checksum-from-offset" -> "no-checksum".takeIf { value == LARGEST }
     "sae-anti-clogging-threshold" -> "disabled".takeIf { value == LARGEST }
     "transition-request-count" -> "unlimited".takeIf { value == LARGEST }
     "ttl" -> "auto".takeIf { value == "0" && menu == "/interface/vxlan" }
+    "bandwidth-limit" -> "disabled".takeIf { value == "0" && menu == "/interface/traffic-eng" }
     "vlan-id" -> "none".takeIf { value == "0" && menu.startsWith("/interface/wifi") }
     "src-port", "dst-port" -> "any".takeIf { value == "0" && menu == "/ip/ipsec/policy" }
     "gmt-offset", "time-zone", "dst-delta" -> value.toIntOrNull()?.takeIf { menu.startsWith("/system/clock") }?.let(::offset)

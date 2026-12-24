@@ -157,7 +157,7 @@ internal fun classicCall(
         verb == "print" -> {
             val found = "[$menu find$select]"
             val rows = if (portion == null) found else "[:pick $found ${portion.first} ${portion.last + 1}]"
-            if (FIND in refused[menu].orEmpty()) ConsoleCall(recordLine("$menu get"), Reply.Records, proplist = call.proplist, quick = true)
+            if (FIND in refused[menu].orEmpty()) ConsoleCall(recordLine("$menu get"), Reply.Records, menu = menu, proplist = call.proplist, quick = true)
             else ConsoleCall(":foreach i in=$rows do={${recordLine("$menu get \$i")}}", Reply.Records, menu = menu, offered = setOf(FIND), proplist = call.proplist, quick = true, heavy = portion != null)
         }
         verb == "add" -> ConsoleCall(":put [$menu add${given()}]", Reply.Id, changes = true)

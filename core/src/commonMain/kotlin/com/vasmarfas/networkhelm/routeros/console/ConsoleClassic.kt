@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.routeros.console
 
 import com.vasmarfas.networkhelm.model.duration
+import com.vasmarfas.networkhelm.routeros.api.routerTime
 
 internal fun recordLine(source: String) =
     ":foreach k,v in=[$source] do={:put (\"\\01\".\$k.\"\\02\".[:typeof \$v].\"\\02\".[:tostr \$v])};:put \"\\03\""
@@ -9,7 +10,7 @@ private const val PROPERTY = '\u0001'
 private const val TYPE = '\u0002'
 private const val END = "\u0003"
 private val PING_COLUMN = Regex("\\S+")
-private val TIME = Regex("(?:(\\d+)w)?(?:(\\d+)d)?(\\d\\d):(\\d\\d):(\\d\\d)(?:\\.\\d+)?")
+private val TIME = Regex("(?:(\\d+)w)?(?:(\\d+)d)?(\\d\\d):(\\d\\d):(\\d\\d)(?:\\.(\\d+))?")
 
 internal class Records(val rows: List<Map<String, String>>, val flags: Set<String>)
 
@@ -45,7 +46,8 @@ internal fun records(text: String): Records {
     val value = StringBuilder()
     fun close() {
         name?.let { property ->
-            convert(type, value.toString())?.let { row[property] = if (property == ".id") it.consoleId() else it }
+            // the clock tells the time of day, any other time is a span
+            convert(type.takeIf { property != "time" }, value.toString())?.let { row[property] = if (property == ".id") it.consoleId() else it }
         }
         name = null
     }
@@ -70,12 +72,14 @@ internal fun records(text: String): Records {
     return Records(rows, flags)
 }
 
-private fun convert(type: String, value: String): String? = when (type) {
+private fun convert(type: String?, value: String): String? = when (type) {
     "nil", "nothing" -> null
     "array" -> value.split(';').joinToString(",") { unmapped(it) }
     "time" -> TIME.matchEntire(value)?.let { time ->
-        val (weeks, days, hours, minutes, seconds) = time.destructured
-        duration((weeks.toLongOrNull() ?: 0) * 604_800 + (days.toLongOrNull() ?: 0) * 86_400 + hours.toLong() * 3_600 + minutes.toLong() * 60 + seconds.toLong())
+        val (weeks, days, hours, minutes, seconds, fraction) = time.destructured
+        val whole = (weeks.toLongOrNull() ?: 0) * 604_800 + (days.toLongOrNull() ?: 0) * 86_400 + hours.toLong() * 3_600 + minutes.toLong() * 60 + seconds.toLong()
+        val micros = fraction.padEnd(6, '0').take(6).toLong()
+        if (micros == 0L) duration(whole) else (if (whole == 0L) "" else duration(whole)) + routerTime(micros)
     } ?: value
     else -> unmapped(value)
 }

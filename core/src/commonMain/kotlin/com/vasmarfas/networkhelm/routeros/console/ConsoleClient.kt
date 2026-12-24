@@ -475,9 +475,9 @@ class ConsoleClient internal constructor(
             ApiResult(asked(call, printed(call.menu.orEmpty(), rows)), emptyMap())
         }
         Reply.Records -> {
-            val printed = records(text)
-            yesNo.update { it + printed.flags }
-            ApiResult(asked(call, printed.rows), emptyMap())
+            val read = records(text)
+            yesNo.update { it + read.flags }
+            ApiResult(asked(call, printed(call.menu.orEmpty().replace(' ', '/'), read.rows)), emptyMap())
         }
         Reply.Pairs -> ApiResult(pairs(text), emptyMap())
         Reply.Ping -> ApiResult(pingRows(text), emptyMap())
@@ -503,7 +503,8 @@ class ConsoleClient internal constructor(
     }
 
     private fun printed(menu: String, rows: List<Map<String, String>>): List<Map<String, String>> {
-        val fields = scales.value[menu].orEmpty() + SCALES[menu].orEmpty()
+        // get of RouterOS 6 gives a decimal number as it is
+        val fields = (if (dialect == Dialect.Classic) emptyMap() else scales.value[menu].orEmpty()) + SCALES[menu].orEmpty()
         fun own(name: String, value: String) = fields[name]?.let { scale -> unscaled(value, scale) } ?: word(menu, name, value)
         return rows.map { row -> if (row.all { (name, value) -> own(name, value) == null }) row else row.mapValues { (name, value) -> own(name, value) ?: value } }
     }
