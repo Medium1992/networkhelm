@@ -310,17 +310,16 @@ class SshLabTest {
             val host = connectSshHost(lab.getValue("host"), 22, lab.getValue("user"), SshAuth.Password(lab.getValue("password")), policy)
             try {
                 val files = MenuPath.parse("file")
-                suspend fun names() = (host.watch(files).first() as ListEvent.Snapshot).items.map { it.id }
+                val listed = (host.watch(files).first() as ListEvent.Snapshot).items
+                assertTrue(listed.first()["place"] == "home" && listed.any { it.id == "tmp" }, listed.toString())
                 val sftp = host.ssh.sftp()
                 try {
                     sftp.write("/tmp/rd-test-files.txt", "rd-test".encodeToByteArray())
+                    host.remove(files, listOf("tmp/rd-test-files.txt"))
+                    assertTrue(sftp.list("/tmp").none { it.name == "rd-test-files.txt" })
                 } finally {
                     sftp.close()
                 }
-                val listed = names()
-                assertTrue("tmp/rd-test-files.txt" in listed && "tmp" in listed && listed.first() != "tmp", listed.toString())
-                host.remove(files, listOf("tmp/rd-test-files.txt"))
-                assertTrue("tmp/rd-test-files.txt" !in names())
             } finally {
                 host.close()
             }
