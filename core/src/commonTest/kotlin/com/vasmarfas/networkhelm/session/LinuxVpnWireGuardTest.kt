@@ -210,6 +210,9 @@ class LinuxVpnWireGuardTest {
         assertEquals("Key is not the correct length or format: `(hidden)'", hidden("Key is not the correct length or format: `AAAA'"), "wg quotes a short key too")
         val wrong = assertFailsWith<DeviceException> { session.set(wg, "wg0", mapOf("private-key" to "rd-not-a-key-but-a-secret")) }
         assertTrue("rd-not-a-key-but-a-secret" !in wrong.message.orEmpty(), wrong.message)
+        for (address in listOf("10.66.0.1", "10.66.0.1/33", "10.66.0.256/24", "fd00::1/129")) {
+            assertEquals("address: $address is not a value it takes", assertFailsWith<DeviceException> { session.set(wg, "wg0", mapOf("address" to address)) }.message)
+        }
         val shown = (session.rows("vpn/wireguard") + session.rows("vpn/wireguard/peer")).flatMap { it.values.values }
         assertTrue(shown.none { serverPrivate in it }, "$shown")
         assertTrue(host.ran.none { serverPrivate in it }, "${host.ran}")
