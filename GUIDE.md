@@ -1054,6 +1054,7 @@ Pods of Podman: status, containers, how many of them run, networks. Start, Stop,
 The [guard](#change-guard) covers the changes that can cut the session:
 
 - a macvlan or ipvlan network whose parent is the interface the session came through, or a VLAN on it.
+- a bridge network whose subnet holds the address the session came from: the host would look for its own LAN behind the bridge.
 - connecting a container to such a network from the network window.
 - saving daemon.json.
 
