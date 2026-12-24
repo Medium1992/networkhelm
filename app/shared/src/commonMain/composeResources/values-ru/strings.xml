@@ -1747,6 +1747,7 @@
     <string name="error_package_name_needed">укажите имя пакета</string>
     <string name="error_package_name">%1$s — не имя пакета</string>
     <string name="error_package_along">вместе с этим удалились бы %1$s: выберите и их, если они не нужны</string>
+    <string name="error_package_instead">при этом удалились бы %1$s: сначала удалите их, если они не нужны</string>
     <string name="error_exit_status">код выхода %1$s</string>
     <string name="error_root_no_sudo">для этого нужен root, а на хосте нет sudo</string>
     <string name="error_root_key_login">для этого нужен root: sudo спрашивает пароль, а вход был по ключу</string>

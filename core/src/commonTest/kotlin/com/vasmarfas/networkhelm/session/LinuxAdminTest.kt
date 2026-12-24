@@ -519,6 +519,27 @@ class LinuxAdminTest {
         assertEquals("apk del 'tree' 2>&1", apk.ran.last())
     }
 
+    // ufw of Debian 13 breaks the packages that load the rules of iptables at boot
+    @Test
+    fun aPackageThatDoesNotGoWithOthersIsNotInstalledInTheirPlace() = runTest {
+        val apt = Host(
+            listOf(
+                "for t in" to ok("apt-get\n"), "id -u" to ok("0\n"), "DEBIAN_FRONTEND=noninteractive apt-get" to ok("Setting up tree (2.2.1-1) ...\n"),
+                "LC_ALL=C apt-get -s install 'ufw'" to ok(
+                    "NOTE: This is only a simulation!\nRemv iptables-persistent [1.0.23]\nRemv netfilter-persistent [1.0.23]\nInst ufw (0.36.2-9 Debian:13.8/stable [all])\n",
+                ),
+                "LC_ALL=C apt-get -s install" to ok("NOTE: This is only a simulation!\nInst tree (2.2.1-1 Debian:13.8/stable [amd64])\n"),
+            ),
+        )
+        val debian = SshHostSession(apt, device, linux = true)
+        val path = MenuPath.parse("system/package")
+        val kept = assertFailsWith<DeviceException> { debian.add(path, mapOf("name" to "ufw")) }
+        assertEquals("this would remove iptables-persistent, netfilter-persistent: remove them first if they are to go", kept.message)
+        assertTrue(apt.ran.none { it.startsWith("DEBIAN_FRONTEND") }, "${apt.ran}")
+        debian.add(path, mapOf("name" to "tree"))
+        assertTrue(apt.ran.last().endsWith(" install 'tree' 2>&1"), apt.ran.last())
+    }
+
     @Test
     fun aCheckForUpdatesThatFailedIsNoEmptyList() = runTest {
         fun session(check: ExecResult) = SshHostSession(

@@ -626,7 +626,7 @@ A host that does not give the user a second session is checked only through its 
 
 #### Packages, services and processes
 
-Packages work through the manager the host has: apt, dnf, yum, zypper, pacman, apk. On the "Installed" tab the "New" button installs a package by name, and "Remove" removes it. If other packages need it, nothing is removed and the window names them: choose them as well if they are to go. On the "Updates" tab you can upgrade the chosen packages, all packages and the package lists. Each command answers with what the manager printed. A setting file you changed on the host stays as it is, and apt puts the new one beside it as `.dpkg-dist`.
+Packages work through the manager the host has: apt, dnf, yum, zypper, pacman, apk. On the "Installed" tab the "New" button installs a package by name, and "Remove" removes it. If other packages need it, nothing is removed and the window names them: choose them as well if they are to go. If a new package goes only in place of others, as ufw does in place of iptables-persistent on Debian, nothing is installed and the window names them too. On the "Updates" tab you can upgrade the chosen packages, all packages and the package lists. Each command answers with what the manager printed. A setting file you changed on the host stays as it is, and apt puts the new one beside it as `.dpkg-dist`.
 
 systemd and OpenRC services: start, stop, restart, reload, enable and disable at boot. Start at boot is shown in a column.
 

@@ -1733,6 +1733,7 @@
     <string name="error_package_name_needed">name the package</string>
     <string name="error_package_name">%1$s is not the name of a package</string>
     <string name="error_package_along">this would also remove %1$s: choose them as well if they are to go</string>
+    <string name="error_package_instead">this would remove %1$s: remove them first if they are to go</string>
     <string name="error_exit_status">exit %1$s</string>
     <string name="error_root_no_sudo">this needs root, and the host has no sudo</string>
     <string name="error_root_key_login">this needs root: sudo asks for a password, and the login went with a key</string>
