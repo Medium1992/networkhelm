@@ -134,7 +134,15 @@ internal class DockerContainers(private val api: DockerApi) {
         for (field in FIELDS) if (field.argument.name in changes) field.write(spec, changes[field.argument.name].orEmpty())
         if (keys.any { spec.host[it] == null || spec.host[it] == JsonPrimitive(0) }) return false
         val sent = if ("Memory" in keys) keys + "MemorySwap" else keys
-        api.send("POST", "/containers/${urlEncoded(container)}/update", JsonObject(spec.host.filterKeys { it in sent }))
+        val limits = spec.host.filterKeys { it in sent }.toMutableMap()
+        val nanos = limits.long("NanoCpus")
+        // an update of Podman passes over them without a word and takes the quota they come to
+        if (nanos != null && api.isPodman()) {
+            limits.remove("NanoCpus")
+            limits["CpuPeriod"] = JsonPrimitive(100_000)
+            limits["CpuQuota"] = JsonPrimitive(nanos / 10_000)
+        }
+        api.send("POST", "/containers/${urlEncoded(container)}/update", JsonObject(limits))
         return true
     }
 
@@ -332,7 +340,9 @@ private class Spec(config: Map<String, JsonElement>, host: Map<String, JsonEleme
             val id = inspected.text("Id")
             val config = inspected.config().orEmpty().filterKeys { it != "Hostname" || inspected.config()?.text("Hostname") != id.take(12) }
             val primary = endpointKey(inspected)
-            val host = inspected.hostConfig().orEmpty().let { if (primary != networkOf(inspected)) it + ("NetworkMode" to JsonPrimitive(primary)) else it }
+            // Podman tells the share of the processors as a quota as well, and no engine takes both back
+            val quota = if ((inspected.hostConfig()?.long("NanoCpus") ?: 0) > 0) CPU_QUOTA else emptySet()
+            val host = (inspected.hostConfig().orEmpty() - quota).let { if (primary != networkOf(inspected)) it + ("NetworkMode" to JsonPrimitive(primary)) else it }
             val endpoints = inspected.inner("NetworkSettings")?.inner("Networks").orEmpty().mapValues { (_, value) -> JsonObject(endpointOf(value as? JsonObject, id)) }
             val extra = if (joins(primary)) endpoints.filterKeys { it != primary }.toMutableMap() else mutableMapOf()
             val spec = Spec(config, host, primary, endpoints[primary].orEmpty(), extra)
@@ -758,6 +768,7 @@ private val FIELDS: List<Field> = listOf(
     hostList("extra-hosts", "ExtraHosts"),
     Field(Argument("cpus", ValueType.Text(), optional = true), { it.hostConfig()?.long("NanoCpus")?.takeIf { n -> n > 0 }?.let(::cpus).orEmpty() }) { spec, value ->
         spec.host.place("NanoCpus", value.ifEmpty { null }?.let { JsonPrimitive(nanoCpus(it)) })
+        spec.host.keys.removeAll(CPU_QUOTA)
     },
     hostNumber("cpu-shares", "CpuShares"),
     hostText("cpuset-cpus", "CpusetCpus"),
@@ -868,6 +879,8 @@ private val CONTAINER_COLUMNS = listOf(
     "name", "image", "state", "health", "status", "ports", "cpu", "memory", "memory-limit", "rx-byte", "tx-byte", "read-byte", "write-byte", "pids",
     "created", "project", "service", "networks", "ip-address", "command",
 )
+
+private val CPU_QUOTA = setOf("CpuPeriod", "CpuQuota")
 
 // what docker update takes, by the key of HostConfig the field writes
 private val UPDATABLE = mapOf(

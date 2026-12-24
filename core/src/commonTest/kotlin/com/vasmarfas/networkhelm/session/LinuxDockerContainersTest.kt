@@ -26,7 +26,7 @@ class LinuxDockerContainersTest {
     private fun ok(output: String = "") = ExecResult(output, "", 0)
 
     private fun host(vararg answers: Pair<String, ByteArray>) =
-        DockerHost(listOf("docker system dial-stdio </dev/null" to ok(), "date +%z" to ok("+0300\n"))) { DockerEngine(listOf("GET /version " to engineAnswer(VERSION)) + answers) }
+        DockerHost(listOf("docker system dial-stdio </dev/null" to ok(), "podman system dial-stdio </dev/null" to ok(), "date +%z" to ok("+0300\n"))) { DockerEngine(listOf("GET /version " to engineAnswer(VERSION)) + answers) }
 
     private fun table(host: DockerHost) = DockerContainers(DockerApi(host, Root(host, null)) { setOf("docker") }).table { true }
 
@@ -370,6 +370,23 @@ class LinuxDockerContainersTest {
         assertNotNull(table(host).set)(id, mapOf("memory" to "", "recreate" to "true"))
         val made = body(host, "POST /v1.56/containers/create?name=nh-sample-web").getValue("HostConfig").jsonObject
         assertEquals(emptySet(), made.keys.intersect(setOf("Memory", "MemorySwap")))
+    }
+
+    // Podman 6.2.1 of the lab left the limit as it was and said nothing, and to a container made anew it said NanoCpus conflicts with CpuPeriod
+    @Test
+    fun theShareOfTheProcessorsIsAQuotaForPodman() = runTest {
+        val id = json(INSPECT_PODMAN_5).getValue("Id").jsonPrimitive.content
+        val inspected = INSPECT_PODMAN_5.replace(""""CpuPeriod":0,"CpuQuota":0""", """"CpuPeriod":100000,"CpuQuota":50000""").replace(""""NanoCpus":0""", """"NanoCpus":500000000""")
+        val host = host(
+            "GET /v1.56/containers/$id/json " to engineAnswer(inspected), "POST /v1.56/containers/create" to engineAnswer(CREATED_C3, "201 Created"),
+            "POST /v1.56/containers/" to ENGINE_NO_CONTENT, "DELETE /v1.56/containers/" to ENGINE_NO_CONTENT,
+        )
+        val set = assertNotNull(DockerContainers(DockerApi(host, Root(host, null)) { setOf("podman") }).table { true }.set)
+        set(id, mapOf("cpus" to "0.25"))
+        assertEquals(json("""{"CpuPeriod":100000,"CpuQuota":25000}"""), body(host, "POST /v1.56/containers/$id/update"))
+        set(id, mapOf("env" to "A=2", "recreate" to "true"))
+        val made = body(host, "POST /v1.56/containers/create?name=nh-sample-web").getValue("HostConfig").jsonObject
+        assertEquals(listOf("500000000", null, null), listOf("NanoCpus", "CpuPeriod", "CpuQuota").map { made[it]?.jsonPrimitive?.content })
     }
 
     @Test
