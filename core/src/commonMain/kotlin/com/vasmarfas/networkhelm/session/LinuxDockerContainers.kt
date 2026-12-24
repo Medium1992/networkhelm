@@ -118,20 +118,24 @@ internal class DockerContainers(private val api: DockerApi) {
 
     private suspend fun change(id: String?, changes: Map<String, String?>) {
         val container = id ?: throw DeviceException(ErrorCategory.ArgumentValue, "the command needs the id of a container")
-        val touched = changes.keys - PSEUDO
-        val name = changes["name"]?.ifEmpty { null }
-        when {
-            touched.all { it == "name" } -> name?.let { api.send("POST", "/containers/${urlEncoded(container)}/rename?name=${urlEncoded(it)}") }
-            touched.all { it == "name" || it in UPDATABLE } -> {
-                val spec = Spec.of(inspect(container), keepAnonymous = false)
-                for (field in FIELDS) if (field.argument.name in changes) field.write(spec, changes[field.argument.name].orEmpty())
-                val keys = touched.mapNotNull { UPDATABLE[it] }.toSet()
-                api.send("POST", "/containers/${urlEncoded(container)}/update", JsonObject(spec.host.filterKeys { it in keys }))
-                name?.let { api.send("POST", "/containers/${urlEncoded(container)}/rename?name=${urlEncoded(it)}") }
-            }
-            changes["recreate"] !in ValueType.Flag.on -> throw DeviceException(ErrorCategory.ArgumentValue, NEEDS_RECREATE)
-            else -> recreate(container, changes)
+        if ((changes.keys - PSEUDO).all { it == "name" || it in UPDATABLE } && updated(container, changes)) {
+            changes["name"]?.ifEmpty { null }?.let { api.send("POST", "/containers/${urlEncoded(container)}/rename?name=${urlEncoded(it)}") }
+            return
         }
+        if (changes["recreate"] !in ValueType.Flag.on) throw DeviceException(ErrorCategory.ArgumentValue, NEEDS_RECREATE)
+        recreate(container, changes)
+    }
+
+    // docker update says nothing of a limit it gets as zero and leaves it: one taken off needs the container made anew
+    private suspend fun updated(container: String, changes: Map<String, String?>): Boolean {
+        val keys = changes.keys.mapNotNull { UPDATABLE[it] }.toSet()
+        if (keys.isEmpty()) return true
+        val spec = Spec.of(inspect(container), keepAnonymous = false)
+        for (field in FIELDS) if (field.argument.name in changes) field.write(spec, changes[field.argument.name].orEmpty())
+        if (keys.any { spec.host[it] == null || spec.host[it] == JsonPrimitive(0) }) return false
+        val sent = if ("Memory" in keys) keys + "MemorySwap" else keys
+        api.send("POST", "/containers/${urlEncoded(container)}/update", JsonObject(spec.host.filterKeys { it in sent }))
+        return true
     }
 
     // the old container steps aside under another name until the new one runs, and comes back if it does not
@@ -677,8 +681,9 @@ private fun hostNumber(name: String, key: String) = Field(Argument(name, ValueTy
     spec.host.place(key, value.ifEmpty { null }?.let { JsonPrimitive(it.toLongOrNull() ?: throw DeviceException(ErrorCategory.ArgumentValue, "$name: $it is no number")) })
 }
 
-private fun hostSize(name: String, key: String) = Field(Argument(name, ValueType.Text(), optional = true), { it.hostConfig()?.long(key)?.takeIf { n -> n != 0L }?.let(::size).orEmpty() }) { spec, value ->
+private fun hostSize(name: String, key: String, after: (Spec) -> Unit = {}) = Field(Argument(name, ValueType.Text(), optional = true), { it.hostConfig()?.long(key)?.takeIf { n -> n != 0L }?.let(::size).orEmpty() }) { spec, value ->
     spec.host.place(key, value.ifEmpty { null }?.let { JsonPrimitive(sizeBytes(it)) })
+    after(spec)
 }
 
 private fun healthTime(name: String, key: String) = Field(Argument(name, ValueType.Text(), optional = true), { it.config()?.inner("Healthcheck")?.long(key)?.takeIf { n -> n > 0 }?.let(::interval).orEmpty() }) { spec, value ->
@@ -756,7 +761,12 @@ private val FIELDS: List<Field> = listOf(
     },
     hostNumber("cpu-shares", "CpuShares"),
     hostText("cpuset-cpus", "CpusetCpus"),
-    hostSize("memory", "Memory"),
+    // the engine takes no memory above the memory with swap; docker run makes the latter twice the memory when it is not told more
+    hostSize("memory", "Memory") { spec ->
+        val memory = spec.host.long("Memory")?.takeIf { it > 0 }
+        val swap = spec.host.long("MemorySwap")
+        if (swap != null && swap in 0 until (memory ?: Long.MAX_VALUE)) spec.host.place("MemorySwap", memory?.let { JsonPrimitive(it * 2) })
+    },
     hostSize("memory-swap", "MemorySwap"),
     hostSize("memory-reservation", "MemoryReservation"),
     hostNumber("pids-limit", "PidsLimit"),

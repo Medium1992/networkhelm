@@ -985,7 +985,7 @@ Then come the name, the stack (Compose project), image, status, creation time, a
 
 The form of a container is split into tabs by the keys of `docker run`: General, Env, Ports, Mounts, Network, Resources, Restart, Healthcheck, Security, Logging and Runtime. Values are written as on the command line: `8080:80/tcp`, `src:dst:ro`, `512m`, `1m30s`. A line of Mounts left as it was keeps the options it does not show, such as the SELinux label of `:Z`.
 
-- CPU, memory, pids and the restart policy change on the fly (`docker update`). A new name is a rename.
+- CPU, memory, pids and the restart policy change on the fly (`docker update`). A limit taken off needs the container made anew. A new name is a rename.
 - Any other change recreates the container, and only with the Recreate field ticked. The old container is renamed, the new one is created and started, and only then the old one is removed. If a step fails, the new one is removed, and the old one gets its name back and starts again.
 - With another image, by Recreate with Pulled Image too, the variables, the command and the labels the old image gave the container give way to those of the new one. What was set by hand stays.
 

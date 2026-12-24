@@ -344,6 +344,35 @@ class LinuxDockerContainersTest {
     }
 
     @Test
+    fun aLimitOfMemoryTakesTheOneWithSwapAlongAndALimitTakenOffNeedsANewContainer() = runTest {
+        val id = "87deced11966e779b7967cbd3cb91973f526454a3aeeb5914eb59e069bd6c59d"
+        fun limited(memory: Long, swap: Long) = host(
+            "GET /v1.56/containers/$id/json " to engineAnswer(INSPECT_29.replace(""""Memory":0,""", """"Memory":$memory,""").replace(""""MemorySwap":0,""", """"MemorySwap":$swap,""")),
+            "POST /v1.56/containers/create" to engineAnswer(CREATED_C3, "201 Created"), "POST /v1.56/containers/" to ENGINE_NO_CONTENT, "DELETE /v1.56/containers/" to ENGINE_NO_CONTENT,
+        )
+        suspend fun updated(memory: Long, swap: Long, to: String): JsonObject {
+            val host = limited(memory, swap)
+            assertNotNull(table(host).set)(id, mapOf("memory" to to))
+            return body(host, "POST /v1.56/containers/$id/update")
+        }
+        assertEquals(json("""{"Memory":67108864,"MemorySwap":134217728}"""), updated(0, 0, "64m"))
+        assertEquals(json("""{"Memory":268435456,"MemorySwap":536870912}"""), updated(67_108_864, 134_217_728, "256m"))
+        assertEquals(json("""{"Memory":33554432,"MemorySwap":134217728}"""), updated(67_108_864, 134_217_728, "32m"))
+        assertEquals(json("""{"Memory":268435456,"MemorySwap":-1}"""), updated(67_108_864, -1, "256m"))
+
+        for (off in listOf("", "0")) {
+            val host = limited(67_108_864, 134_217_728)
+            val refused = assertFailsWith<DeviceException> { assertNotNull(table(host).set)(id, mapOf("memory" to off)) }
+            assertTrue(refused.message.orEmpty().startsWith("this change takes the container made anew"))
+            assertFalse(lines(host).any { it.startsWith("POST") })
+        }
+        val host = limited(67_108_864, 134_217_728)
+        assertNotNull(table(host).set)(id, mapOf("memory" to "", "recreate" to "true"))
+        val made = body(host, "POST /v1.56/containers/create?name=nh-sample-web").getValue("HostConfig").jsonObject
+        assertEquals(emptySet(), made.keys.intersect(setOf("Memory", "MemorySwap")))
+    }
+
+    @Test
     fun recreateKeepsTheOldContainerAsideUntilTheNewOneRunsAndBringsItBackWhenItDoesNot() = runTest {
         val old = "87deced11966e779b7967cbd3cb91973f526454a3aeeb5914eb59e069bd6c59d"
         val new = "e736fc8bafbea47449f6baca64e002291d34ea098d7626d38eb623485bd07380"
