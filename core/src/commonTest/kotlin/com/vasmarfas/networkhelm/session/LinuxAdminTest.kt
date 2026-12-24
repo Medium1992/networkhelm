@@ -639,7 +639,8 @@ class LinuxAdminTest {
         val host = nftHost("nft list tables" to ok("table ip nat\ntable inet filter\ntable ip rdnat\n"), "nft --debug=netlink" to ok("ip nat\n"), "s=nftables; " to ok())
         SshHostSession(host, device, linux = true).run(MenuPath.parse("firewall/nftables"), "save", emptyMap()).toList()
         val save = host.ran.last()
-        assertTrue("{ echo '#!/usr/sbin/nft -f' && echo 'flush ruleset' && nft list table inet filter && nft list table ip rdnat; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " in save, save)
+        val tables = "echo 'add table inet filter; delete table inet filter' && nft list table inet filter && echo 'add table ip rdnat; delete table ip rdnat' && nft list table ip rdnat"
+        assertTrue("{ echo '#!/usr/sbin/nft -f' && $tables; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " in save, save)
 
         val docker = nftHost("nft list tables" to ok("table ip nat\n"), "nft --debug=netlink" to ok("ip nat\n"))
         val refused = assertFailsWith<DeviceException> { SshHostSession(docker, device, linux = true).run(MenuPath.parse("firewall/nftables"), "save", emptyMap()).toList() }

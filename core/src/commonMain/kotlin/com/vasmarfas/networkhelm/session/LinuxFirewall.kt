@@ -374,9 +374,11 @@ internal class LinuxFirewall(
         madeByIptables(kept).firstOrNull()?.let {
             throw DeviceException(ErrorCategory.Unsupported, "the table $it was made by iptables, which could not read it after an edit with nft: change its rules on the iptables tab")
         }
-        val copy = kept.joinToString(" && ") { "echo 'add table $it; delete table $it' && nft list table $it" }
-        guard.guarded(LinuxGuard.Backup("firewall", "{ $copy; } > \"\$B/rules\" && nft -c -f \"\$B/rules\"", "nft -f \"\$1/rules\"")) { root.output(line) }
+        guard.guarded(LinuxGuard.Backup("firewall", "{ ${nftCopy(kept).joinToString(" && ")}; } > \"\$B/rules\" && nft -c -f \"\$B/rules\"", "nft -f \"\$1/rules\"")) { root.output(line) }
     }
+
+    // a table that takes the place of itself alone when the copy is loaded
+    private fun nftCopy(tables: List<String>) = tables.map { "echo 'add table $it; delete table $it' && nft list table $it" }
 
     // iptables has parts of its own in a rule. nft prints them in its words, and iptables, with Docker and fail2ban that work through it,
     // turns down a table once nft has written them so
@@ -503,7 +505,8 @@ internal class LinuxFirewall(
     private fun elementLine(verb: String, set: List<String>, elements: List<String>) = "nft $verb element ${set.joinToString(" ")} ${quote(elements.joinToString(", ", "{ ", " }"))}"
 
     // the file the nftables service loads at boot; ufw and firewalld write the ruleset again when they start, and what works through iptables
-    // makes its tables again. A file nft would not load leaves the old one, whose copy from before the first save stays beside it
+    // makes its tables again. A flush of the whole ruleset would empty those tables at each reload, and at boot what iptables loaded first.
+    // A file nft would not load leaves the old one, whose copy from before the first save stays beside it
     private suspend fun saveNft(): List<Item> {
         if (ufwOwns()) throw DeviceException(ErrorCategory.Unsupported, "ufw or firewalld keeps the rules of this host and writes them again when it starts")
         val tables = root.output("nft list tables").lines().map { it.removePrefix("table ").trim() }.filter { it.isNotEmpty() }
@@ -511,7 +514,7 @@ internal class LinuxFirewall(
         if (own.isEmpty() && tables.isNotEmpty()) throw DeviceException(ErrorCategory.Unsupported, "iptables made every table of this host: they are saved on the iptables tab")
         return saveForBoot(
             "s=nftables; for f in /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft; do [ -f \"\$f\" ] && break; done; [ -f \"\$f\" ] || f=/etc/nftables.conf; " +
-                "{ echo '#!/usr/sbin/nft -f' && echo 'flush ruleset'${own.joinToString("") { " && nft list table $it" }}; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " +
+                "{ ${(listOf("echo '#!/usr/sbin/nft -f'") + nftCopy(own)).joinToString(" && ")}; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " +
                 "{ [ ! -f \"\$f\" ] || [ -f \"\$f.networkhelm-old\" ] || cp -p \"\$f\" \"\$f.networkhelm-old\"; } && mv \"\$f.new\" \"\$f\" || { rm -f \"\$f.new\"; exit 1; }",
         )
     }
