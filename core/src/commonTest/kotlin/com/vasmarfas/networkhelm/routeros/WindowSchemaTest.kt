@@ -98,6 +98,28 @@ class WindowSchemaTest {
     }
 
     @Test
+    fun theListsOfAPoolOfALogRuleAndOfADayTakeALineForEachValue() = runTest {
+        fun field(name: String, kind: String, refers: PackNativeRef? = null) = PackNativeField(name, 0x10, kind, refers = refers, writable = true)
+        val form = PackNative(
+            listOf(84, 2),
+            listOf(
+                field("addresses", "multinetwork"), field("topics", "multitristatearray", interfaces), field("mon", "multiintervalrange"), field("valid-servers", "multimacaddr"),
+                field("as", "as"), field("cak", "raw"), field("note", "multilinestring"),
+            ),
+            single = true,
+            edit = true,
+        )
+        val arguments = windows(Names(), mirror).schema(MenuPath.parse("native/84/2"), form, lists = true).arguments
+        val types = listOf(
+            ValueType.Many(ValueType.Ip4Range), ValueType.Many(ValueType.Enumeration(), negatable = true), ValueType.Many(ValueType.Text(), separator = ", "), ValueType.Many(ValueType.Mac),
+            ValueType.Integer(), ValueType.Hex, ValueType.Text(),
+        )
+        assertEquals(types, arguments.map { it.type })
+        assertEquals(listOf("ether1", "vlan5", "vlan10"), arguments[1].choices)
+        assertTrue(arguments.none { it.readOnly })
+    }
+
+    @Test
     fun aMirrorThatLacksFieldsOfTheFormTypesNothing() = runTest {
         assertTrue(windows(Names(), mirror.copy(partial = true)).typed(addresses).isEmpty())
         assertTrue(windows(Names(), mirror).typed(MenuPath.parse("ip/route")).isEmpty())

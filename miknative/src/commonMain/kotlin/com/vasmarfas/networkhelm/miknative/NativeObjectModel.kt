@@ -948,7 +948,12 @@ internal fun written(field: PackNativeField, value: M2Value, named: Map<Long, St
         "numberrangelist", "multinumberrange" -> ranges(value.value)
         "multicommunity" -> ranges(value.value, ::community)
         "multiintervalrange" -> value.value.toList().chunked(2).joinToString(", ") { pair -> pair.joinToString(field.separator ?: "-") { duration(it) } }
-        "multinetwork" -> value.value.toList().chunked(2).joinToString(",") { network(field, it[0], it.getOrNull(1)?.let(M2Value::U32)) }
+        // the second number of a network stands behind the first, or in a list of its own, as in a template of the traffic generator
+        "multinetwork" -> {
+            val beside = (paired as? M2Value.U32s)?.value
+            val networks = if (field.pair == null) value.value.toList().chunked(2) else value.value.mapIndexed { i, address -> listOfNotNull(address, beside?.getOrNull(i)) }
+            networks.joinToString(",") { network(field, it[0], it.getOrNull(1)?.let(M2Value::U32)) }
+        }
         "multiipaddr" -> value.value.joinToString(",") { dotted(it) }
         // a list of frequencies of CAPsMAN counts kilohertz, and the scale of its element gives megahertz, as the console writes them
         else -> value.value.joinToString(",") { named?.get(it) ?: field.names[it] ?: scaled(it, field.scale?.takeIf { scale -> scale > 1 }) }
@@ -964,7 +969,11 @@ internal fun written(field: PackNativeField, value: M2Value, named: Map<Long, St
     is M2Value.Bools -> value.value.joinToString(",")
     is M2Value.U64s -> if (field.kind in LATEST) number(field, value.value.lastOrNull() ?: 0, named, paired) else value.value.joinToString(",")
     is M2Value.Texts -> value.value.joinToString(",")
-    is M2Value.Raws -> value.value.takeIf { field.kind == "multiraw" }?.joinToString(",") { hexOf(it) }
+    is M2Value.Raws -> when (field.kind) {
+        "multiraw" -> value.value.joinToString(",") { hexOf(it) }
+        "multimacaddr" -> value.value.joinToString(",") { macOf(it) }
+        else -> null
+    }
     is M2Value.Raw -> when (field.kind) {
         "macaddr" -> value.value.takeIf { it.size == MAC_BYTES }?.let(::macOf)
         "macnetwork" -> value.value.takeIf { it.size == MAC_BYTES }?.let { macOf(it) + (paired as? M2Value.Raw)?.value?.takeIf { mask -> mask.size == MAC_BYTES }?.let { mask -> "/" + macOf(mask) }.orEmpty() }

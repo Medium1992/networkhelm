@@ -240,6 +240,7 @@ val NATIVE_WRITABLE_KINDS = setOf(
     "string", "script", "bool", "flag", "number", "integer", "bignumber", "enm", "set", "interval", "clocktime", "clockdate", "dateandtime", "timezone", "ipaddr", "netmask",
     "macaddr", "ip6addr", "bytes", "bigbytes", "kbytes", "bitrate", "bigbitrate", "fixedpoint", "decimal", "bigdecimal", "multistring", "multinumber", "multiipaddr", "multiip6addr",
     "network", "network6", "macnetwork", "numberrange", "numberrangelist", "multinumberrange", "group", "addr", "unit", "bigunit", "multi", "multitristate", "multibits", "tags",
+    "multinetwork", "multinetwork6", "multiintervalrange", "multitristatearray", "bignumberrange", "as", "multilinestring", "raw", "multiraw", "multimacaddr",
 )
 
 @Serializable

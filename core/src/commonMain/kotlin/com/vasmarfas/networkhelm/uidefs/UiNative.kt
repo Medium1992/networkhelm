@@ -178,6 +178,7 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
     // the second value of a pair field lies under its own id: the mask of a network, the top of a range, the port of an address
     val pair = (node.text("maskid") ?: node.text("highid") ?: node.text("portid") ?: node.text("oid").takeIf { kind == "multitristatearray" })?.let(::idKey)
     val shown = when {
+        kind == "multiraw" && child?.kind == "macaddr" -> "multimacaddr"
         kind != "multinumberrange" -> kind
         child?.kind == "community" -> "multicommunity"
         intervals != null -> "multiintervalrange"

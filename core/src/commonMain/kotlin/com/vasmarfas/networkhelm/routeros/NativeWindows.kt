@@ -438,7 +438,8 @@ internal class NativeWindows(
     // the kinds of a list of values the router describes and the element of each, a multi field names its element itself
     private val manyOf = mapOf(
         "multistring" to ValueType.Text(), "multinumber" to ValueType.Integer(), "multibignumber" to ValueType.Integer(),
-        "multiipaddr" to ValueType.Ip4, "multiip6addr" to ValueType.Ip6,
+        "multiipaddr" to ValueType.Ip4, "multiip6addr" to ValueType.Ip6, "multinetwork" to ValueType.Ip4Range, "multinetwork6" to ValueType.Ip6Prefix,
+        "multimacaddr" to ValueType.Mac, "multiraw" to ValueType.Hex, "multitristatearray" to ValueType.Text(),
     )
 
     private fun argument(field: PackNativeField, edit: Boolean, listed: Named? = null, asked: Boolean = false, unit: String? = null): Argument {
@@ -465,7 +466,10 @@ internal class NativeWindows(
             // a list of a form is one line for each value, as WinBox shows it, and goes to the router as before, the values joined
             field.kind == "tags" -> ValueType.Many(if (choices.isEmpty()) ValueType.Text() else ValueType.Enumeration(), separator = "\n", prefixes = field.parts.drop(1).map { it.name })
             field.kind == "multi" -> field.parts.single().let { ValueType.Many(argument(it, edit, listed).type, separator = ", ", negatable = it.negation != null) }
-            field.kind in manyOf -> ValueType.Many(if (choices.isEmpty()) manyOf.getValue(field.kind) else ValueType.Enumeration())
+            field.kind == "multiintervalrange" -> ValueType.Many(ValueType.Text(), separator = ", ")
+            field.kind in manyOf -> ValueType.Many(if (choices.isEmpty()) manyOf.getValue(field.kind) else ValueType.Enumeration(), negatable = field.kind == "multitristatearray")
+            field.kind == "as" -> ValueType.Integer()
+            field.kind == "raw" -> ValueType.Hex
             else -> ValueType.Text()
         }
         val numbered = type is ValueType.Enumeration && (field.kind == "union" && field.members.size > 1 && field.members.drop(1).all { it.kind == "number" || it.kind == "integer" } || field.kind == "number" || field.kind == "integer")

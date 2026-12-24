@@ -239,6 +239,55 @@ class NativeEncodeTest {
     }
 
     @Test
+    fun thePoolsOfAListGoOutAsThePairsOfTheirEndsAndReadBackAsTyped() {
+        val pools = PackNativeField("x", 0xB, "multinetwork", letter = "U", range = true, writable = true)
+        assertEquals(listOf(0x0100000A, 0x0900000A, 0x000200C0, 0xFF0200C0), (value(pools, "10.0.0.1-10.0.0.9, 192.0.2.0/24") as M2Value.U32s).value.toList())
+        assertEquals("10.0.0.1-10.0.0.9,192.0.2.0/24", shown(pools, "10.0.0.1-10.0.0.9,192.0.2.0/24"))
+        assertFailsWith<DeviceException> { value(pools, "10.0.0.1-") }
+        val subnets = PackNativeField("x", 0x5, "multinetwork", letter = "U", writable = true)
+        assertEquals("10.0.0.0/8,192.0.2.1/32", shown(subnets, "10.0.0.0/8,192.0.2.1"))
+
+        // a template of the traffic generator keeps the last addresses in a list of their own
+        val sources = PackNativeField("x", 0xD3, "multinetwork", letter = "U", pair = 0xDE, range = true, writable = true)
+        val sent = encoded(sources, "10.1.0.0/24,10.2.0.5-10.2.0.9", null)
+        assertEquals(listOf(0xD3, 0xDE), sent.map { it.first })
+        assertEquals("10.1.0.0/24,10.2.0.5-10.2.0.9", written(sources, sent[0].second, null, sent[1].second))
+        val six = PackNativeField("x", 0xE6, "multinetwork6", letter = "A", pair = 0xE8, writable = true)
+        val networks = encoded(six, "2001:db8::/64, ::1", null)
+        assertEquals("2001:db8::/64,::1/128", written(six, networks[0].second, null, networks[1].second))
+        val off = cleared(six)
+        assertEquals(listOf(0, 0), listOf((off[0].second as M2Value.Address6s).value.size, (off[1].second as M2Value.U32s).value.size))
+    }
+
+    @Test
+    fun theTopicsOfARuleOfTheLogGoOutApartFromThoseItLeavesOut() {
+        val topics = PackNativeField("x", 0x1, "multitristatearray", letter = "U", pair = 0x2, refers = PackNativeRef(listOf(3, 3), listOf(0xFE0010)), writable = true)
+        val rows = mapOf(1L to "info", 5L to "debug", 8L to "firewall")
+        val sent = encoded(topics, "firewall, !debug", rows)
+        assertEquals(listOf(0x1 to listOf(8L), 0x2 to listOf(5L)), sent.map { (key, value) -> key to (value as M2Value.U32s).value.toList() })
+        assertEquals("firewall,!debug", written(topics, sent[0].second, rows, sent[1].second))
+        assertFailsWith<DeviceException> { encoded(topics, "firewalls", rows) }
+    }
+
+    @Test
+    fun theHoursOfAKidGoOutAsTheSecondsOfTheirEnds() {
+        val hours = PackNativeField("x", 0xB, "multiintervalrange", letter = "U", separator = "-", writable = true)
+        assertEquals(listOf(28_800L, 45_000L, 50_400L, 86_400L), (value(hours, "8h-12h30m, 14:00:00-1d") as M2Value.U32s).value.toList())
+        assertEquals("8h-12h30m, 14h-1d", shown(hours, "8h-12h30m,14h-1d"))
+        assertFailsWith<DeviceException> { value(hours, "8h") }
+    }
+
+    @Test
+    fun theLinesOfANoteAndTheBytesOfAKeyGoOutWhole() {
+        assertEquals(M2Value.Text(" a\n b \n"), value(field("multilinestring", "s"), " a\n b \n"))
+        assertEquals("0A1BFF", shown(field("raw", "r"), "0a1bFF"))
+        assertEquals("0A,1B2C", shown(field("multiraw", "R"), "0A, 1b2c"))
+        assertEquals("02:00:00:00:00:01,02:00:00:00:00:02", shown(field("multimacaddr", "R"), "02:00:00:00:00:01, 02-00-00-00-00-02"))
+        for (text in listOf("0A1", "0G", "+A")) assertFailsWith<DeviceException>(text) { value(field("raw", "r"), text) }
+        assertEquals(M2Value.U32(4_200_000_000), value(field("as", "u"), "4200000000"))
+    }
+
+    @Test
     fun aRowNamedInDigitsOrInAnotherCaseIsTheOneTheNameMeans() {
         val rows = mapOf(1L to "ether1", 7L to "100", 8L to "LAN", 9L to "lan")
         val interfaces = PackNativeRef(listOf(20, 0), listOf(0x10006))
@@ -293,8 +342,10 @@ class NativeEncodeTest {
     fun aFieldThatCannotBeWrittenIsRefusedAndEveryKindOfTheListIsKnownToTheWriter() {
         val readOnly = PackNativeField("x", 0x10, "string", letter = "s")
         assertEquals("x is read-only", assertFailsWith<DeviceException> { encoded(readOnly, "a", null) }.message)
-        val letters = mapOf("macaddr" to "r", "ip6addr" to "a", "multistring" to "S", "multinumber" to "U", "multiipaddr" to "U", "multiip6addr" to "A", "bignumber" to "q", "bigbytes" to "q", "bigbitrate" to "q", "bigdecimal" to "q")
-        val samples = mapOf("macaddr" to "02:00:00:00:00:01", "ip6addr" to "::1", "multiip6addr" to "::1", "multiipaddr" to "1.2.3.4", "clocktime" to "10:00", "clockdate" to "2026-01-01", "dateandtime" to "2026-01-01 10:00:00", "timezone" to "+01:00", "interval" to "1s", "ipaddr" to "1.2.3.4", "netmask" to "255.0.0.0", "bool" to "yes", "flag" to "yes", "set" to "1")
+        val letters = mapOf("macaddr" to "r", "ip6addr" to "a", "multistring" to "S", "multinumber" to "U", "multiipaddr" to "U", "multiip6addr" to "A", "bignumber" to "q", "bigbytes" to "q", "bigbitrate" to "q", "bigdecimal" to "q",
+            "multinetwork" to "U", "multinetwork6" to "A", "multiintervalrange" to "U", "multitristatearray" to "U", "bignumberrange" to "q", "multilinestring" to "s", "raw" to "r", "multiraw" to "R", "multimacaddr" to "R")
+        val samples = mapOf("macaddr" to "02:00:00:00:00:01", "ip6addr" to "::1", "multiip6addr" to "::1", "multiipaddr" to "1.2.3.4", "clocktime" to "10:00", "clockdate" to "2026-01-01", "dateandtime" to "2026-01-01 10:00:00", "timezone" to "+01:00", "interval" to "1s", "ipaddr" to "1.2.3.4", "netmask" to "255.0.0.0", "bool" to "yes", "flag" to "yes", "set" to "1",
+            "multinetwork" to "1.2.3.4", "multinetwork6" to "::1", "multiintervalrange" to "1h-2h", "raw" to "01", "multiraw" to "01", "multimacaddr" to "02:00:00:00:00:01")
         for (kind in NATIVE_WRITABLE_KINDS) {
             val names = mapOf(1L to "1")
             val sample = samples[kind] ?: if (kind == "string" || kind == "script" || kind == "multistring") "a" else "1"
@@ -303,6 +354,7 @@ class NativeEncodeTest {
                     val part = if (kind == "tags") field("string", "s") else field("number", "u")
                     PackNativeField("x", 0x10, kind, letter = "M", parts = listOf(part), writable = true)
                 }
+                "multinetwork6", "multitristatearray", "bignumberrange" -> PackNativeField("x", 0x10, kind, names, letter = letters[kind], pair = 0x11, writable = true)
                 else -> field(kind, letters[kind] ?: "u", names = names)
             }
             assertTrue(encoded(shaped, sample, null).isNotEmpty(), kind)

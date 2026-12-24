@@ -977,6 +977,18 @@ class UiPacksTest {
     }
 
     @Test
+    fun theAddressesOfAPoolAndTheServersOfAnAlertCanBeEdited() = runTest {
+        val source = "[{name:'IP Pool',c:[{name:'IP Pool',title:'Pools',type:'map',path:[84,2],c:[{name:'Name',type:'string',id:'sa',width:100}," +
+            "{name:'Addresses',type:'multinetwork',id:'Ub',min:1,width:200,c:[{type:'network',range:1}]}]}]}," +
+            "{name:'Alerts',c:[{name:'Alert',title:'Alerts',type:'map',path:[43,3],c:[{name:'Valid Servers',type:'multiraw',id:'R2',width:100,c:[{type:'macaddr'}]}," +
+            "{name:'Unknown Servers',type:'multiraw',id:'R5',opt:1,ro:1,width:100,c:[{type:'macaddr'}]}]}]}]"
+        val fields = uiWindowPacks(entries(source), null).flatMap { it.paths.values }.flatMap { assertNotNull(it.native).fields }.associateBy { it.name }
+        assertEquals(listOf("multinetwork", true), fields.getValue("addresses").let { listOf(it.kind, it.writable) })
+        assertEquals(listOf("multimacaddr", true), fields.getValue("valid-servers").let { listOf(it.kind, it.writable) })
+        assertEquals(listOf("multimacaddr", false), fields.getValue("unknown-servers").let { listOf(it.kind, it.writable) })
+    }
+
+    @Test
     fun containerDevicesUseTheHiddenHardwareNameAndKeepAnUnknownDeviceId() = runTest {
         val container = "{name:'Container',c:[{name:'Container',title:'Container',type:'map',path:[146,1],c:[" +
             "{name:'Envlists',type:'string',id:'s1',width:100},{name:'Devices',type:'multi',id:'M4e',width:100,c:[" +
