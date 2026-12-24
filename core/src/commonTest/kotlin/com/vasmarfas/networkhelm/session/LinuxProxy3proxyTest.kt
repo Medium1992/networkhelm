@@ -99,9 +99,27 @@ class LinuxProxy3proxyTest {
     @Test
     fun aLineMovedTakesThePlaceOfTheOneItGoesBefore() = runTest {
         val host = host()
-        SshHostSession(host, device, linux = true).move(MenuPath.parse("proxy/3proxy/access"), listOf("2"), "1")
+        SshHostSession(host, device, linux = true).move(MenuPath.parse("proxy/3proxy/access"), listOf("external 0.0.0.0"), "auth iponly")
         val lines = host.given.single().lines()
         assertEquals(listOf("rotate 30", "external 0.0.0.0", "auth iponly", "internal 127.0.0.1"), lines.subList(lines.indexOf("rotate 30"), lines.indexOf("rotate 30") + 4))
+    }
+
+    // the file has many lines twice, and by its number a line would be the one that took its place once a line above it was dragged or removed
+    @Test
+    fun aLineIsKnownByItsTextAndATwinByItsCountAsWell() = runTest {
+        val access = MenuPath.parse("proxy/3proxy/access")
+        val host = host()
+        val session = SshHostSession(host, device, linux = true)
+        assertEquals(
+            listOf("auth iponly", "auth none", "auth strong", "auth none#2", "auth strong#2", "auth strong#3"),
+            session.rows("proxy/3proxy/access").map { it.id }.filter { it.startsWith("auth") },
+        )
+        session.remove(access, listOf("auth none#2", "pop3p"))
+        val lines = host.given.last().lines()
+        assertEquals(listOf("proxy -n", "tcppm 25 mail.my.provider 25"), lines.subList(lines.indexOf("proxy -n"), lines.indexOf("proxy -n") + 2))
+        assertTrue("auth none" in lines, "$lines")
+        assertEquals("flush#3", session.add(access, mapOf("directive" to "flush")))
+        assertEquals("3proxy has no rule pop3p#2", assertFailsWith<DeviceException> { session.set(access, "pop3p#2", mapOf("arguments" to "-n")) }.message)
     }
 
     // the read masks the password of a parent, so the text of its line comes back from the window with the mask

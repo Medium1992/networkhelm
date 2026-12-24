@@ -251,6 +251,20 @@ internal class ProxyService(private val root: Root, private val tools: suspend (
 
 internal fun running(state: String) = state == "active" || state == "started"
 
+// a rule goes by its text, a twin by its count as well: a number goes to another rule once one above it comes, goes or moves
+internal fun knownBy(texts: List<String>): List<String> {
+    val seen = HashMap<String, Int>()
+    return texts.map { text ->
+        val count = (seen[text] ?: 0) + 1
+        seen[text] = count
+        if (count == 1) text else "$text#$count"
+    }
+}
+
+// the places of the ids among those of the list, counted from 1
+internal fun placesOf(ids: List<String>, known: List<String>, missing: String): List<Int> =
+    ids.map { id -> (known.indexOf(id) + 1).takeIf { it > 0 } ?: throw DeviceException(ErrorCategory.MissingItem, "$missing $id") }
+
 // a command as root on the files of proxies: what it says when it fails comes with the passwords in it masked
 internal suspend fun Root.proxied(command: String, input: String? = null): String {
     val result = if (input == null) exec(command) else exec(command, input)

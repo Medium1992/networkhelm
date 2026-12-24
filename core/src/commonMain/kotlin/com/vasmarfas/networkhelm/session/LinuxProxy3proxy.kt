@@ -21,7 +21,7 @@ internal class LinuxProxy3proxy(private val root: Root, private val tools: suspe
             commands = listOf("up", "down"), run = { command, _ -> service.bring(command); emptyList() }, present = { "3proxy" in tools() },
         ),
         "proxy/3proxy/access" to HostTable(
-            listOf("directive", "arguments"), { state().text.access().mapIndexed { index, line -> Item("${index + 1}", line.row()) } }, slow = true,
+            listOf("directive", "arguments"), { state().text.let { text -> text.known().zip(text.access()) { id, line -> Item(id, line.row()) } } }, slow = true,
             arguments = { ACCESS_LINE_ARGUMENTS }, add = ::addLine, set = ::setLine, remove = ::removeLines, move = ::moveLines, present = { "3proxy" in tools() },
         ),
         "proxy/3proxy/user" to HostTable(
@@ -43,13 +43,13 @@ internal class LinuxProxy3proxy(private val root: Root, private val tools: suspe
     private suspend fun addLine(values: Map<String, String>): String {
         val line = accessLine(values["directive"].orEmpty(), values["arguments"].orEmpty())
         var id = ""
-        edit { text -> id = "${text.insert(line)}" }
+        edit { text -> id = text.insert(line) }
         return id
     }
 
     private suspend fun setLine(id: String?, changes: Map<String, String?>) = edit { text ->
         val lines = text.access()
-        val number = lineNumbers(lines.size, listOf(id.orEmpty())).single()
+        val number = lineNumbers(text, listOf(id.orEmpty())).single()
         val old = lines[number - 1]
         val arguments = changes["arguments"]?.let { given -> old.password?.let { given.replace(MASK, it) } ?: given } ?: old.arguments
         text.replace(lines.mapIndexed { index, line -> if (index == number - 1) accessLine(changes["directive"] ?: old.directive, arguments) else line })
@@ -57,15 +57,15 @@ internal class LinuxProxy3proxy(private val root: Root, private val tools: suspe
 
     private suspend fun removeLines(ids: List<String>) = edit { text ->
         val lines = text.access()
-        val gone = lineNumbers(lines.size, ids)
+        val gone = lineNumbers(text, ids)
         text.replace(lines.filterIndexed { index, _ -> index + 1 !in gone })
     }
 
     private suspend fun moveLines(ids: List<String>, before: String?) = edit { text ->
         val lines = text.access()
-        val moved = lineNumbers(lines.size, ids)
+        val moved = lineNumbers(text, ids)
         val order = lines.indices.map { it + 1 }.filter { it !in moved }.toMutableList()
-        val at = before?.let { lineNumbers(lines.size, listOf(it)).single() }?.let { order.indexOf(it) }?.takeIf { it >= 0 } ?: order.size
+        val at = before?.let { lineNumbers(text, listOf(it)).single() }?.let { order.indexOf(it) }?.takeIf { it >= 0 } ?: order.size
         order.addAll(at, moved)
         text.replace(order.map { lines[it - 1] })
     }
@@ -142,6 +142,8 @@ internal class ThreeText(text: String) {
 
     fun access() = accessSlots().map { lines[it].trim().split(BLANKS, limit = 2).let { words -> ThreeLine(words[0], words.getOrElse(1) { "" }) } }
 
+    fun known() = knownBy(access().map { line -> line.row().values.filter { it.isNotEmpty() }.joinToString(" ") })
+
     // the lines of access in their places, each given in its place, new ones after the last
     fun replace(access: List<ThreeLine>) {
         val slots = accessSlots()
@@ -152,10 +154,10 @@ internal class ThreeText(text: String) {
     }
 
     // a new line goes at the end, after the services: dragging puts it before the one it belongs to
-    fun insert(line: ThreeLine): Int {
+    fun insert(line: ThreeLine): String {
         val at = lines.indexOfLast { it.isNotBlank() } + 1
         lines = lines.toMutableList().also { it.add(at, line.text()) }
-        return accessSlots().size
+        return known().last()
     }
 
     fun values(key: String) = (0 until start()).filter { directiveOf(lines[it]) == key }.map { lines[it].trim().split(BLANKS, limit = 2).getOrElse(1) { "" } }
@@ -194,8 +196,7 @@ internal class ThreeText(text: String) {
     }
 }
 
-private fun lineNumbers(count: Int, ids: List<String>) =
-    ids.map { id -> id.toIntOrNull()?.takeIf { it in 1..count } ?: throw DeviceException(ErrorCategory.MissingItem, "3proxy has no rule $id") }
+private fun lineNumbers(text: ThreeText, ids: List<String>) = placesOf(ids, text.known(), "3proxy has no rule")
 
 // a setting as 3proxy reads it: the counts as numbers, timeouts as the numbers of seconds of its kinds of waiting, one after another
 private fun threeSetting(field: String, value: String) = value.none { it == '\n' || it == '\r' || it == '#' } && when (field) {

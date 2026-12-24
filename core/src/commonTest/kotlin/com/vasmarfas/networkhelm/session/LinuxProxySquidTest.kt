@@ -59,14 +59,14 @@ class LinuxProxySquidTest {
             session.rows("proxy/squid/access").map { "${it["action"]} ${it["acls"]}" },
         )
         val acl = session.rows("proxy/squid/acl").first()
-        assertEquals(listOf("1", "localnet", "src", "10.0.0.0/8"), listOf(acl.id, acl["name"], acl["type"], acl["values"]))
+        assertEquals(listOf("localnet", "src", "10.0.0.0/8"), listOf(acl["name"], acl["type"], acl["values"]))
         assertEquals(listOf("alice", "bob"), session.rows("proxy/squid/user").map { it.id })
     }
 
     @Test
     fun aNewRuleGoesBeforeDenyAllAndTheFileGoesThroughTheCheckOfSquid() = runTest {
         val host = host(state(auth = false))
-        assertEquals("6", SshHostSession(host, device, linux = true).add(access, mapOf("action" to "allow", "acls" to "localnet")))
+        assertEquals("allow localnet", SshHostSession(host, device, linux = true).add(access, mapOf("action" to "allow", "acls" to "localnet")))
         val written = host.given.single().lines()
         assertEquals(listOf("http_access allow localhost", "http_access allow localnet", "http_access deny all"), written.filter { it.startsWith("http_access") }.takeLast(3))
         assertTrue("cache_peer parent.example.net parent 3128 0 no-query login=nh-peer:rd-test-peer" in written, "the peer keeps its password")
@@ -80,7 +80,7 @@ class LinuxProxySquidTest {
         for (users in listOf("networkhelm_users", "people")) {
             val conf = file.replace("http_access deny all", "acl $users proxy_auth REQUIRED\nhttp_access allow $users\nhttp_access deny all")
             val host = host(state(auth = true), "cat /etc/squid/squid.conf" to ok(conf))
-            assertEquals("6", SshHostSession(host, device, linux = true).add(access, mapOf("action" to "deny", "acls" to "Safe_ports")))
+            assertEquals("deny Safe_ports", SshHostSession(host, device, linux = true).add(access, mapOf("action" to "deny", "acls" to "Safe_ports")))
             val rules = host.given.single().lines().filter { it.startsWith("http_access") }
             assertEquals(listOf("http_access deny Safe_ports", "http_access allow $users", "http_access deny all"), rules.takeLast(3))
         }
@@ -89,7 +89,7 @@ class LinuxProxySquidTest {
     @Test
     fun aRuleMovedToTheTopLeavesTheIncludeWhereItStoodAmongTheRules() = runTest {
         val host = host(state(auth = false))
-        SshHostSession(host, device, linux = true).move(access, listOf("5"), "1")
+        SshHostSession(host, device, linux = true).move(access, listOf("allow localhost"), "deny !Safe_ports")
         assertEquals(
             listOf(
                 "http_access allow localhost", "http_access deny !Safe_ports", "http_access deny CONNECT !SSL_ports", "http_access allow localhost manager",
@@ -98,6 +98,29 @@ class LinuxProxySquidTest {
             host.given.single().lines().filter { it.startsWith("http_access") || it.startsWith("include") },
         )
     }
+
+    // by its number a rule would be the one that took its place once a rule above it was dragged or removed
+    @Test
+    fun aRuleKeepsItsIdWhereverItStandsAndOneThatIsGoneIsRefused() = runTest {
+        val rules = file.replace("http_access deny manager", "http_access deny all\nhttp_access deny manager")
+        val host = host(state(auth = false).replace("http_access deny manager", "http_access deny all\nhttp_access deny manager"), "cat /etc/squid/squid.conf" to ok(rules))
+        val session = SshHostSession(host, device, linux = true)
+        assertEquals(
+            listOf("deny !Safe_ports", "deny CONNECT !SSL_ports", "allow localhost manager", "deny all", "deny manager", "allow localhost", "deny all#2"),
+            session.rows("proxy/squid/access").map { it.id },
+        )
+        session.remove(access, listOf("deny all", "allow localhost manager"))
+        assertEquals(listOf("deny !Safe_ports", "deny CONNECT !SSL_ports", "deny manager", "allow localhost", "deny all"), written(host, "http_access "))
+        session.set(access, "deny all#2", mapOf("acls" to "localnet"))
+        assertEquals(listOf("allow localhost", "deny localnet"), written(host, "http_access ").takeLast(2))
+        assertEquals("Squid has no rule allow localnet", assertFailsWith<DeviceException> { session.remove(access, listOf("allow localnet")) }.message)
+
+        val ports = session.rows("proxy/squid/acl").filter { it["name"] == "Safe_ports" }
+        session.set(MenuPath.parse("proxy/squid/acl"), ports.last().id, mapOf("values" to "8443"))
+        assertEquals(listOf("Safe_ports port 80\t\t# http", "Safe_ports port 8443\t\t# https"), written(host, "acl ").filter { it.startsWith("Safe_ports") })
+    }
+
+    private fun written(host: VpnHost, directive: String) = host.given.last().lines().filter { it.startsWith(directive) }.map { it.removePrefix(directive) }
 
     @Test
     fun basicAuthTurnedOnNamesTheHelperOfTheHostAndLetsItsUsersInBeforeDenyAll() = runTest {

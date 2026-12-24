@@ -109,7 +109,7 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
     private suspend fun addAccess(values: Map<String, String>): String {
         val line = accessLine(values["action"].orEmpty(), values["acls"].orEmpty())
         var id = ""
-        edit { text -> id = "${text.insert(HTTP_ACCESS, line, text.newRule())}" }
+        edit { text -> id = text.insert(HTTP_ACCESS, line, text.newRule()) }
         return id
     }
 
@@ -126,7 +126,7 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
     private suspend fun addAcl(values: Map<String, String>): String {
         val line = aclLine(values["name"].orEmpty(), values["type"].orEmpty(), values["values"].orEmpty(), "")
         var id = ""
-        edit { text -> id = "${text.insert(ACL, line, null)}" }
+        edit { text -> id = text.insert(ACL, line, null) }
         return id
     }
 
@@ -225,15 +225,17 @@ internal class SquidState(
         return mapOf("parent" to words?.let { "${it[0]}:${it.getOrElse(2) { "" }}" }.orEmpty(), "parent-user" to parentUser, "parent-password" to "")
     }
 
-    fun access() = values(HTTP_ACCESS).mapIndexed { index, rest ->
+    fun access() = lines(HTTP_ACCESS) { rest ->
         val words = rest.split(BLANKS)
-        Item("${index + 1}", linkedMapOf("action" to words.first(), "acls" to words.drop(1).joinToString(" ")))
+        linkedMapOf("action" to words.first(), "acls" to words.drop(1).joinToString(" "))
     }
 
-    fun acls() = values(ACL).mapIndexed { index, rest ->
+    fun acls() = lines(ACL) { rest ->
         val words = rest.replace(COMMENT, "").split(BLANKS)
-        Item("${index + 1}", linkedMapOf("name" to words.first(), "type" to words.getOrElse(1) { "" }, "values" to words.drop(2).joinToString(" ")))
+        linkedMapOf("name" to words.first(), "type" to words.getOrElse(1) { "" }, "values" to words.drop(2).joinToString(" "))
     }
+
+    private fun lines(key: String, row: (String) -> Map<String, String>) = values(key).let { rests -> knownBy(rests).zip(rests) { id, rest -> Item(id, row(rest)) } }
 }
 
 // the clients or the sites by the bytes of the last day, week and month, as the host summed them up; a line of another kind or shape is
@@ -286,6 +288,9 @@ private class SquidText(text: String) {
 
     private fun end() = lines.indexOfLast { it.isNotBlank() } + 1
 
+    // the lines of a directive by the ids the read gives them, which has the passwords masked
+    fun known(key: String) = knownBy(indices(key).map { proxyHidden(lines[it].trim().split(BLANKS, limit = 2).getOrElse(1) { "" }) })
+
     fun line(key: String, number: Int) = lines[indices(key)[number - 1]]
 
     fun words(key: String, number: Int) = line(key, number).trim().split(BLANKS)
@@ -300,7 +305,7 @@ private class SquidText(text: String) {
     }
 
     // a new line goes before the one of the number given; an acl without it after the last acl, before the rules, or at the end
-    fun insert(key: String, line: String, before: Int?): Int {
+    fun insert(key: String, line: String, before: Int?): String {
         val slots = indices(key)
         val at = when {
             before != null -> slots[before - 1]
@@ -308,7 +313,7 @@ private class SquidText(text: String) {
             else -> indices(HTTP_ACCESS).firstOrNull() ?: end()
         }
         lines.add(at, line)
-        return indices(key).indexOf(at) + 1
+        return known(key)[indices(key).indexOf(at)]
     }
 
     // the lines keep their places in the file and take the rules in the new order: the rules around an include stay around it
@@ -405,11 +410,7 @@ private class SquidText(text: String) {
     }
 }
 
-// the numbers of the rows, each a line of the directive the file has
-private fun numbers(text: SquidText, key: String, ids: List<String>): List<Int> {
-    val count = text.indices(key).size
-    return ids.map { id -> id.toIntOrNull()?.takeIf { it in 1..count } ?: throw DeviceException(ErrorCategory.MissingItem, "Squid has no rule $id") }
-}
+private fun numbers(text: SquidText, key: String, ids: List<String>) = placesOf(ids, text.known(key), "Squid has no rule")
 
 private fun accessLine(action: String, acls: String): String {
     if (action !in listOf("allow", "deny")) throw DeviceException(ErrorCategory.ArgumentValue, "action: $action is not a value it takes")
