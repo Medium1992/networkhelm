@@ -77,7 +77,7 @@ class LinuxHostTest {
             "ip -j -d -s link show" to links,
             "ip -j -4 addr show" to """[{"ifindex":3,"ifname":"eth1","addr_info":[{"family":"inet","local":"192.0.2.72","prefixlen":24,"scope":"global","dynamic":true,"label":"eth1"}]}]""",
             "ip -j -6 addr show" to """[{"ifindex":3,"ifname":"eth1","addr_info":[{"family":"inet6","local":"fe80::a4:13ff:fe7c:e899","prefixlen":64,"scope":"link"}]}]""",
-            "ip -j route show table all" to routes,
+            "ip -j -4 route show table all" to routes,
             "ip -j -4 neigh show" to """[{"dst":"192.0.2.1","dev":"eth1","lladdr":"00:00:5e:00:53:01","state":["REACHABLE"]},{"dst":"192.0.2.9","dev":"eth1","state":["FAILED"]}]""",
             "ip -j -6 neigh show" to "[]",
             "cat /proc/net/dev" to dev(220, 2),
@@ -228,7 +228,7 @@ class LinuxHostTest {
                     "lo|1|772|0x9|65536|unknown|00:00:00:00:00:00|10|10|1|1|0|0|0|0|||\nwg0|5|65534|0x90|1420|down||0|0|0|0|0|0|0|0||wireguard|rd-test vpn\n",
                 "ip -o -4 addr show" to "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n" +
                     "3: eth1    inet 192.0.2.74/24 brd 192.0.2.255 scope global eth1\\       valid_lft forever preferred_lft forever\n",
-                "ip route show table all" to "default via 192.0.2.1 dev eth1  src 192.0.2.74 \n192.0.2.0/24 dev eth1 scope link  src 192.0.2.74 \n",
+                "ip -4 route show table all" to "default via 192.0.2.1 dev eth1  src 192.0.2.74 \n192.0.2.0/24 dev eth1 scope link  src 192.0.2.74 \n",
                 "ip -6 route show table all" to "unreachable fdb4:785f:cce2::/48 dev lo  metric 2147483647 \nanycast fe80:: dev eth0  metric 0 \n",
                 "ip -4 neigh show" to "192.0.2.1 dev eth1 lladdr 00:00:5e:00:53:01 ref 1 used 0/0/0 probes 1 REACHABLE\n192.0.2.9 dev eth1  FAILED\n",
             ),

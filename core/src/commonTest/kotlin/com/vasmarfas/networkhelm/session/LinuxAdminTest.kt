@@ -683,7 +683,7 @@ class LinuxAdminTest {
         val host = Host(listOf(
             "id -u" to ok("0\n"),
             "ip -j link show lo" to ok("[]"),
-            "ip -j route show table all" to ok("""[{"dst":"192.0.2.0/24","dev":"eth0","gateway":"198.51.100.1","protocol":"static"}]"""),
+            "ip -j -4 route show table all" to ok("""[{"dst":"192.0.2.0/24","dev":"eth0","gateway":"198.51.100.1","protocol":"static"}]"""),
             "ip -4 route replace" to ok(),
         ))
         val session = SshHostSession(host, device, linux = true)

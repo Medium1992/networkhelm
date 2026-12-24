@@ -374,9 +374,9 @@ internal class LinuxHost(private val ssh: SshSession, password: String? = null, 
     }
 
     private suspend fun routeRows(v6: Boolean): List<Map<String, String>> = if (iproute()) {
-        json(if (v6) "ip -j -6 route show table all" else "ip -j route show table all").mapNotNull { it as? JsonObject }.map { route -> route.mapValues { plain(it.value) } }
+        json("ip -j ${if (v6) "-6" else "-4"} route show table all").mapNotNull { it as? JsonObject }.map { route -> route.mapValues { plain(it.value) } }
     } else {
-        output(if (v6) "ip -6 route show table all" else "ip route show table all").lines().map { it.trim().split(blanks) }.filter { it.isNotEmpty() && it[0].isNotEmpty() }.map { words ->
+        output("ip ${if (v6) "-6" else "-4"} route show table all").lines().map { it.trim().split(blanks) }.filter { it.isNotEmpty() && it[0].isNotEmpty() }.map { words ->
             val typed = words[0] in routeTypes
             val rest = words.drop(if (typed) 2 else 1)
             val named = rest.zipWithNext().filter { it.first in routeKeys }.associate { (key, value) -> routeKeys.getValue(key) to value }
