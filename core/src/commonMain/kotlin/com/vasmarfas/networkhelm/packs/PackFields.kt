@@ -66,7 +66,9 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
             actions[path].orEmpty().filter { it !in schema.commands && it !in lacking }
         val listed = mutableMapOf<String, List<String>>()
         val local = localReferences[path.toString()].orEmpty()
+        val printed = states + localStates[path.toString()].orEmpty()
         val arguments = (known + more.map { typed[it] ?: Argument(it, ValueType.Text()) }).map { argument ->
+            if (argument.name in printed) return@map argument.copy(readOnly = true)
             val source = (local[argument.name] ?: references[argument.name])?.takeIf { offer && argument.type == ValueType.Text() && !argument.readOnly } ?: return@map argument
             argument.copy(choices = listed.getOrPut(source) { names(MenuPath.parse(source)) })
         }
@@ -83,6 +85,11 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
 
     private companion object {
         val listArguments = mapOf("comment" to Argument("comment", ValueType.Text()), "disabled" to Argument("disabled", ValueType.YesNo))
+
+        // print of RouterOS 6 gives them among the settings of a row, and add refuses a copy of the row that repeats them
+        val states = setOf("DHCP", "actual-interface", "default", "dynamic", "free", "global", "idle-time", "inactive", "invalid", "link-local", "raw-value", "running", "status", "vcno")
+
+        val localStates = mapOf("interface/vlan" to setOf("mac-address"))
 
         val references = mapOf(
             "interface" to "interface",

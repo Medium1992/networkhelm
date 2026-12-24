@@ -1,5 +1,6 @@
 package com.vasmarfas.networkhelm.packs
 
+import com.vasmarfas.networkhelm.journal.addCommands
 import com.vasmarfas.networkhelm.model.Argument
 import com.vasmarfas.networkhelm.model.Capabilities
 import com.vasmarfas.networkhelm.model.DeviceInfo
@@ -105,6 +106,23 @@ class PackFieldsTest {
         assertEquals(ValueType.Integer(scaled = true), route.argument("distance")?.type)
         assertEquals(true, route.argument("dynamic")?.readOnly)
         assertEquals(listOf("dst-address", "active", "disabled", "table"), session.describe(MenuPath.parse("ip/route/rule")).arguments.map { it.name }.take(4))
+    }
+
+    @Test
+    fun theStatesOfARowAreNotCopiedWithItsSettings() = runTest {
+        val row = mapOf("name" to "host.rd.test", "address" to "192.0.2.7", "ttl" to "1d", "dynamic" to "false", "disabled" to "false")
+        val router = object : DeviceSession by PrintedSession() {
+            override suspend fun describe(path: MenuPath) =
+                MenuSchema(path, NodeKind.List, emptyList(), listOf("print", "add", "set", "remove"), row.map { (name, _) -> Argument(name, ValueType.Text()) })
+        }
+        val session = PackFieldsSession(router, bundledPacks().values)
+        val dns = MenuPath.parse("ip/dns/static")
+        assertEquals("/ip dns static add name=host.rd.test address=192.0.2.7 ttl=1d", addCommands(Platform.RouterOs, dns, session.describe(dns), listOf(Item("*1", row))))
+        assertEquals(true, session.describe(MenuPath.parse("interface/vlan")).argument("mac-address")?.readOnly)
+        assertEquals(false, session.describe(MenuPath.parse("interface/eoip")).argument("mac-address")?.readOnly)
+        val port = MenuPath.parse("interface/bridge/port")
+        val ether = Item("*2", mapOf("interface" to "ether3", "bridge" to "bridge1", "status" to "inactive"))
+        assertEquals("/interface bridge port add interface=ether3 bridge=bridge1", addCommands(Platform.RouterOs, port, session.describe(port), listOf(ether)))
     }
 
     @Test
