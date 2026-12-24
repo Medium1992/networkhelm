@@ -49,7 +49,8 @@ internal class LinuxProxy(
                 id,
                 linkedMapOf(
                     "name" to kind.title, "installed" to "${kind.tools.any { it in present }}",
-                    "state" to (states.firstOrNull { it.firstOrNull() !in IDLE }?.firstOrNull() ?: states.firstOrNull()?.firstOrNull().orEmpty()),
+                    // OpenRC knows nothing of a service by the name another distribution gives it
+                    "state" to (states.firstOrNull { it.firstOrNull() !in IDLE } ?: states.firstOrNull { it.firstOrNull() != "unknown" } ?: states.firstOrNull())?.firstOrNull().orEmpty(),
                     "autostart" to "${states.any { it.getOrNull(1) == "enabled" }}", "ports" to ports.joinToString(", "),
                     "config" to kind.configs.firstOrNull { it in configs }.orEmpty(), "packages" to (manager?.let { kind.packages[it] } ?: kind.release.orEmpty()),
                 ),

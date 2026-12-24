@@ -129,7 +129,7 @@ $$PASSWORD""",
         // the method username checks a password against /etc/shadow, which the user of privileged operations reads only as root, and
         // Debian gives proxy there
         if (text.username() && text.values("user.privileged") != listOf("root")) text.set("user.privileged", listOf("root"))
-        if (text.text() != before) ProxyService(root, tools, name).rewrite(conf, before, text.text(), running(host.state), "644", "$name -V -f ${quote(conf)} 2>&1")
+        if (text.text() != before) ProxyService(root, tools, name).rewrite(conf, before, text.text(), running(host.state), "644", danteFileCheck(name, conf))
     }
 }
 
@@ -325,6 +325,14 @@ private val RULE_ARGUMENTS = listOf(
     Argument("options", ValueType.Text(), optional = true, default = RULE_LOG, placeholder = "log: error connect disconnect; socksmethod: username"),
 )
 private val DANTE_USER_ARGUMENTS = listOf(Argument("name", ValueType.Text(), fixed = true), Argument("password", ValueType.Secret, optional = true))
+
+// Dante says what is wrong with its file where the logoutput of that file goes, on Debian to syslog alone: a file it refused without a word
+// is checked again as a copy with stderr there
+internal fun danteFileCheck(name: String, conf: String) = $$"""o=$($$name -V -f $$conf 2>&1); r=$?
+if [ $r != 0 ] && [ -z "$o" ] && t=$(mktemp); then
+sed 's/^[[:space:]]*logoutput[[:space:]]*:.*/logoutput: stderr/' $$conf > "$t"; o=$($$name -V -f "$t" 2>&1 | sed "s#$t#$$conf#g"); rm -f "$t"
+fi
+printf '%s\n' "$o"; exit $r"""
 
 private fun danteState(name: String, conf: String) = $$"""c=$$conf
 [ -f "$c" ] || exit 0

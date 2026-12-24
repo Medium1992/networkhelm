@@ -65,7 +65,7 @@ class LinuxProxyDanteTest {
         val blocks = written.filter { it.endsWith("{") }
         assertEquals(listOf("client pass {", "socks block {", "socks pass {"), blocks)
         assertEquals(listOf("\tfrom: 0.0.0.0/0 to: 10.0.0.0/8", "\tlog: error connect disconnect"), written.drop(written.indexOf("socks block {") + 1).take(2))
-        assertTrue(host.ran.any { it.startsWith("umask 077; mkdir -p") && it.endsWith("danted -V -f '/etc/danted.conf' 2>&1") }, "${host.ran}")
+        assertTrue(host.ran.any { it.startsWith("umask 077; mkdir -p") && "danted -V -f /etc/danted.conf 2>&1" in it }, "${host.ran}")
         assertTrue(host.ran.any { it.startsWith("systemctl restart danted") }, "${host.ran}")
     }
 

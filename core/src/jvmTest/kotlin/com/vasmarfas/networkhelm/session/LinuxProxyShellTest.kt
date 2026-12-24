@@ -55,6 +55,17 @@ class LinuxProxyShellTest {
         assertEquals("cert.pem", output(check))
     }
 
+    // danted.conf of Debian logs to syslog, and -V tells what is wrong there alone
+    @Test
+    fun whatDanteFindsWrongIsReadWhereverItLogs() {
+        File(directory, "danted.conf").writeText("user.privileged: root\n logoutput: syslog\nexternal: rd0\n")
+        program("danted", "echo run >> runs; grep -q '^logoutput: stderr' \"$3\" && echo \"error: $3: problem on line $(grep -n rd0 \"$3\" | cut -d: -f1)\" >&2; exit 1")
+        assertEquals("error: danted.conf: problem on line 3\n1", output("(${danteFileCheck("danted", "danted.conf")}); echo $?"))
+        program("danted", "echo run >> runs; echo 'error: syntax error' >&2; exit 1")
+        assertEquals("error: syntax error", output(danteFileCheck("danted", "danted.conf")))
+        assertEquals(3, File(directory, "runs").readLines().size)
+    }
+
     // a unit systemd starts again at once is active whenever it is asked, so a service with a port to open is up once the port is open
     @Test
     fun aServiceThatNeverOpensItsPortDidNotStart() = runTest {
