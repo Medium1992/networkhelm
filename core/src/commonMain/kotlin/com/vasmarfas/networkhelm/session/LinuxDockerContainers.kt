@@ -266,6 +266,7 @@ private class Spec(config: Map<String, JsonElement>, host: Map<String, JsonEleme
     val endpoint = endpoint.toMutableMap()
     var visible = config.texts("Env").filterNot { secret(it) }
     var hidden = config.texts("Env").filter { secret(it) }
+    var mounts = emptyList<String>()
 
     val image get() = config.text("Image")
 
@@ -288,6 +289,7 @@ private class Spec(config: Map<String, JsonElement>, host: Map<String, JsonEleme
             val endpoints = inspected.inner("NetworkSettings")?.inner("Networks").orEmpty().mapValues { (_, value) -> JsonObject(endpointOf(value as? JsonObject, id)) }
             val extra = if (joins(primary)) endpoints.filterKeys { it != primary }.toMutableMap() else mutableMapOf()
             val spec = Spec(config, host, primary, endpoints[primary].orEmpty(), extra)
+            spec.mounts = lines(mountsOf(inspected))
             if (keepAnonymous) {
                 val named = spec.host.texts("Binds").map { it.substringBefore(':') } + spec.host.objects("Mounts").map { it.text("Source") }
                 val anonymous = inspected.objects("Mounts").filter { it.text("Type") == "volume" && it.text("Name") !in named }.map { mount ->
@@ -486,6 +488,7 @@ internal fun mountOf(line: String): JsonObject {
         val words = line.split(':')
         if (words.size == 1) mapOf("target" to words[0]) else mapOf("source" to words[0], "target" to words[1], "readonly" to "${words.getOrNull(2)?.split(',')?.contains("ro") == true}")
     }
+    if (!MOUNT_KEYS.containsAll(parts.keys)) throw DeviceException(ErrorCategory.ArgumentValue, "not a mount: $line")
     val source = parts["source"] ?: parts["src"]
     val target = parts["target"] ?: parts["destination"] ?: parts["dst"] ?: throw DeviceException(ErrorCategory.ArgumentValue, "not a mount: $line")
     val type = parts["type"] ?: if (source?.startsWith("/") == true) "bind" else "volume"
@@ -506,14 +509,18 @@ internal fun mountOf(line: String): JsonObject {
 }
 
 internal fun mountsOf(inspected: JsonObject): String {
+    val given = inspected.hostConfig()?.objects("Mounts").orEmpty().associateBy { it.text("Target") }
     val mounts = inspected.objects("Mounts").map { mount ->
         val type = mount.text("Type")
+        val tmpfs = given[mount.text("Destination")]?.inner("TmpfsOptions")
         listOfNotNull(
             "type=$type",
             (if (type == "volume") mount.text("Name") else mount.text("Source")).ifEmpty { null }?.let { "source=$it" },
             "target=${mount.text("Destination")}",
             "readonly".takeIf { mount["RW"] is JsonPrimitive && !mount.flag("RW") },
             mount.text("Propagation").takeIf { type == "bind" && it.isNotEmpty() && it != "rprivate" }?.let { "bind-propagation=$it" },
+            tmpfs?.long("SizeBytes")?.let { "tmpfs-size=${size(it)}" },
+            tmpfs?.long("Mode")?.let { "tmpfs-mode=${it.toString(8)}" },
         ).joinToString(",")
     }
     val targets = inspected.objects("Mounts").map { it.text("Destination") }
@@ -523,6 +530,9 @@ internal fun mountsOf(inspected: JsonObject): String {
     }
     return (mounts + tmpfs).joinToString("\n")
 }
+
+// an option only -v has, like the labels of SELinux in :Z: the engine takes such a line as it is among Binds
+private fun bindOnly(line: String) = '=' !in line && line.split(':').getOrNull(2)?.split(',').orEmpty().any { it != "ro" && it != "rw" }
 
 // 512m, 1g, 64k or bytes, as docker run takes sizes, in units of 1024
 internal fun sizeBytes(text: String): Long {
@@ -632,6 +642,8 @@ private fun healthTime(name: String, key: String) = Field(Argument(name, ValueTy
     spec.config.within("Healthcheck") { place(key, value.ifEmpty { null }?.let { JsonPrimitive(nanoseconds(it)) }) }
 }
 
+private val MOUNT_KEYS = setOf("type", "source", "src", "target", "destination", "dst", "readonly", "ro", "bind-propagation", "tmpfs-size", "tmpfs-mode")
+
 private val RESTARTS = listOf("no", "always", "unless-stopped", "on-failure")
 
 private val LOG_DRIVERS = listOf("json-file", "local", "journald", "syslog", "none", "gelf", "fluentd", "awslogs", "splunk", "gcplogs", "k8s-file")
@@ -659,10 +671,17 @@ private val FIELDS: List<Field> = listOf(
         spec.config.place("ExposedPorts", JsonObject(exposed).takeIf { exposed.isNotEmpty() })
     },
     hostFlag("publish-all", "PublishAllPorts"),
+    // a line left as it was keeps what the engine was given for it, with the options no line shows
     Field(many("mounts"), ::mountsOf) { spec, value ->
-        spec.host.remove("Binds")
-        spec.host.remove("Tmpfs")
-        spec.host.place("Mounts", lines(value).map(::mountOf).takeIf { it.isNotEmpty() }?.let(::JsonArray))
+        val left = lines(value).filter { it in spec.mounts }.associateBy { it.substringAfter("target=").substringBefore(',') }
+        val binds = spec.host.texts("Binds").filter { it.split(':').getOrNull(1) in left }
+        val mounts = spec.host.objects("Mounts").filter { it.text("Target") in left }
+        val tmpfs = spec.host.inner("Tmpfs").orEmpty().filterKeys { it in left }
+        val kept = binds.map { it.split(':')[1] } + mounts.map { it.text("Target") } + tmpfs.keys
+        val (bound, mounted) = (lines(value) - kept.map(left::getValue).toSet()).partition(::bindOnly)
+        spec.host.place("Binds", JsonArray((binds + bound).map(::JsonPrimitive)).takeIf { it.isNotEmpty() })
+        spec.host.place("Mounts", JsonArray(mounts + mounted.map(::mountOf)).takeIf { it.isNotEmpty() })
+        spec.host.place("Tmpfs", JsonObject(tmpfs).takeIf { it.isNotEmpty() })
     },
     Field(Argument("network", ValueType.Enumeration(), optional = true), ::endpointKey) { spec, value ->
         if (value != spec.network) {

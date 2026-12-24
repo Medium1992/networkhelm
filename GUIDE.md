@@ -983,7 +983,7 @@ A container row starts with state letters, like the flags of RouterOS:
 
 Then come the name, the stack (Compose project), image, status, creation time, address, published ports, CPU and memory. The column menu adds the other columns. Commands: Start, Stop, Restart, Pause, Resume, Kill, Hang Up, Recreate with Pulled Image, Duplicate, Save as Image and Remove with Volumes.
 
-The form of a container is split into tabs by the keys of `docker run`: General, Env, Ports, Mounts, Network, Resources, Restart, Healthcheck, Security, Logging and Runtime. Values are written as on the command line: `8080:80/tcp`, `src:dst:ro`, `512m`, `1m30s`.
+The form of a container is split into tabs by the keys of `docker run`: General, Env, Ports, Mounts, Network, Resources, Restart, Healthcheck, Security, Logging and Runtime. Values are written as on the command line: `8080:80/tcp`, `src:dst:ro`, `512m`, `1m30s`. A line of Mounts left as it was keeps the options it does not show, such as the SELinux label of `:Z`.
 
 - CPU, memory, pids and the restart policy change on the fly (`docker update`). A new name is a rename.
 - Any other change recreates the container, and only with the Recreate field ticked. The old container is renamed, the new one is created and started, and only then the old one is removed. If a step fails, the new one is removed, and the old one gets its name back and starts again.

@@ -7,6 +7,7 @@ import com.vasmarfas.networkhelm.ssh.ExecResult
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -164,6 +165,31 @@ class LinuxDockerContainersTest {
             made["Mounts"],
         )
         assertEquals(json("""{"/run":"size=64m"}"""), made["Tmpfs"])
+    }
+
+    @Test
+    fun aMountLeftAsItWasKeepsItsOptionsWhenTheListChanges() = runTest {
+        val old = "87deced11966e779b7967cbd3cb91973f526454a3aeeb5914eb59e069bd6c59d"
+        val cache = """{"Type":"tmpfs","Target":"/cache","TmpfsOptions":{"SizeBytes":8388608,"Mode":448}}"""
+        val inspected = INSPECT_29.replace(""""Binds":["nh-sample-vol:/data"]""", """"Mounts":[$cache],"Binds":["nh-sample-vol:/data","/srv/nh:/srv:Z"]""")
+            .replace(""""Mounts":[{"Type":"volume","Name":"nh-sample-vol",""", """"Mounts":[{"Type":"tmpfs","Source":"","Destination":"/cache","Mode":"","RW":true,"Propagation":""},""" +
+                """{"Type":"bind","Source":"/srv/nh","Destination":"/srv","Mode":"Z","RW":true,"Propagation":"rprivate"},{"Type":"volume","Name":"nh-sample-vol",""")
+        val lines = listOf("type=tmpfs,target=/cache,tmpfs-size=8m,tmpfs-mode=700", "type=bind,source=/srv/nh,target=/srv", "type=volume,source=nh-sample-vol,target=/data")
+        assertEquals(lines.joinToString("\n"), containerItem(json(inspected), "+0300")["mounts"])
+        suspend fun changed(mounts: List<String>): JsonObject {
+            val host = host(
+                "GET /v1.56/containers/$old/json " to engineAnswer(inspected), "POST /v1.56/containers/create" to engineAnswer(CREATED_C3, "201 Created"),
+                "POST /v1.56/containers/" to ENGINE_NO_CONTENT, "DELETE /v1.56/containers/" to ENGINE_NO_CONTENT,
+            )
+            assertNotNull(table(host).set)(old, mapOf("mounts" to mounts.joinToString("\n"), "recreate" to "true"))
+            return body(host, "POST /v1.56/containers/create?name=nh-sample-web").getValue("HostConfig").jsonObject
+        }
+        val more = changed(lines + "nh-more:/more" + "/etc/nh:/etc/nh:ro,z")
+        assertEquals(Json.parseToJsonElement("""["nh-sample-vol:/data","/srv/nh:/srv:Z","/etc/nh:/etc/nh:ro,z"]"""), more["Binds"])
+        assertEquals(Json.parseToJsonElement("""[$cache,{"Type":"volume","Source":"nh-more","Target":"/more"}]"""), more["Mounts"])
+        val less = changed(listOf("type=tmpfs,target=/cache,tmpfs-size=16m,tmpfs-mode=700", lines[2]))
+        assertEquals(Json.parseToJsonElement("""["nh-sample-vol:/data"]"""), less["Binds"])
+        assertEquals(Json.parseToJsonElement("""[{"Type":"tmpfs","Target":"/cache","TmpfsOptions":{"SizeBytes":16777216,"Mode":448}}]"""), less["Mounts"])
     }
 
     @Test
@@ -340,6 +366,7 @@ class LinuxDockerContainersTest {
         assertEquals(json("""{"Type":"volume","Target":"/cache"}"""), mountOf("/cache"))
         assertEquals(json("""{"Type":"tmpfs","Target":"/run","TmpfsOptions":{"SizeBytes":67108864,"Mode":1023}}"""), mountOf("type=tmpfs,target=/run,tmpfs-size=64m,tmpfs-mode=1777"))
         assertFailsWith<DeviceException> { mountOf("type=nfs,target=/x") }
+        assertFailsWith<DeviceException> { mountOf("type=volume,source=nh-vol,target=/data,volume-subpath=app") }
 
         assertEquals(536_870_912L, sizeBytes("512m"))
         assertEquals(listOf("512m", "1g", "64000k", "1000", "-1"), listOf(536_870_912L, 1L shl 30, 65_536_000L, 1000L, -1L).map(::size))

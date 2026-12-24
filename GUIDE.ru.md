@@ -983,7 +983,7 @@ Install Now после подтверждения ставит отмеченн�
 
 Дальше идут имя, стек (проект Compose), образ, статус, время создания, адрес, опубликованные порты, ЦП и память. Остальные колонки добавляет меню колонок. Команды: Start, Stop, Restart, Pause, Resume, Kill, Hang Up, Recreate with Pulled Image, Duplicate, Save as Image и Remove with Volumes.
 
-Форма контейнера разбита на вкладки по ключам `docker run`: General, Env, Ports, Mounts, Network, Resources, Restart, Healthcheck, Security, Logging и Runtime. Значения пишутся как в командной строке: `8080:80/tcp`, `src:dst:ro`, `512m`, `1m30s`.
+Форма контейнера разбита на вкладки по ключам `docker run`: General, Env, Ports, Mounts, Network, Resources, Restart, Healthcheck, Security, Logging и Runtime. Значения пишутся как в командной строке: `8080:80/tcp`, `src:dst:ro`, `512m`, `1m30s`. Нетронутая строка Mounts сохраняет и те опции, которых в ней не видно, например метку SELinux из `:Z`.
 
 - ЦП, память, pids и политика перезапуска меняются на ходу (`docker update`). Новое имя это переименование.
 - Любая другая правка пересоздаёт контейнер, и только с отмеченным полем Recreate. Старый контейнер переименовывается, новый создаётся и запускается, и только после этого старый удаляется. Если шаг не удался, новый удаляется, а старый получает своё имя и запускается снова.
