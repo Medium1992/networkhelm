@@ -35,8 +35,9 @@ internal val kibiSizes = setOf("kbytes")
 internal val groupedNumbers = setOf("bignumber", "bigdecimal", "decimal")
 
 // a tuple is read a part at a time: Bandwidth (Tx and Rx) as two fields, Last Minute (In/Out) as In and Out, Orig./Repl. Bytes as Orig. Bytes and Repl. Bytes,
-// FP Tx/Rx Rate as FP Tx Rate and FP Rx Rate, whatever its parts are called, so that a form shows the pair in one line, as WinBox does
-internal fun UiField.parts(): List<UiField>? {
+// FP Tx/Rx Rate as FP Tx Rate and FP Rx Rate, whatever its parts are called, so that a form shows the pair in one line, as WinBox does.
+// A part that names the whole, Upload Max Limit of Max Limit, keeps its own name
+internal fun UiField.parts(editable: Boolean = false): List<UiField>? {
     if (kind != "tuple") return null
     val base = label.substringBefore(" (")
     val named = label.substringAfter(" (", "").substringBefore(')').split('/').map(String::trim).filter { it.isNotEmpty() }
@@ -47,16 +48,21 @@ internal fun UiField.parts(): List<UiField>? {
         val suffix = part.label.orEmpty().ifEmpty { named.getOrNull(at) ?: "${at + 1}".takeIf { parts.size > 1 }.orEmpty() }
         val title = when {
             slashed != null -> words.mapIndexed { index, word -> if (index == slashed) word.split('/')[at] else word }.joinToString(" ")
-            suffix == base || suffix.startsWith("$base ") -> suffix
+            suffix == base || suffix.startsWith("$base ") || suffix.endsWith(" $base") -> suffix
             else -> "$base $suffix".trim()
         }
-        UiField(title, part.kind.orEmpty(), true, part.number("width")?.toInt() ?: node.number("width")?.toInt(), part.inheriting(node.text("postfix")), needs)
+        UiField(title, part.kind.orEmpty(), !editable || readonly || part.flag("ro"), part.number("width")?.toInt() ?: node.number("width")?.toInt(), part.inheriting(node.text("postfix")), needs)
     }.takeIf { it.isNotEmpty() }
 }
 
 // the unit of a number with a prefix is named by the node or by the tuple it stands in
 private fun UiNode.inheriting(postfix: String?): UiNode =
     if (postfix == null || kind != "unit" && kind != "bigunit" || text("postfix") != null) this else UiNode(kind, attrs + ("postfix" to JgString(postfix)), children)
+
+// the router tells whether such a value is set by its key alone and has no flag for it
+internal fun UiNode.keyed() = kind == "opt" && text("id") == null
+
+private fun UiNode.optional() = flag("opt") || keyed()
 
 internal fun UiNode.handler(): List<Long>? = (attrs["path"] as? JgList)?.items?.map { (it as? JgNumber)?.value?.toLong() ?: return null }?.takeIf { it.isNotEmpty() }
 
@@ -118,9 +124,12 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
     }
     // a tuple behind the flag of an optional field or a negation, as Nth of a rule and Limit of its Connection Limit, reads as its parts
     if (node.kind == "tuple" && (inside || flag != null || negation != null)) {
-        // the writer expects every part, but a device in a container can omit its name
-        val edit = editable && !(inside && node.children.any { it.flag("opt") })
-        val parts = node.children.map { nativeField(UiField(it.label.orEmpty(), it.kind.orEmpty(), true, null, it), name, windows, inside = true, editable = edit, writing = writing) ?: return null }
+        // the writer tells which part a value leaves out only at its end, as the interface of a server of a DHCPv6 relay
+        val edit = editable && node.children.dropLastWhile { it.optional() }.none { it.optional() }
+        val parts = node.children.map { part ->
+            val native = nativeField(UiField(part.label.orEmpty(), part.kind.orEmpty(), true, null, part), name, windows, inside = true, editable = edit, writing = writing) ?: return null
+            if (part.keyed() && native.flag == null) native.byKey() else native
+        }
         return parts.takeIf { it.isNotEmpty() }?.let { PackNativeField(name, NATIVE_NO_KEY, "tuple", flag = flag, negation = negation, parts = it, separator = node.text("sep"), writable = edit && it.all { part -> part.writable }) }
     }
     if (inside && node.kind == "addr" && node.text("id") == null) return PackNativeField(name, NATIVE_NO_KEY, "addr", refers = INTERFACE_NAMES, flag = flag, negation = negation, writable = editable && "addr" in writing)

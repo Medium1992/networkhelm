@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.miknative
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.packs.NATIVE_NO_KEY
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackNativeRef
@@ -97,6 +98,20 @@ class NativeObjectWriteTest {
         val asked = writer.asked.single()
         assertEquals(listOf(0xFE0001 to M2Value.U32(2), 0x10 to M2Value.Text("rd-test")), asked.fieldsAfterTheHead())
         assertEquals(listOf(0x082C3009L), asked.numbers(M2Key.Unset))
+    }
+
+    @Test
+    fun aPartThatAValueLeavesOutIsTakenOffWithIt() = session { model, writer ->
+        fun part(key: Int) = PackNativeField("as", key, "as", letter = "u", writable = true, optional = true, keyed = true)
+        fun window(handler: Long) = PackNative(listOf(handler, 48), listOf(PackNativeField("as", NATIVE_NO_KEY, "tuple", parts = listOf(part(5), part(6)), writable = true)), edit = true)
+        model.change(window(44), "*2", mapOf("as" to "65001"))
+        model.change(window(44), "*2", mapOf("as" to "65001 65010"))
+        model.change(window(48), "*2", mapOf("as" to "65001"))
+        val (left, whole, other) = writer.asked
+        assertEquals(listOf(0xFE0001 to M2Value.U32(2), 5 to M2Value.U32(65001)), left.fieldsAfterTheHead())
+        assertEquals(listOf(0x08000006L), left.numbers(M2Key.Unset))
+        assertNull(whole[M2Key.Unset])
+        assertEquals(listOf(0xFE0001 to M2Value.U32(2), 5 to M2Value.U32(65001), 6 to M2Value.U32(0)), other.fieldsAfterTheHead())
     }
 
     @Test

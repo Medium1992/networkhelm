@@ -235,6 +235,24 @@ class NativeEncodeTest {
     }
 
     @Test
+    fun theLastPartsOfATupleMayBeLeftOut() {
+        val whole = PackNativeField("x", 5, "as", letter = "u", writable = true)
+        val sub = PackNativeField("x", 6, "as", letter = "u", optional = true, writable = true)
+        val number = PackNativeField("x", NATIVE_NO_KEY, "tuple", parts = listOf(whole, sub), writable = true)
+        assertEquals(listOf(5 to M2Value.U32(65001), 6 to M2Value.U32(65010)), encoded(number, "65001 65010", null))
+        assertEquals(listOf(5 to M2Value.U32(65001)), encoded(number, "65001", null))
+        assertFailsWith<DeviceException> { encoded(number, "65001 x", null) }
+        val both = PackNativeField("x", NATIVE_NO_KEY, "tuple", parts = listOf(whole, whole), writable = true)
+        assertFailsWith<DeviceException> { encoded(both, "65001", null) }
+
+        val relay = PackNativeField("x", 4, "ip6addr", letter = "a", writable = true)
+        val port = PackNativeField("x", 3, "enm", letter = "u", refers = PackNativeRef(listOf(20, 0), listOf(0x10006)), optional = true, writable = true)
+        val servers = PackNativeField("x", 7, "multi", letter = "M", parts = listOf(PackNativeField("x", NATIVE_NO_KEY, "tuple", parts = listOf(relay, port), separator = "%", writable = true)), writable = true)
+        val sent = (encoded(servers, "fe80::1%ether1, 2001:db8::1", mapOf(2L to "ether1")).single().second as M2Value.Messages).value
+        assertEquals(listOf(listOf(4, 3), listOf(4)), sent.map { server -> server.fields.map { it.key } })
+    }
+
+    @Test
     fun aMacAddressWithAMaskGoesOutAsTwoRawValuesAndWithoutOneAsTheWholeAddress() {
         val network = PackNativeField("x", 2, "macnetwork", letter = "r", pair = 3, writable = true)
         val bytes = encoded(network, "02:00:00:00:00:01/FF:FF:FF:00:00:00", null).map { (it.second as M2Value.Raw).value.map { b -> b.toInt() and 0xFF } }

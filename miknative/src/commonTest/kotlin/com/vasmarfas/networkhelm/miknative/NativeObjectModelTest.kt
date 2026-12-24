@@ -881,14 +881,21 @@ class NativeObjectModelTest {
             mapOf(
                 RESOURCES to listOf(
                     listOf(
-                        M2Message.of(0xFE0001 to M2Value.U8(1), 0x1D to M2Value.U32(0xFFFFFFFF)),
-                        M2Message.of(0xFE0001 to M2Value.U8(2), 0x1D to M2Value.U8(0)),
+                        M2Message.of(0xFE0001 to M2Value.U8(1), 0x1D to M2Value.U32(0xFFFFFFFF), 0x1E to M2Value.U32(0xFFFFFFFF)),
+                        M2Message.of(0xFE0001 to M2Value.U8(2), 0x1D to M2Value.U8(0), 0x1E to M2Value.U8(1)),
                     ),
                 ),
+                DEVICES to listOf(listOf(device(1, "gw-1"))),
             ),
         ),
-        PackNative(listOf(167, RESOURCES), listOf(PackNativeField("client-mac-limit", 0x1D, "number", letter = "u", optional = true, unset = 0xFFFFFFFF))),
-    ) { items -> assertEquals(listOf(null, "0"), items.map { it["client-mac-limit"] }) }
+        PackNative(
+            listOf(167, RESOURCES),
+            listOf(
+                PackNativeField("client-mac-limit", 0x1D, "number", letter = "u", optional = true, unset = 0xFFFFFFFF),
+                PackNativeField("device", 0x1E, "enm", letter = "u", optional = true, refers = PackNativeRef(listOf(167, DEVICES), listOf(0x2009))),
+            ),
+        ),
+    ) { items -> assertEquals(listOf(emptyMap(), mapOf("client-mac-limit" to "0", "device" to "gw-1")), items.map { it.values }) }
 
     private fun route(id: Int, address: Long) = M2Message.of(0xFE0001 to M2Value.U8(id), 0x1 to M2Value.U32(address))
 

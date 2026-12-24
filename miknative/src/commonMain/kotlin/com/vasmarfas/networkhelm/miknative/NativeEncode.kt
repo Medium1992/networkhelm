@@ -134,6 +134,8 @@ private fun shared(field: PackNativeField, parts: List<PackNativeField>, text: S
         }
         at = text.indexOf(mark, at + mark.length)
     }
+    // the last parts may be left out, as Sub AS of an AS
+    if (failure == null && parts.drop(1).all { it.optional }) return valued(part, text, resolved.of(part))
     throw failure ?: rejected(field, "takes ${field.parts.size} values, not \"$text\"")
 }
 

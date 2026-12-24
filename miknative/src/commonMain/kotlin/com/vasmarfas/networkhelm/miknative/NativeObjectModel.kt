@@ -81,6 +81,8 @@ internal const val ADDRESS_LENGTH = 0xFEFF25
 internal const val ADDRESS_NAME = 0xFEFF26
 internal const val ADDRESS_DISTINGUISHER = 0xFEFF27
 internal const val ADDRESS_MAC = 0xFEFF2F
+// an optional field that names a row holds this number while no row is chosen, as the interface of a server of a DHCPv6 relay
+private const val NO_ROW = 0xFFFFFFFFL
 private const val DAY_SECONDS = 86_400L
 private const val HOUR_SECONDS = 3_600L
 private const val KIBI = 1024
@@ -403,7 +405,8 @@ class NativeObjectModel(
 
     private fun rendered(record: M2Message, field: PackNativeField, names: Map<PackNativeRef, Map<Long, String>>): String? {
         if (field.flag?.let { record.raised(it) } == false) return null
-        if (field.unset != null && record.fieldOf(field.key, field.letter).number() == field.unset) return null
+        val empty = field.unset ?: NO_ROW.takeIf { field.optional && field.refers != null && it !in field.names }
+        if (empty != null && record.fieldOf(field.key, field.letter).number() == empty) return null
         // of the shapes a value may take the record holds the one whose key it has; shapes that share a key take the value by turns, the names of the enumeration first
         val shape = if (field.members.isEmpty()) field else shaped(record, field.members) ?: return null
         val text = when {
@@ -430,11 +433,17 @@ class NativeObjectModel(
         val fields = values.flatMap { (name, text) -> typed(spec, name, text) }
         if (fields.isEmpty()) return
         // a field with a flag of presence is taken off by the flag alone
-        val empty = values.filterValues { it == null }.keys.mapNotNull { name -> spec.fields.firstOrNull { it.name == name }?.takeIf { it.flag == null } }.flatMap(::cleared)
-        val off = empty.map { (key, value) -> (M2Message.typeOf(value).toLong() shl 24) or key.toLong() }
-        // the process of routing would keep an empty value as a value, a hold time of infinity for one, and takes off what only the list names
-        val sent = if (spec.handler.first() == ROUTING) fields.filter { (key) -> empty.none { it.first == key } } else fields
-        val all = if (off.isEmpty()) fields else sent + (M2Key.Unset to M2Value.U32s(off.toLongArray()))
+        val (off, set) = spec.fields.filter { it.name in values && it.flag == null }.partition { values[it.name] == null }
+        // a part the value leaves out, Sub AS of an AS, goes with it
+        val left = set.filter { it.kind == "tuple" }.flatMap(::cleared).filter { (key) -> fields.none { it.first == key } }
+        val empty = off.flatMap(::cleared) + left
+        val unset = M2Key.Unset to M2Value.U32s(empty.map { (key, value) -> (M2Message.typeOf(value).toLong() shl 24) or key.toLong() }.toLongArray())
+        val all = when {
+            empty.isEmpty() -> fields
+            // the process of routing would keep an empty value as a value, a hold time of infinity for one, and takes off what only the list names
+            spec.handler.first() == ROUTING -> fields.filter { (key) -> empty.none { it.first == key } } + unset
+            else -> fields + left + unset
+        }
         if (spec.single) write(spec.handler, SET_SINGLETON, all) else write(spec.handler, SET_RECORD, listOf(ELEMENT_ID to idOf(id)) + all)
     }
 

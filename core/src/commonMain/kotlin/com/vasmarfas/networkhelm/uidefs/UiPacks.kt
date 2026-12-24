@@ -647,23 +647,30 @@ private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: 
     val read = LinkedHashMap<String, PackNativeField>()
     val parts = LinkedHashMap<String, List<String>>()
     val editable = !window.flag("ro")
-    // a tuple inside a group is edited as one value, as Rate of Dst. Limit
-    val groupedTuples = if (own) fields.asSequence().map { it.second }.filter { it.kind == "group" }
-        .flatMap { it.node.children }.filter { it.kind == "tuple" }.toSet() else emptySet()
+    // a tuple inside a group, behind an optional node or of parts without names is edited as one value: Rate of Dst. Limit, AS of a BGP instance and of a template
+    val wholeTuples = if (!own) emptySet() else fields.flatMapTo(HashSet()) { (_, field) ->
+        val node = field.node
+        when {
+            field.kind == "group" -> node.children.filter { it.kind == "tuple" }
+            node.keyed() -> listOf(node).filter { it.children.any { child -> child.kind == "tuple" } }
+            field.kind == "tuple" && editable && !field.readonly && !node.flag("separate") && node.children.all { it.label.isNullOrEmpty() } -> listOf(node)
+            else -> emptyList()
+        }
+    }
     // a field no form shows has a name that starts with a dot, as the console's own .id does
     fun take(field: UiField, hidden: Boolean = false): String? {
         if (field.label in read) return null
         val title = if (field.isBox() && window.kind == "item") CHANGELOG_FIELD else field.label
         val name = nameOf(title)?.let { if (hidden) ".$it" else it }?.takeIf { it !in used } ?: return null
         val identity = window.kind == "map" && window.flag("nonaddable") && field.node.text("id")?.drop(1)?.toIntOrNull(16) == ELEMENT_ID
-        val native = nativeField(field, name, handled, inside = field.node in groupedTuples, editable = editable && !field.readonly && !identity) ?: return null
+        val native = nativeField(field, name, handled, inside = field.node in wholeTuples, editable = editable && !field.readonly && !identity) ?: return null
         used += name
-        read[field.label] = if (field.node.kind == "opt" && native.flag == null) native.byKey() else native
+        read[field.label] = if (field.node.keyed() && native.flag == null) native.byKey() else native
         return name
     }
     for ((_, field) in fields) {
-        if (field.node in groupedTuples && take(field) != null) continue
-        val split = field.parts()
+        if (field.node in wholeTuples && take(field) != null) continue
+        val split = field.parts(own)
         if (split == null) {
             take(field)
         } else {

@@ -1017,6 +1017,28 @@ class UiPacksTest {
     }
 
     @Test
+    fun theHalvesOfAPairAreEditedApartAndATupleWithoutBoxesAsOneValue() = runTest {
+        val source = "[{name:'Queues',c:[{name:'Simple Queue',title:'Simple Queues',type:'map',path:[20,9],c:[{name:'Name',type:'string',id:'sfe0010'}," +
+            "{name:'Max Limit',type:'tuple',postfix:'bits/s',sep:' ',separate:1,c:[{name:'Upload Max Limit',type:'bigunit',id:'qd8'},{name:'Download Max Limit',type:'bigunit',id:'q13c'}]}," +
+            "{name:'Bytes',type:'tuple',sep:' ',separate:1,c:[{name:'Upload Bytes',type:'bigbytes',id:'qc8',ro:1},{name:'Download Bytes',type:'bigbytes',id:'q12c',ro:1}]}]}]}," +
+            "{name:'BGP',c:[{name:'Instance',title:'Instances',type:'map',path:[44,48],c:[{name:'Name',type:'string',id:'sfe0010'}," +
+            "{name:'AS',type:'opt',c:[{type:'tuple',separate:1,c:[{name:'AS',type:'opt',c:[{type:'as',id:'u5'}]},{name:'Sub AS',type:'opt',opt:1,c:[{type:'as',id:'u6'}]}]}]}]}," +
+            "{name:'Template',title:'Templates',type:'map',path:[44,32],c:[{name:'Name',type:'string',id:'sfe0010'}," +
+            "{name:'AS',type:'tuple',opt:1,c:[{type:'as',id:'u5'},{type:'opt',c:[{type:'as',id:'u6'}]}]}]}]}," +
+            "{name:'DHCPv6 Relay',c:[{name:'DHCP Relay',title:'DHCP Relay',type:'map',path:[23,10],c:[{name:'Name',type:'string',id:'sfe0010'}," +
+            "{name:'DHCP Server',type:'multi',id:'M5',c:[{type:'tuple',sep:'%',separate:1,c:[{type:'ip6addr',id:'a4'},{type:'number',id:'u3',opt:1}]}]}]}]}]"
+        val windows = uiWindowPacks(entries(source), null).flatMap { it.paths.values }.map { assertNotNull(it.native) }.associate { it.handler to it.fields.associateBy { field -> field.name } }
+        val queues = windows.getValue(listOf(20L, 9L))
+        assertEquals(listOf(true, true, false, false), listOf("upload-max-limit", "download-max-limit", "upload-bytes", "download-bytes").map { queues.getValue(it).writable })
+        for (handler in listOf(listOf(44L, 48L), listOf(44L, 32L))) {
+            val number = windows.getValue(handler).getValue("as")
+            assertEquals(listOf("tuple", true, listOf(false, true)), listOf(number.kind, number.writable, number.parts.map { it.optional && it.key == 6 }))
+        }
+        assertTrue(windows.getValue(listOf(44L, 48L)).getValue("as").keyed)
+        assertTrue(windows.getValue(listOf(23L, 10L)).getValue("dhcp-server").writable)
+    }
+
+    @Test
     fun containerDevicesUseTheHiddenHardwareNameAndKeepAnUnknownDeviceId() = runTest {
         val container = "{name:'Container',c:[{name:'Container',title:'Container',type:'map',path:[146,1],c:[" +
             "{name:'Envlists',type:'string',id:'s1',width:100},{name:'Devices',type:'multi',id:'M4e',width:100,c:[" +
