@@ -9,6 +9,7 @@ import com.vasmarfas.networkhelm.model.DeviceInfo
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Filter
 import com.vasmarfas.networkhelm.model.Item
+import com.vasmarfas.networkhelm.model.LinkState
 import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
@@ -28,8 +29,10 @@ import com.vasmarfas.networkhelm.session.SafeMode
 import com.vasmarfas.networkhelm.session.Stage
 import com.vasmarfas.networkhelm.session.TextStore
 import com.vasmarfas.networkhelm.session.keep
+import com.vasmarfas.networkhelm.session.outliving
 import com.vasmarfas.networkhelm.session.polled
 import com.vasmarfas.networkhelm.session.stage
+import com.vasmarfas.networkhelm.ssh.KeptSsh
 import com.vasmarfas.networkhelm.ssh.LazySsh
 import com.vasmarfas.networkhelm.ssh.SshAuth
 import com.vasmarfas.networkhelm.ssh.SshSession
@@ -99,6 +102,7 @@ class KeeneticSession(
     )
     override val safeMode: SafeMode? = null
     override val ssh: SshSession? = shell ?: console?.let(::KeeneticConsole)
+    override val link: Flow<LinkState> get() = ssh?.status ?: super.link
 
     private val edits = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val beats = TimeSource.Monotonic.markNow()
@@ -164,7 +168,7 @@ class KeeneticSession(
     // the windows read on the same beats, and their reads go to the router as one request
     override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
         emitAll(polled(pollInterval, edits, beats) { calls { node(path).read() }.filter { filter?.matches(it) != false } })
-    }
+    }.outliving(ssh?.status)
 
     override suspend fun get(path: MenuPath, id: String?, properties: List<String>?): Item? = calls { node(path).read().firstOrNull { id == null || it.id == id } }
 
@@ -510,7 +514,7 @@ suspend fun connectKeenetic(
 // RCI over SSH alone: the web server of the router refuses what comes from its own loopback, so the tunnel goes to the address
 // of its home network, which show interface names; the console goes over the same SSH
 private suspend fun tunnelled(login: KeeneticLogin, trust: TrustPolicy): KeeneticSession {
-    val ssh = connectSshTrusted(login.host, login.port, login.user, SshAuth.of(login.secret, null, false, null), trust)
+    val ssh = KeptSsh.open { connectSshTrusted(login.host, login.port, login.user, SshAuth.of(login.secret, null, false, null), trust) }
     try {
         val home = homeAddress(ssh.exec("show interface Bridge0").output) ?: homeAddress(ssh.exec("show interface").output)
             ?: throw DeviceException(ErrorCategory.Unsupported, "the router named no address of its home network over SSH")

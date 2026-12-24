@@ -2,7 +2,9 @@ package com.vasmarfas.networkhelm.ssh
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.model.LinkState
 import com.vasmarfas.networkhelm.transport.ByteStream
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -96,6 +98,9 @@ interface SshSession : TerminalSession {
     val macTransport: Boolean get() = false
 
     val connected: Boolean get() = true
+
+    // null where a lost connection is not opened again by itself
+    val status: Flow<LinkState>? get() = null
 
     val supportsWritePlan: Boolean get() = true
 

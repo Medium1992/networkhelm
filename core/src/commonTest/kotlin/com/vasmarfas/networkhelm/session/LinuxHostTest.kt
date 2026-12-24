@@ -4,19 +4,23 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.DeviceInfo
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.Item
+import com.vasmarfas.networkhelm.model.LinkState
 import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.ssh.ExecResult
+import com.vasmarfas.networkhelm.ssh.KeptSsh
 import com.vasmarfas.networkhelm.ssh.RemoteFile
 import com.vasmarfas.networkhelm.ssh.SftpClient
 import com.vasmarfas.networkhelm.ssh.ShellChannel
 import com.vasmarfas.networkhelm.ssh.SshSession
 import com.vasmarfas.networkhelm.transport.ByteStream
+import com.vasmarfas.networkhelm.transport.RequestOutcomeUnknownException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.io.encoding.Base64
 import kotlin.test.Test
@@ -180,6 +184,39 @@ class LinuxHostTest {
         host["cat /proc/net/dev"] = dev(125_220, 102)
         advanceTimeBy(1_000)
         assertEquals(listOf("eth0", "1000000", "100", "0"), listOf("name", "rx-bits-per-second", "rx-packets-per-second", "tx-packets-per-second").map { rounds.single()[it] })
+    }
+
+    // a connection that ends in the middle of the first edit made over it
+    private class Cut(private val host: Host) : SshSession by host {
+        override var connected = true
+
+        override suspend fun exec(command: String): ExecResult {
+            if ("addr add" in command) connected = false
+            if (!connected) throw DeviceException(ErrorCategory.ConnectionLost, "session is down")
+            return host.exec(command)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aListOutlivesTheConnectionAndAnEditCutOffHasNoKnownOutcome() = runTest {
+        val host = openWrt()
+        host["id -u"] = "0\n"
+        var logins = 0
+        val session = SshHostSession(KeptSsh.open(testScheduler.timeSource) { Cut(host).also { logins++ } }, device, linux = true)
+        val addresses = MenuPath.parse("ip/address")
+        val lists = mutableListOf<List<String?>>()
+        val states = mutableListOf<LinkState>()
+        backgroundScope.launch { session.watch(addresses).collect { event -> lists += (event as ListEvent.Snapshot).items.map { it["address"] } } }
+        backgroundScope.launch { session.link.collect { states += it } }
+        runCurrent()
+
+        assertFailsWith<RequestOutcomeUnknownException> { session.add(addresses, mapOf("address" to "198.51.100.1/24", "interface" to "eth1")) }
+        host["ip -j -4 addr show"] = """[{"ifindex":3,"ifname":"eth1","addr_info":[{"family":"inet","local":"198.51.100.1","prefixlen":24,"scope":"global"}]}]"""
+        advanceTimeBy(10_000)
+        assertEquals(listOf(listOf<String?>("192.0.2.72/24"), listOf("198.51.100.1/24")), lists)
+        assertEquals(listOf(LinkState.Up, LinkState.Reconnecting, LinkState.Up), states)
+        assertEquals(2, logins)
     }
 
     @Test

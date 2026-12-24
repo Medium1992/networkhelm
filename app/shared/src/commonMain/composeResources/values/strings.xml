@@ -1670,6 +1670,7 @@
     <string name="error_rules_lost_detail">the host did not keep what it had before the change: %1$s</string>
     <string name="error_rules_lost">the host did not keep what it had before the change</string>
     <string name="error_rules_rollback">the host stopped answering after the change: what it had comes back in %1$s s</string>
+    <string name="error_rules_cut">the connection was lost during the change: what the host had is back</string>
     <string name="error_rules_late">the change took longer than %1$s s, and the host put back what it had</string>
     <string name="error_rules_not_back">the host did not put back what it had before the change: %1$s</string>
     <string name="error_rules_not_back_kept">the host did not put back what it had before the change and keeps it in %1$s: %2$s</string>

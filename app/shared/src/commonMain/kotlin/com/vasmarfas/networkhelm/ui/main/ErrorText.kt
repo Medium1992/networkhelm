@@ -433,6 +433,7 @@ import networkhelm.app.shared.generated.resources.error_router_refused_login
 import networkhelm.app.shared.generated.resources.error_router_silent
 import networkhelm.app.shared.generated.resources.error_rule_parts
 import networkhelm.app.shared.generated.resources.error_rule_within_chain
+import networkhelm.app.shared.generated.resources.error_rules_cut
 import networkhelm.app.shared.generated.resources.error_rules_late
 import networkhelm.app.shared.generated.resources.error_rules_lost
 import networkhelm.app.shared.generated.resources.error_rules_lost_detail
@@ -804,6 +805,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "the host did not keep what it had before the change: %1\$s" to Res.string.error_rules_lost_detail,
     "the host did not keep what it had before the change" to Res.string.error_rules_lost,
     "the host stopped answering after the change: what it had comes back in %1\$s s" to Res.string.error_rules_rollback,
+    "the connection was lost during the change: what the host had is back" to Res.string.error_rules_cut,
     "the change took longer than %1\$s s, and the host put back what it had" to Res.string.error_rules_late,
     "the host did not put back what it had before the change: %1\$s" to Res.string.error_rules_not_back,
     "the host did not put back what it had before the change and keeps it in %1\$s: %2\$s" to Res.string.error_rules_not_back_kept,

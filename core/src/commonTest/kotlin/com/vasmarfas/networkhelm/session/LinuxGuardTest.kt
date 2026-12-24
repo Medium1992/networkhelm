@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.session
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.model.LINK_LOST
 import com.vasmarfas.networkhelm.ssh.ExecResult
 import com.vasmarfas.networkhelm.ssh.SftpClient
 import com.vasmarfas.networkhelm.ssh.ShellChannel
@@ -51,6 +52,16 @@ class LinuxGuardTest {
         assertEquals(ErrorCategory.ConnectionLost, failed.category)
         assertEquals("the host stopped answering after the change: what it had comes back in 60 s", failed.message)
         assertTrue(host.ran.none { it.startsWith("kill") }, "${host.ran}")
+    }
+
+    @Test
+    fun aConnectionThatIsBackBeforeTheHostIsLetTheChangeBeTakenBackAtOnce() = runTest {
+        val host = Cut()
+        val failed = assertFailsWith<DeviceException> {
+            LinuxGuard(host, Root(host, null), null).guarded(LinuxGuard.Backup("vpn", "true", "tailscale down")) { throw DeviceException(ErrorCategory.ConnectionLost, LINK_LOST) }
+        }
+        assertEquals("the connection was lost during the change: what the host had is back", failed.message)
+        assertTrue(host.ran.last().startsWith("kill 4242"), "${host.ran}")
     }
 
     @Test

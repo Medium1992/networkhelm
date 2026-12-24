@@ -614,7 +614,7 @@ A firewall change can cut the session. The guard protects against that. The same
 2. After the change the program runs a command over the same connection. If the host answers within 10 seconds, the job is removed.
 3. Before the first firewall change the program logs in to the host once more with the same address and credentials. If that login works, it repeats it after each change: this catches a rule that keeps the running session but refuses new logins.
 
-A change that cut the session rolls itself back within a minute. If the second login is refused, the old rules come back at once, and the window says why the change did not stay. If the change fails, the saved rules also come back at once, without waiting the minute.
+A change that cut the session rolls itself back within a minute, or at once when the program can log in again. If the second login is refused, the old rules come back at once, and the window says why the change did not stay. If the change fails, the saved rules also come back at once, without waiting the minute.
 
 A change that takes longer than its time is put back by the host as well, and the window says so. If the host could not put the old state back, the window says that too and names the folder in `/tmp` where the copy stays.
 

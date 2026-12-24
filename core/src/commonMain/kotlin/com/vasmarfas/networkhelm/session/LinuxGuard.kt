@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.session
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.model.LINK_LOST
 import com.vasmarfas.networkhelm.openwrt.quote
 import com.vasmarfas.networkhelm.ssh.ExecResult
 import com.vasmarfas.networkhelm.ssh.SshSession
@@ -47,7 +48,7 @@ internal class LinuxGuard(private val ssh: SshSession, private val root: Root, p
             throw e
         } catch (e: Exception) {
             restore(pid, backup, kept, seconds, e)
-            throw e
+            throw if (e is DeviceException && e.message == LINK_LOST) DeviceException(ErrorCategory.ConnectionLost, "the connection was lost during the change: what the host had is back", e) else e
         }
         if (!answers()) throw DeviceException(ErrorCategory.ConnectionLost, lost(seconds))
         // a change that keeps the sessions that are open and drops new ones would lock the user out once this session ends
