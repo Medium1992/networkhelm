@@ -649,7 +649,7 @@ true"""
 
 // the lines of the journal of OpenVPN that tell of a client coming and going, over the last month
 internal const val OPENVPN_HISTORY = "date +%z; echo --nh-section--; journalctl -q -o json --no-pager --since '31 days ago' _COMM=openvpn 2>/dev/null | " +
-    "grep -E 'Peer Connection Initiated|MULTI_sva|client-instance' | tail -n 20000; true"
+    "grep -E 'Peer Connection Initiated|previous active sessions|MULTI_sva|primary virtual IP for|client-instance' | tail -n 20000; true"
 
 // the clients a status file lists, by the titles OpenVPN gives its columns: the CLIENT_LIST lines of versions 2 and 3, named by their
 // HEADER, or the client list of version 1 with the virtual address its routing table gives
@@ -673,9 +673,9 @@ internal fun parseOpenVpnStatus(text: String): List<Map<String, String>> {
     }
 }
 
-// the sessions the journal of OpenVPN tells of, newest first: a client comes in by its address, gets its address in the tunnel and
-// leaves with a signal and its reason; a session without its end is still on, or the server stopped without saying. The journal
-// counts no bytes
+// the sessions the journal of OpenVPN tells of, newest first: a client comes in by its address, gets its address in the tunnel, one
+// of the pool or its own, and leaves with a signal and its reason, or without a word as it comes in anew; a session without its end
+// is still on, or the server stopped without saying. The journal counts no bytes
 internal fun parseOpenVpnJournal(text: String, offset: String): List<Item> {
     val open = linkedMapOf<String, MutableMap<String, String>>()
     val closed = mutableListOf<Map<String, String>>()
@@ -689,12 +689,17 @@ internal fun parseOpenVpnJournal(text: String, offset: String): List<Item> {
         val message = (entry["MESSAGE"] as? JsonPrimitive)?.contentOrNull ?: continue
         val unit = (entry["_SYSTEMD_UNIT"] as? JsonPrimitive)?.contentOrNull.orEmpty().removeSuffix(".service")
         val service = unit.substringAfter('@', unit).ifEmpty { "openvpn" }
+        val process = (entry["_PID"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         CAME.find(message)?.let { match ->
             val (address, user) = match.destructured
             open.remove("$service/$user/$address")?.let { closed += it }
-            open["$service/$user/$address"] = mutableMapOf("service" to service, "user" to user, "endpoint" to address, "start" to "$seconds")
+            open["$service/$user/$address"] = mutableMapOf("service" to service, "user" to user, "endpoint" to address, "start" to "$seconds", "process" to process)
         }
-        POOLED.find(message)?.let { match -> open["$service/${match.groupValues[1]}/${match.groupValues[2]}"]?.put("address", match.groupValues[3]) }
+        DROPPED.find(message)?.let { match ->
+            val same = open.filter { (key, session) -> key.startsWith("$service/${match.groupValues[1]}/") && session["process"] == process }.keys.toList()
+            for (key in same.dropLast(1)) open.remove(key)?.let { closed += it + mapOf("end" to "$seconds") }
+        }
+        (POOLED.find(message) ?: OWN.find(message))?.let { match -> open["$service/${match.groupValues[1]}/${match.groupValues[2]}"]?.put("address", match.groupValues[3]) }
         LEFT.find(message)?.let { match ->
             open.remove("$service/${match.groupValues[1]}/${match.groupValues[2]}")?.let { session ->
                 closed += session + mapOf("end" to "$seconds", "reason" to match.groupValues[3])
@@ -952,6 +957,12 @@ private val CAME = Regex("""^(?:\S+/)?(\S+) \[([^\]]+)\] Peer Connection Initiat
 
 // client1/203.0.113.5:51234 MULTI_sva: pool returned IPv4=10.8.0.2, IPv6=(Not enabled)
 private val POOLED = Regex("""^(\S+)/(\S+) MULTI_sva: pool returned IPv4=([^,]*)""")
+
+// MULTI: primary virtual IP for client1/203.0.113.5:51234: 10.8.0.10
+private val OWN = Regex("""MULTI: primary virtual IP for (\S+)/(\S+): (\S+)""")
+
+// MULTI: new connection by client 'client1' will cause previous active sessions by this client to be dropped.
+private val DROPPED = Regex("""MULTI: new connection by client '(.+)' will cause previous active sessions""")
 
 // client1/203.0.113.5:51234 SIGTERM[soft,remote-exit] received, client-instance exiting
 private val LEFT = Regex("""^(\S+)/(\S+) SIG\w+\[\w+,([^\]]*)\] received, client-instance (?:exiting|restarting)""")

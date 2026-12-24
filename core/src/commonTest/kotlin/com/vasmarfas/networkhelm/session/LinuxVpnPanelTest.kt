@@ -124,6 +124,26 @@ class LinuxVpnPanelTest {
         )
     }
 
+    // lines of OpenVPN 2.6.14 on Debian 13
+    @Test
+    fun aSessionEndsAsItsClientComesInAnewAndShowsTheAddressOfItsOwn() {
+        val before = """{"__REALTIME_TIMESTAMP":"1798101000000000","_PID":"7","_SYSTEMD_UNIT":"openvpn-server@server.service","MESSAGE":"192.0.2.32:50618 [phone] Peer Connection Initiated"}"""
+        val journal = listOf(
+            1798101856 to "192.0.2.32:56590 [phone] Peer Connection Initiated with [AF_INET]192.0.2.32:56590",
+            1798101856 to "phone/192.0.2.32:56590 MULTI_sva: pool returned IPv4=10.8.0.2, IPv6=fd42:8::1000",
+            1798101856 to "phone/192.0.2.32:56590 MULTI: primary virtual IP for phone/192.0.2.32:56590: 10.8.0.50",
+            1798101856 to "phone/192.0.2.32:56590 MULTI: primary virtual IPv6 for phone/192.0.2.32:56590: fd42:8::1000",
+            1798101860 to "192.0.2.33:40000 [laptop] Peer Connection Initiated with [AF_INET]192.0.2.33:40000",
+            1798101872 to "192.0.2.32:35976 [phone] Peer Connection Initiated with [AF_INET]192.0.2.32:35976",
+            1798101872 to "MULTI: new connection by client 'phone' will cause previous active sessions by this client to be dropped.  Remember to use the --duplicate-cn option",
+        ).joinToString("\n") { (time, message) -> """{"__REALTIME_TIMESTAMP":"${time}000000","_PID":"8","_SYSTEMD_UNIT":"openvpn-server@server.service","MESSAGE":"$message"}""" }
+        assertEquals(
+            listOf(listOf("phone", "", ""), listOf("laptop", "", ""), listOf("phone", "10.8.0.50", "16"), listOf("phone", "", "")),
+            parseOpenVpnJournal("$before\n$journal", "+0000").map { row -> listOf("user", "address", "seconds").map { row[it] } },
+            "the server that ran before says nothing of its sessions",
+        )
+    }
+
     @Test
     fun thePanelShowsTheLiveSessionsOfWireGuardAndOpenVpnWithTheirRatesAndHistory() = runTest {
         val host = VpnHost(
