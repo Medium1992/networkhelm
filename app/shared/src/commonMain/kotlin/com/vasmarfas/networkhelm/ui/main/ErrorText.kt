@@ -181,6 +181,7 @@ import networkhelm.app.shared.generated.resources.error_keenetic_ping_check_port
 import networkhelm.app.shared.generated.resources.error_keenetic_policy_list
 import networkhelm.app.shared.generated.resources.error_keenetic_policy_name
 import networkhelm.app.shared.generated.resources.error_keenetic_pool_name
+import networkhelm.app.shared.generated.resources.error_keenetic_pool_range
 import networkhelm.app.shared.generated.resources.error_keenetic_pool_rename
 import networkhelm.app.shared.generated.resources.error_keenetic_pool_unnamed
 import networkhelm.app.shared.generated.resources.error_keenetic_protocol
@@ -645,6 +646,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "%1\$s has an element with no key, which the app does not remove" to Res.string.error_keenetic_no_key,
     "a pool name of letters, digits, '_', '.' and '-' is needed" to Res.string.error_keenetic_pool_name,
     "Keenetic does not rename a pool" to Res.string.error_keenetic_pool_rename,
+    "a pool needs both ends of its range" to Res.string.error_keenetic_pool_range,
     "a pool with no name is not removed" to Res.string.error_keenetic_pool_unnamed,
     "a user name of letters, digits, '_' and '.' is needed" to Res.string.error_keenetic_user_name,
     "Keenetic does not rename a user" to Res.string.error_keenetic_user_rename,

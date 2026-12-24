@@ -1522,6 +1522,7 @@
     <string name="error_keenetic_no_key">в %1$s есть элемент без ключа, такие приложение не удаляет</string>
     <string name="error_keenetic_pool_name">нужно имя пула из букв, цифр, '_', '.' и '-'</string>
     <string name="error_keenetic_pool_rename">Keenetic не переименовывает пулы</string>
+    <string name="error_keenetic_pool_range">пулу нужны оба конца диапазона</string>
     <string name="error_keenetic_pool_unnamed">пул без имени не удаляется</string>
     <string name="error_keenetic_user_name">нужно имя пользователя из букв, цифр, '_' и '.'</string>
     <string name="error_keenetic_user_rename">Keenetic не переименовывает пользователей</string>

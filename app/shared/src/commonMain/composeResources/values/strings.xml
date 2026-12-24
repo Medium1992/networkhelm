@@ -1508,6 +1508,7 @@
     <string name="error_keenetic_no_key">%1$s has an element with no key, which the app does not remove</string>
     <string name="error_keenetic_pool_name">a pool name of letters, digits, '_', '.' and '-' is needed</string>
     <string name="error_keenetic_pool_rename">Keenetic does not rename a pool</string>
+    <string name="error_keenetic_pool_range">a pool needs both ends of its range</string>
     <string name="error_keenetic_pool_unnamed">a pool with no name is not removed</string>
     <string name="error_keenetic_user_name">a user name of letters, digits, '_' and '.' is needed</string>
     <string name="error_keenetic_user_rename">Keenetic does not rename a user</string>
