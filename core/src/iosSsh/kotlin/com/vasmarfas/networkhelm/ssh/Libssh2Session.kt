@@ -516,7 +516,7 @@ private class Libssh2Sftp(private val ssh: Libssh2Session, private val sftp: CPo
                     if (entry == "." || entry == "..") continue
                     val type = attributes.permissions and LIBSSH2_SFTP_S_IFMT.convert()
                     val directoryFlag = type == LIBSSH2_SFTP_S_IFDIR.convert<ULong>() || type == LIBSSH2_SFTP_S_IFLNK.convert<ULong>() && linkedFolder("${path.trimEnd('/')}/$entry")
-                    files += RemoteFile(entry, attributes.filesize.toLong(), directoryFlag, attributes.mtime.toLong())
+                    files += RemoteFile(entry, attributes.filesize.toLong(), directoryFlag, attributes.mtime.toLong(), type == LIBSSH2_SFTP_S_IFLNK.convert<ULong>())
                 }
             }
             return files

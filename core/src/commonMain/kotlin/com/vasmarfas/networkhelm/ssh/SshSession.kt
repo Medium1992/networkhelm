@@ -32,8 +32,9 @@ class HostKeyRejectedException(val key: HostKey) : Exception("host key ${key.typ
 @Serializable
 class ExecResult(val output: String, val error: String, val exitStatus: Int)
 
+// a link to a folder opens as the folder and is removed as a link
 @Serializable
-class RemoteFile(val name: String, val size: Long, val directory: Boolean, val modifiedEpochSeconds: Long)
+class RemoteFile(val name: String, val size: Long, val directory: Boolean, val modifiedEpochSeconds: Long, val link: Boolean = false)
 
 interface ShellChannel : ByteStream {
     fun resize(columns: Int, rows: Int)
