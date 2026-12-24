@@ -88,6 +88,24 @@ class LinuxVpnLibreswanTest {
         assertTrue(delete.startsWith("ipsec delete 'bad2' >/dev/null 2>&1;"), delete)
     }
 
+    // the package of Debian 13 and Alpine 3.25 leaves the service of pluto off
+    @Test
+    fun theFirstConnStartsPluto() = runTest {
+        val off = "for f in /etc/ipsec.conf" to ok(state.replace("--nh-unit-- active", "--nh-unit-- inactive"))
+        val home = mapOf("name" to "home", "right" to "203.0.113.10")
+        val debian = host(off, "systemctl" to ok())
+        SshHostSession(debian, device, linux = true).add(conns, home)
+        assertEquals(1, debian.ran.indexOfFirst { it.startsWith("umask 077; mkdir -p") } - debian.ran.indexOf("systemctl enable --now ipsec"), "${debian.ran}")
+
+        val alpine = host(off, "for t in" to ok("ipsec\nrc-service\n"), "rc-update" to ok())
+        SshHostSession(alpine, device, linux = true).add(conns, home)
+        assertTrue("rc-update add ipsec default && rc-service ipsec start" in alpine.ran, "${alpine.ran}")
+
+        val running = host()
+        SshHostSession(running, device, linux = true).add(conns, home)
+        assertTrue(running.ran.none { it.startsWith("systemctl") }, "${running.ran}")
+    }
+
     @Test
     fun theProposalsGoAsTheFormShowsThem() = runTest {
         val host = host()
