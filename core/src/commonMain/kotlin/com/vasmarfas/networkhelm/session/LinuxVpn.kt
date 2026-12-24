@@ -165,11 +165,12 @@ internal suspend fun Root.write(path: String, text: String, check: String, mode:
     masked("rm -f $old")
 }
 
-// a unit started and waited for until the device of its tunnel is there, 20 s at most; a unit that stops on the way says why from its
-// journal
-internal fun unitWithDevice(unit: String, device: String, tool: String) = "systemctl start $unit && for i in \$(seq 20); do ip link show $device >/dev/null 2>&1 && exit 0; " +
-    "systemctl is-active --quiet $unit || { journalctl -u $unit -n 5 --no-pager -o cat >&2; exit 1; }; sleep 1; done; " +
-    "echo '$tool made no device $device in 20 s' >&2; exit 1"
+// a unit started and waited for until its tunnel has an address, 20 s at most, as pppd makes the device before the server has let it in. A
+// unit that stops on the way or gets no address says why from its journal, where pppd writes each line twice
+internal fun unitWithDevice(unit: String, device: String, tool: String) = "systemctl start $unit && for i in \$(seq 20); do " +
+    "[ -z \"\$(ip -o addr show dev $device scope global 2>/dev/null)\" ] || exit 0; systemctl is-active --quiet $unit || break; sleep 1; done; " +
+    "journalctl -u $unit -n 20 --no-pager -o cat | awk '!seen[\$0]++' | tail -n 8 >&2; " +
+    "systemctl is-active --quiet $unit && echo '$tool got no address for $device in 20 s' >&2; exit 1"
 
 // a unit stopped on purpose, which is no failure, though pppd and xl2tpd end with a status of their own then
 internal fun unitStopped(unit: String) = "systemctl stop $unit && { systemctl reset-failed $unit 2>/dev/null; true; }"

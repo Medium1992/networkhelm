@@ -94,12 +94,12 @@ class LinuxVpnOpenConnectTest {
     }
 
     @Test
-    fun aStartGoesUnderTheGuardAndWaitsForTheDeviceAndAStopKeepsThisSession() = runTest {
+    fun aStartGoesUnderTheGuardAndWaitsForTheAddressAndAStopKeepsThisSession() = runTest {
         val host = host()
         SshHostSession(host, device, linux = true).run(connections, "up", mapOf("numbers" to "office")).toList()
         assertTrue("systemctl stop networkhelm-openconnect-office.service" in host.ran.single { it.startsWith("B=") }, "${host.ran}")
         val start = host.ran.single { it.startsWith("systemctl start ") }
-        assertTrue(start.startsWith("systemctl start networkhelm-openconnect-office.service && for i in \$(seq 20); do ip link show oc-office"), start)
+        assertTrue(start.startsWith("systemctl start networkhelm-openconnect-office.service && ") && "ip -o addr show dev oc-office scope global" in start, start)
 
         val journal = "Failed to obtain WebVPN cookie\nopenconnect: Login failed.\n"
         val refused = host("inactive", "systemctl start" to ExecResult("", journal, 1))

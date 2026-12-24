@@ -63,7 +63,7 @@
     <string name="vpn_error_ipsec_client_kept">%1$s is a client connection, which its tab keeps</string>
     <string name="vpn_error_openconnect_exists">the host has an OpenConnect connection %1$s already</string>
     <string name="vpn_error_openconnect_no_connection">the host has no OpenConnect connection %1$s</string>
-    <string name="vpn_error_no_device">%1$s made no device %2$s in 20 s</string>
+    <string name="vpn_error_no_address">%1$s got no address for %2$s in 20 s</string>
     <string name="vpn_error_geneve_nm">this change lasts until a reboot: NetworkManager keeps no GENEVE tunnel</string>
     <string name="vpn_error_geneve_netplan">this change lasts until a reboot: netplan keeps no GENEVE tunnel</string>
     <string name="vpn_error_ts_no_peer">the tailnet has no peer %1$s</string>

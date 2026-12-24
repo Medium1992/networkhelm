@@ -743,7 +743,7 @@ OpenConnect is ocserv: settings, a certificate for the name the clients come to 
 
 OpenConnect Client and SSTP Client create a systemd unit for each connection. openconnect reads the password from a file with mode 600. sstpc leaves the password to pppd, which finds it in chap-secrets.
 
-An SSTP connection checks the certificate of the server against its CA file or the CA bundle of the system, unless Skip Certificate Check is ticked. It can send all traffic of the host into the tunnel (the path to the current session stays outside it), take the DNS of the server and set the MTU. Connect waits up to 20 seconds for the tunnel device. If the unit stopped on the way, Connect shows the end of its log.
+An SSTP connection checks the certificate of the server against its CA file or the CA bundle of the system, unless Skip Certificate Check is ticked. It can send all traffic of the host into the tunnel (the path to the current session stays outside it), take the DNS of the server and set the MTU. Connect waits up to 20 seconds for the address of the tunnel. If there is none, Connect shows the end of the log of the unit.
 
 #### AmneziaWG
 
