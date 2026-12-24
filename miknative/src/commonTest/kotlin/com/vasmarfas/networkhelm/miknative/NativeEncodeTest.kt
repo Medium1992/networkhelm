@@ -254,6 +254,42 @@ class NativeEncodeTest {
     }
 
     @Test
+    fun aPoolBesideAnAddressGoesOutUnderItsOwnKeyAndNotAsAnAddress() {
+        val address = PackNativeField("x", 0x7, "ipaddr", letter = "u")
+        val pool = PackNativeField("x", 0x8, "enm", letter = "u", refers = PackNativeRef(listOf(84, 2), listOf(10)))
+        val local = PackNativeField("x", 0x7, "union", flag = 0x6B, members = listOf(address, pool), writable = true)
+        val pools = mapOf(1L to "pool-lan")
+        assertEquals(listOf(0x6B to M2Value.Bool(true), 0x8 to M2Value.U32(1)), encoded(local, "pool-lan", pools))
+        assertEquals(listOf(0x6B to M2Value.Bool(true), 0x7 to M2Value.U32(0x0F02000A)), encoded(local, "10.0.2.15", pools))
+        assertFailsWith<DeviceException> { encoded(local, "pool-wan", pools) }
+    }
+
+    @Test
+    fun aPartOfATupleTakesTheWordsOfItsNameAndTheLastPartTheRest() {
+        val compared = PackNativeField("x", 0x74, "enm", mapOf(0L to "equal", 3L to "greater than"), letter = "u")
+        val count = PackNativeField("x", 0x73, "number", letter = "u")
+        val limit = PackNativeField("x", -1, "tuple", parts = listOf(compared, count), writable = true)
+        assertEquals(listOf(0x74 to M2Value.U32(3), 0x73 to M2Value.U32(5)), encoded(limit, "greater than 5", null))
+        assertFailsWith<DeviceException> { encoded(limit, "greater than", null) }
+
+        val pair = PackNativeField("x", -1, "tuple", separator = ":", parts = listOf(PackNativeField("x", 0x6, "number", letter = "u"), PackNativeField("x", 0x7, "number", letter = "u")))
+        val community = PackNativeField("x", -1, "tuple", separator = ":", parts = listOf(PackNativeField("x", 0x5, "number", letter = "u"), pair), writable = true)
+        assertEquals(listOf(0x5 to M2Value.U32(65001), 0x6 to M2Value.U32(1), 0x7 to M2Value.U32(2)), encoded(community, "65001:1:2", null))
+        assertFailsWith<DeviceException> { encoded(community, "65001:1", null) }
+
+        val period = PackNativeField("x", 0x11, "enm", mapOf(1L to "sec", 60L to "min"), letter = "u")
+        val rate = PackNativeField("x", -1, "tuple", parts = listOf(PackNativeField("x", 0x87, "bigunit", letter = "q"), period), writable = true)
+        assertEquals(listOf(0x87 to M2Value.U64(2_500), 0x11 to M2Value.U32(60)), encoded(rate, "2.5 k min", null))
+    }
+
+    @Test
+    fun theSpacesOfAPasswordStayAndThoseAroundANumberGo() {
+        assertEquals(M2Value.Text(" pa ss "), value(field("string", "s"), " pa ss "))
+        assertEquals(M2Value.U32(7), value(field("number", "u"), " 7 "))
+        assertEquals(listOf(0x21 to M2Value.Bool(true), 0x10 to M2Value.Text("a ")), encoded(field("string", "s", negation = 0x21), "!a ", null))
+    }
+
+    @Test
     fun aFieldThatCannotBeWrittenIsRefusedAndEveryKindOfTheListIsKnownToTheWriter() {
         val readOnly = PackNativeField("x", 0x10, "string", letter = "s")
         assertEquals("x is read-only", assertFailsWith<DeviceException> { encoded(readOnly, "a", null) }.message)

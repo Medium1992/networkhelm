@@ -15,11 +15,13 @@ private val no = setOf("false", "no", "off", "0", "disabled")
 internal fun encoded(field: PackNativeField, text: String?, resolved: Map<Long, String>?): List<Pair<Int, M2Value>> {
     if (!field.writable) throw rejected(field, "is read-only")
     val fields = ArrayList<Pair<Int, M2Value>>()
-    var body = if (field.kind == "tags") text else text?.trim()
+    // a space at the end of a password is a part of it
+    val whole = field.kind == "tags" || field.kind == "string" || field.kind == "script"
+    var body = if (whole) text else text?.trim()
     field.negation?.let { key ->
         val negated = body?.startsWith("!") == true
         fields += key to M2Value.Bool(negated)
-        if (negated) body = body.drop(1).trim()
+        if (negated) body = body.drop(1).let { if (whole) it else it.trim() }
     }
     field.flag?.let { key ->
         fields += key to M2Value.Bool(!body.isNullOrEmpty())
@@ -74,12 +76,7 @@ private fun valued(field: PackNativeField, text: String, resolved: Map<Long, Str
         }
         field.kind == "multi" -> listOf(field.key to M2Value.Messages(listed(text).map { element -> M2Message(encoded(field.parts.single(), element, resolved).map { M2Field(it.first, it.second) }) }))
         // the parts of a tuple stand in the text as the reader joins them, Nth of a rule as 3 1
-        field.kind == "tuple" -> {
-            val texts = text.split(field.separator?.trim()?.ifEmpty { null } ?: " ").map { it.trim() }.filter { it.isNotEmpty() }
-            if (texts.size != field.parts.size) throw rejected(field, "takes ${field.parts.size} values, not \"$text\"")
-            // the distance beside a routing table is a number, whatever the tables are called
-            field.parts.zip(texts).flatMap { (part, typed) -> valued(part, typed, resolved.takeIf { part.refers != null || part.members.isNotEmpty() }) }
-        }
+        field.kind == "tuple" -> shared(field, field.parts, text.trim(), resolved)
         second == null -> listOf(field.key to scalar(field, text, resolved))
         field.kind == "macnetwork" -> listOf(
             field.key to M2Value.Raw(macOf(field, text.substringBefore('/'))),
@@ -100,11 +97,33 @@ private fun valued(field: PackNativeField, text: String, resolved: Map<Long, Str
     }
 }
 
+// each part takes as many words as its value has, greater than 5 is a name of two words and a number, and the last one takes the rest, 1:2 of 65001:1:2
+private fun shared(field: PackNativeField, parts: List<PackNativeField>, text: String, resolved: Map<Long, String>?): List<Pair<Int, M2Value>> {
+    val part = parts.first()
+    if (parts.size == 1) return valued(part, text, resolved.of(part))
+    val mark = field.separator?.trim()?.ifEmpty { null } ?: " "
+    var failure: DeviceException? = null
+    var at = text.indexOf(mark, 1)
+    while (at > 0 && at + mark.length < text.length) {
+        try {
+            return valued(part, text.take(at).trim(), resolved.of(part)) + shared(field, parts.drop(1), text.drop(at + mark.length).trim(), resolved)
+        } catch (e: DeviceException) {
+            if (e.category != ErrorCategory.ArgumentValue) throw e
+            failure = failure ?: e
+        }
+        at = text.indexOf(mark, at + mark.length)
+    }
+    throw failure ?: rejected(field, "takes ${field.parts.size} values, not \"$text\"")
+}
+
+// the names are of the table a shape refers to: the address that stands beside a pool in one field takes none of them
+private fun Map<Long, String>?.of(shape: PackNativeField) = takeIf { shape.refers != null || shape.members.isNotEmpty() || shape.parts.isNotEmpty() }
+
 // the member of a union that takes the text: a name of its list, or else a value of its own kind, an IPv4 or IPv6 network with its mask
 private fun member(field: PackNativeField, text: String, resolved: Map<Long, String>?): List<Pair<Int, M2Value>> {
     for (member in field.members) {
         try {
-            return valued(member, text, resolved)
+            return valued(member, text, resolved.of(member))
         } catch (e: DeviceException) {
             if (e.category != ErrorCategory.ArgumentValue) throw e
         }
