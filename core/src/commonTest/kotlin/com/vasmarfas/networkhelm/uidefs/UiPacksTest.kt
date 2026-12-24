@@ -1006,6 +1006,17 @@ class UiPacksTest {
     }
 
     @Test
+    fun anOptionalFieldKnowsTheNumberThatSaysItIsNotSet() = runTest {
+        val source = "[{name:'DHCP Server',c:[{name:'DHCP Server',title:'DHCP',type:'map',path:[23,0],nameval:'Name',c:[{name:'Name',type:'string',id:'s9'}," +
+            "{name:'Client MAC Limit',type:'number',id:'u1d',def:4294967295,opt:1},{name:'Option Set',type:'enm',id:'u19',def:4294967295,opt:1,values:{type:'dynamic',path:[23,0]}}," +
+            "{name:'Policy VLAN',type:'number',id:'u36',def:1,opt:1,optval:4294967295},{name:'Hop Limit',type:'number',id:'u37',def:64,opt:1,optval:0}," +
+            "{name:'Total Priority',type:'number',id:'u56',def:8,opt:1},{name:'Table',type:'enm',id:'u57',def:4294967295,opt:1,values:{type:'static',map:{4294967295:'default'}}}]}]}]"
+        val fields = assertNotNull(uiWindowPacks(entries(source), null).single().paths.values.single().native).fields.associateBy { it.name }
+        for (name in listOf("client-mac-limit", "option-set", "policy-vlan")) assertEquals(0xFFFFFFFFL, fields.getValue(name).unset, name)
+        for (name in listOf("hop-limit", "total-priority", "table")) assertNull(fields.getValue(name).unset, name)
+    }
+
+    @Test
     fun containerDevicesUseTheHiddenHardwareNameAndKeepAnUnknownDeviceId() = runTest {
         val container = "{name:'Container',c:[{name:'Container',title:'Container',type:'map',path:[146,1],c:[" +
             "{name:'Envlists',type:'string',id:'s1',width:100},{name:'Devices',type:'multi',id:'M4e',width:100,c:[" +

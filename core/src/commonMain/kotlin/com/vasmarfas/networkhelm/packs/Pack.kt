@@ -229,14 +229,17 @@ class PackNativeField(
     val secret: Boolean = false,
     // the record holds the key only while the value is set, so zero is a value too: Cost of an area range of OSPF
     val keyed: Boolean = false,
+    // the number that says an optional field is not set where zero is a value of it, 4294967295 of Client MAC Limit of a DHCP server
+    val unset: Long? = null,
 ) {
     // the field stands in a form while one of these sets of other fields hold the values it names
-    fun dependingOn(depends: List<Map<String, String>>) =
-        PackNativeField(name, key, kind, names, scale, postfix, refers, letter, flag, pair, range, negation, members, parts, separator, writable, depends, offered, optional, default, choices, secret, keyed)
+    fun dependingOn(depends: List<Map<String, String>>) = with(depends, optional, default, keyed)
 
     // a field that is set by its key alone starts unset in a new record, whatever its first value is called
-    fun byKey() =
-        PackNativeField(name, key, kind, names, scale, postfix, refers, letter, flag, pair, range, negation, members, parts, separator, writable, depends, offered, true, null, choices, secret, true)
+    fun byKey() = with(depends, optional = true, default = null, keyed = true)
+
+    private fun with(depends: List<Map<String, String>>, optional: Boolean, default: String?, keyed: Boolean) =
+        PackNativeField(name, key, kind, names, scale, postfix, refers, letter, flag, pair, range, negation, members, parts, separator, writable, depends, offered, optional, default, choices, secret, keyed, unset)
 }
 
 const val NATIVE_NO_KEY = -1

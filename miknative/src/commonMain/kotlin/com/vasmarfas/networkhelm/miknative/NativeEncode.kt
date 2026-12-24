@@ -39,6 +39,7 @@ internal fun encoded(field: PackNativeField, text: String?, resolved: Map<Long, 
 internal fun cleared(field: PackNativeField): List<Pair<Int, M2Value>> {
     if (field.kind == "union") return field.members.flatMap(::cleared).distinctBy { (key, value) -> key to M2Message.typeOf(value) }
     if (field.kind == "tuple") return field.parts.flatMap(::cleared)
+    field.unset?.let { return listOf(field.key to wire(field, it)) }
     val empty = when (field.letter) {
         "b" -> M2Value.Bool(false)
         "u" -> M2Value.U32(0)

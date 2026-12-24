@@ -875,6 +875,21 @@ class NativeObjectModelTest {
         ),
     ) { items -> assertEquals(listOf("10.9.9.9", "ns1.example.", "10 mail.example.", null), items.map { it["data"] }) }
 
+    @Test
+    fun theNumberThatSaysAFieldIsNotSetIsNotAValueOfIt() = read(
+        ControllerRouter(
+            mapOf(
+                RESOURCES to listOf(
+                    listOf(
+                        M2Message.of(0xFE0001 to M2Value.U8(1), 0x1D to M2Value.U32(0xFFFFFFFF)),
+                        M2Message.of(0xFE0001 to M2Value.U8(2), 0x1D to M2Value.U8(0)),
+                    ),
+                ),
+            ),
+        ),
+        PackNative(listOf(167, RESOURCES), listOf(PackNativeField("client-mac-limit", 0x1D, "number", letter = "u", optional = true, unset = 0xFFFFFFFF))),
+    ) { items -> assertEquals(listOf(null, "0"), items.map { it["client-mac-limit"] }) }
+
     private fun route(id: Int, address: Long) = M2Message.of(0xFE0001 to M2Value.U8(id), 0x1 to M2Value.U32(address))
 
     private val routeTable = PackNative(listOf(44, 21), listOf(PackNativeField("gateway", 0x1, "ipaddr", letter = "u")), whole = true)

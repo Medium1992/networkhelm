@@ -271,6 +271,8 @@ class NativeEncodeTest {
         assertEquals("2001:db8::/64,::1/128", written(six, networks[0].second, null, networks[1].second))
         val off = cleared(six)
         assertEquals(listOf(0, 0), listOf((off[0].second as M2Value.Address6s).value.size, (off[1].second as M2Value.U32s).value.size))
+        // a DHCP server without a limit holds the greatest number there, and zero is a limit
+        assertEquals(listOf(0x1D to M2Value.U32(0xFFFFFFFF)), cleared(PackNativeField("x", 0x1D, "number", letter = "u", optional = true, unset = 0xFFFFFFFF, writable = true)))
     }
 
     @Test

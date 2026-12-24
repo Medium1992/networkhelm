@@ -403,6 +403,7 @@ class NativeObjectModel(
 
     private fun rendered(record: M2Message, field: PackNativeField, names: Map<PackNativeRef, Map<Long, String>>): String? {
         if (field.flag?.let { record.raised(it) } == false) return null
+        if (field.unset != null && record.fieldOf(field.key, field.letter).number() == field.unset) return null
         // of the shapes a value may take the record holds the one whose key it has; shapes that share a key take the value by turns, the names of the enumeration first
         val shape = if (field.members.isEmpty()) field else shaped(record, field.members) ?: return null
         val text = when {

@@ -20,6 +20,8 @@ private val elementNamed = setOf("multinumber", "multibignumber", "multinetwork"
 
 private const val MAX_WRAPPERS = 10
 
+private const val NO_ROW = 0xFFFFFFFFL
+
 // the interface of an address is a row of the table of interfaces, which every router has at the same place
 private val INTERFACE_NAMES = PackNativeRef(listOf(20, 0), listOf(0x10006))
 
@@ -193,6 +195,8 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
     val postfix = node.text("postfix")?.let { unit -> if (kind != "unit" && kind != "bigunit" && unit.firstOrNull()?.isLetter() == true) " $unit" else unit }
     // a group is set or not as a whole, as WinBox opens and closes it
     val optional = node.flag("opt") || field.node.flag("opt") || kind == "group"
+    // a row that is not chosen is the number WinBox starts the field with, and a number may name another one for it
+    val unset = if (node.flag("opt")) node.number("optval") ?: node.number("def")?.takeIf { it == NO_ROW && it !in names } else null
     return PackNativeField(
         name, key, shown, names, (described.number("scale") ?: node.number("scale"))?.toInt(), postfix, refers, id.take(1), flag, pair,
         described.flag("range"), negation, separator = intervals?.text("sep"), writable = editable && shown in writing && !missing && lookup?.hidden != true,
@@ -201,6 +205,7 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
         default = if (flag == null && !optional) defaultOf(node.attrs["def"], kind, names, postfix) else null,
         choices = if (kind == "string" || kind == "multistring") lookup?.names else null,
         secret = secret,
+        unset = unset?.takeIf { it != 0L },
     )
 }
 
