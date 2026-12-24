@@ -4,6 +4,7 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.packs.NATIVE_WRITABLE_KINDS
 import com.vasmarfas.networkhelm.packs.PackNativeField
+import com.vasmarfas.networkhelm.packs.PackNativeRef
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -235,6 +236,21 @@ class NativeEncodeTest {
         assertEquals(M2Value.U32(32), sent[1].second)
         assertEquals(M2Value.U32(128), encoded(network, "::1", null)[1].second)
         assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { encoded(network, "::1/129", null) }.category)
+    }
+
+    @Test
+    fun aRowNamedInDigitsOrInAnotherCaseIsTheOneTheNameMeans() {
+        val rows = mapOf(1L to "ether1", 7L to "100", 8L to "LAN", 9L to "lan")
+        val interfaces = PackNativeRef(listOf(20, 0), listOf(0x10006))
+        val one = PackNativeField("x", 0x10, "enm", letter = "u", refers = interfaces, writable = true)
+        assertEquals(listOf(7L, 9L, 8L, 1L, 55L), listOf("100", "lan", "LAN", "Ether1", "55").map { (value(one, it, rows) as M2Value.U32).value })
+        val several = PackNativeField("x", 0x10, "multinumber", letter = "U", refers = interfaces, writable = true)
+        assertEquals(listOf(7L, 1L, 55L), (value(several, "100, ether1, 55", rows) as M2Value.U32s).value.toList())
+        val address = PackNativeField("x", 0x10, "addr", letter = "m", refers = interfaces, writable = true)
+        assertEquals(M2Value.U32(7), (value(address, "fe80::1%100", rows) as M2Value.Message).value[0xFEFF22])
+        val distance = PackNativeField("x", 0x11, "number", letter = "u")
+        val route = PackNativeField("x", -1, "tuple", separator = "dist.", parts = listOf(one, distance), writable = true)
+        assertEquals(listOf(0x10 to M2Value.U32(7), 0x11 to M2Value.U32(100)), encoded(route, "100 dist. 100", rows))
     }
 
     @Test

@@ -450,8 +450,15 @@ class NativeObjectModel(
     private suspend fun typed(spec: PackNative, name: String, text: String?): List<Pair<Int, M2Value>> {
         val field = spec.fields.firstOrNull { it.name == name } ?: throw DeviceException(ErrorCategory.ArgumentValue, "$name is no field of this window")
         val tables = (listOf(field) + field.members).mapNotNull { it.refers }.distinct()
-        val resolved = if (text.isNullOrEmpty() || text.toLongOrNull() != null) null else tables.flatMap { named(it, emptySet()).entries }.associate { it.key to it.value }
-        return encoded(field, text, resolved)
+        return encoded(field, text, if (text.isNullOrEmpty()) null else namesFor(tables, text))
+    }
+
+    // digits are looked for among the names as well, an interface may be called 100; where the router refuses the table they stay a number
+    private suspend fun namesFor(tables: List<PackNativeRef>, text: String): Map<Long, String>? = try {
+        tables.flatMap { named(it, emptySet()).entries }.associate { it.key to it.value }
+    } catch (e: DeviceException) {
+        if (text.toLongOrNull() == null || e.keepsWindow()) throw e
+        null
     }
 
     private fun idOf(id: String?): M2Value = id?.removePrefix("*")?.toLongOrNull(16)?.let(M2Value::U32) ?: throw DeviceException(ErrorCategory.MissingItem, "the element has no id on the router")
@@ -487,8 +494,7 @@ class NativeObjectModel(
         if (field.key == ELEMENT_ID && field.letter == "U" && (name == "id" || text.startsWith("*"))) return listOf(ELEMENT_ID to selectedIds(text))
         if (field.key == ELEMENT_ID && text.startsWith("*")) return listOf(ELEMENT_ID to idOf(text))
         val tables = (listOf(field) + field.members + field.parts).mapNotNull { it.refers }.distinct()
-        val names = text.isNotEmpty() && text.toLongOrNull() == null && (field.kind != "addr" || '%' in text)
-        return encoded(field, text, if (names) tables.flatMap { named(it, emptySet()).entries }.associate { it.key to it.value } else null)
+        return encoded(field, text, if (text.isNotEmpty() && (field.kind != "addr" || '%' in text)) namesFor(tables, text) else null)
     }
 
     override suspend fun names(ref: PackNativeRef): Map<Long, String> = named(ref, emptySet())

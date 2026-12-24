@@ -77,7 +77,8 @@ private fun valued(field: PackNativeField, text: String, resolved: Map<Long, Str
         field.kind == "tuple" -> {
             val texts = text.split(field.separator?.trim()?.ifEmpty { null } ?: " ").map { it.trim() }.filter { it.isNotEmpty() }
             if (texts.size != field.parts.size) throw rejected(field, "takes ${field.parts.size} values, not \"$text\"")
-            field.parts.zip(texts).flatMap { (part, typed) -> valued(part, typed, resolved) }
+            // the distance beside a routing table is a number, whatever the tables are called
+            field.parts.zip(texts).flatMap { (part, typed) -> valued(part, typed, resolved.takeIf { part.refers != null || part.members.isNotEmpty() }) }
         }
         second == null -> listOf(field.key to scalar(field, text, resolved))
         field.kind == "macnetwork" -> listOf(
@@ -174,14 +175,16 @@ private fun numberOf(field: PackNativeField, text: String, resolved: Map<Long, S
 
 private fun number(field: PackNativeField, text: String, resolved: Map<Long, String>?): Long {
     val digits = text.trim()
-    return (if (digits.startsWith("0x")) digits.drop(2).toLongOrNull(16) else digits.toLongOrNull())
-        ?: named(field, digits, resolved)
+    return named(field, digits, resolved)
+        ?: (if (digits.startsWith("0x")) digits.drop(2).toLongOrNull(16) else digits.toLongOrNull())
         ?: throw rejected(field, "takes a number, not \"$text\"")
 }
 
 // a name of the list the field offers stands for its number, in the static map of the node or in the table the node refers to
-private fun named(field: PackNativeField, text: String, resolved: Map<Long, String>?): Long? =
-    (field.names.entries + resolved?.entries.orEmpty()).firstOrNull { it.value.equals(text, ignoreCase = true) }?.key
+private fun named(field: PackNativeField, text: String, resolved: Map<Long, String>?): Long? = (field.names.entries + resolved?.entries.orEmpty()).called(text)
+
+// the router tells LAN and lan apart, so a name that differs in case is taken only where there is no other
+private fun Collection<Map.Entry<Long, String>>.called(name: String): Long? = (firstOrNull { it.value == name } ?: firstOrNull { it.value.equals(name, ignoreCase = true) })?.key
 
 private fun bits(field: PackNativeField, text: String): Long = listed(text).fold(0L) { mask, word ->
     val bit = named(field, word, null) ?: word.toLongOrNull() ?: throw rejected(field, "has no flag \"$word\"")
@@ -341,7 +344,7 @@ private fun addressOf(field: PackNativeField, text: String, resolved: Map<Long, 
     val groups = rest.split(':')
     val fields = ArrayList<Pair<Int, M2Value>>()
     // a word that names an interface of the router is that interface, as the console takes gateway=ether1
-    val named = resolved?.entries?.firstOrNull { it.value.equals(rest, ignoreCase = true) }?.key?.takeIf { interfaceName.isEmpty() }
+    val named = resolved?.entries?.called(rest)?.takeIf { interfaceName.isEmpty() }
     when {
         rest.isEmpty() && interfaceName.isNotEmpty() -> Unit
         rest.isEmpty() -> throw rejected(field, "takes an address")
@@ -353,8 +356,7 @@ private fun addressOf(field: PackNativeField, text: String, resolved: Map<Long, 
     }
     if (length.isNotEmpty()) fields += ADDRESS_LENGTH to M2Value.U32(prefixOf(field, length, IPV6_BITS))
     if (interfaceName.isNotEmpty()) {
-        val number = interfaceName.toLongOrNull() ?: resolved?.entries?.firstOrNull { it.value.equals(interfaceName, ignoreCase = true) }?.key
-            ?: throw rejected(field, "has no interface \"$interfaceName\"")
+        val number = resolved?.entries?.called(interfaceName) ?: interfaceName.toLongOrNull() ?: throw rejected(field, "has no interface \"$interfaceName\"")
         fields += ADDRESS_INTERFACE to M2Value.U32(number)
     }
     if (vrf.isNotEmpty()) fields += ADDRESS_VRF to M2Value.U32(vrf.toLongOrNull() ?: throw rejected(field, "takes a number after @, not \"$vrf\""))
