@@ -509,11 +509,17 @@ internal class LinuxFirewall(
         val tables = root.output("nft list tables").lines().map { it.removePrefix("table ").trim() }.filter { it.isNotEmpty() }
         val own = tables - madeByIptables(tables).toSet()
         if (own.isEmpty() && tables.isNotEmpty()) throw DeviceException(ErrorCategory.Unsupported, "iptables made every table of this host: they are saved on the iptables tab")
-        root.output(
-            "for f in /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft; do [ -f \"\$f\" ] && break; done; [ -f \"\$f\" ] || f=/etc/nftables.conf; " +
+        return saveForBoot(
+            "s=nftables; for f in /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/nftables.nft; do [ -f \"\$f\" ] && break; done; [ -f \"\$f\" ] || f=/etc/nftables.conf; " +
                 "{ echo '#!/usr/sbin/nft -f' && echo 'flush ruleset'${own.joinToString("") { " && nft list table $it" }}; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " +
                 "{ [ ! -f \"\$f\" ] || [ -f \"\$f.networkhelm-old\" ] || cp -p \"\$f\" \"\$f.networkhelm-old\"; } && mv \"\$f.new\" \"\$f\" || { rm -f \"\$f.new\"; exit 1; }",
         )
+    }
+
+    // nothing reads the file while the service of the distribution is not there or off, and the rules would be gone after a restart
+    private suspend fun saveForBoot(command: String): List<Item> {
+        val service = root.output("$command && $NOT_AT_BOOT").trim()
+        if (service.isNotEmpty()) throw DeviceException(ErrorCategory.General, "saved, but not loaded at boot: $service is not installed or not enabled")
         return emptyList()
     }
 
@@ -639,11 +645,12 @@ internal class LinuxFirewall(
         } else {
             listOf("/etc/iptables/rules6-save", "/etc/iptables/ip6tables.rules", "/etc/sysconfig/ip6tables", "/etc/iptables/rules.v6")
         }
-        root.output(
-            "if [ -f /etc/alpine-release ]; then f=$alpine; elif [ -f /etc/arch-release ]; then f=$arch; elif [ -d /etc/sysconfig ]; then f=$redHat; else f=$debian; fi; " +
+        val plugin = if (family.v4) "15-ip4tables" else "25-ip6tables"
+        return saveForBoot(
+            "s=${family.tool}; if [ -f /etc/alpine-release ]; then f=$alpine; elif [ -f /etc/arch-release ]; then f=$arch; elif [ -d /etc/sysconfig ]; then f=$redHat; " +
+                "else f=$debian; s=netfilter-persistent; [ -e /usr/share/netfilter-persistent/plugins.d/$plugin ] || s=iptables-persistent; fi; " +
                 "mkdir -p \"\${f%/*}\" && ${family.tool}-save > \"\$f.new\" && mv \"\$f.new\" \"\$f\"",
         )
-        return emptyList()
     }
 
     // iptables-save leaves out a table nothing has used yet, and what the change puts there would stay: an empty one in the copy takes it out
@@ -703,10 +710,7 @@ internal class LinuxFirewall(
         text.split(IPSET_SEPARATOR).map { it.trim().trimEnd(',') }.filter { it.isNotEmpty() }.onEach { require(IPSET_WORD.matches(it), "elements", it) }
 
     // the service of RHEL saves the sets itself, Alpine loads a file for each set from /etc/ipset.d, the rest the output of ipset save
-    private suspend fun saveIpsets(): List<Item> {
-        root.output(SAVE_IPSETS)
-        return emptyList()
-    }
+    private suspend fun saveIpsets(): List<Item> = saveForBoot(SAVE_IPSETS)
 
     private fun List<Item>.found(tool: String, id: String?) = firstOrNull { it.id == id } ?: throw DeviceException(ErrorCategory.MissingItem, "$tool has no rule $id")
 
@@ -815,12 +819,17 @@ internal class LinuxFirewall(
         val IPSET_NAME = Regex("[A-Za-z0-9_.@:-]{1,31}")
         val IPSET_WORD = Regex("[A-Za-z0-9_.:/,@-]+")
         val IPSET_SEPARATOR = Regex(",?\\s+")
-        val SAVE_IPSETS = $$"""if [ -x /usr/libexec/ipset/ipset.start-stop ]; then /usr/libexec/ipset/ipset.start-stop save; """ +
+        val SAVE_IPSETS = $$"""s=ipset; if [ -x /usr/libexec/ipset/ipset.start-stop ]; then /usr/libexec/ipset/ipset.start-stop save; """ +
             $$"""elif [ -f /etc/alpine-release ]; then mkdir -p /etc/ipset.d && ipset save | awk -v d=/etc/ipset.d '$1 == "create" { if (f) close(f); f = d "/" $2 } """ +
             $$"""{ sub(/^[a-z]+ [^ ]+ /, ""); print > f }' && for f in /etc/ipset.d/*; do """ +
             $$"""if [ -f "$f" ] && ! ipset -n list "${f##*/}" >/dev/null 2>&1; then rm -f "$f"; fi; done; """ +
-            $$"""else if [ -f /etc/arch-release ]; then f=/etc/ipset.conf; elif [ -d /etc/sysconfig ]; then f=/etc/sysconfig/ipset; else f=/etc/iptables/ipsets; fi; """ +
+            $$"""else if [ -f /etc/arch-release ]; then f=/etc/ipset.conf; elif [ -d /etc/sysconfig ]; then f=/etc/sysconfig/ipset; """ +
+            $$"""else f=/etc/iptables/ipsets; s=netfilter-persistent; [ -e /usr/share/netfilter-persistent/plugins.d/10-ipset ] || s=ipset-persistent; fi; """ +
             $$"""mkdir -p "${f%/*}" && ipset save > "$f.new" && mv "$f.new" "$f"; fi"""
+
+        // prints the service s when it does not start at boot; a host with neither systemd nor OpenRC has nothing to ask
+        val NOT_AT_BOOT = $$"""{ if [ -d /run/systemd/system ]; then systemctl is-enabled -q "$s" 2>/dev/null; """ +
+            $$"""elif command -v rc-update >/dev/null 2>&1; then rc-update show 2>/dev/null | grep -q "^ *$s |"; fi || echo "$s"; }"""
     }
 }
 

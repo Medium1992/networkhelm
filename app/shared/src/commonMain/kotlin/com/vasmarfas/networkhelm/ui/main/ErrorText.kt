@@ -306,6 +306,7 @@ import networkhelm.app.shared.generated.resources.error_no_package_manager
 import networkhelm.app.shared.generated.resources.error_no_rule
 import networkhelm.app.shared.generated.resources.error_no_write
 import networkhelm.app.shared.generated.resources.error_not_address_or_network
+import networkhelm.app.shared.generated.resources.error_not_at_boot
 import networkhelm.app.shared.generated.resources.error_not_chain_rule
 import networkhelm.app.shared.generated.resources.error_not_mac
 import networkhelm.app.shared.generated.resources.error_not_on_host
@@ -812,6 +813,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "the host did not put back what it had before the change and keeps it in %1\$s: %2\$s" to Res.string.error_rules_not_back_kept,
     "the table %1\$s was made by iptables, which could not read it after an edit with nft: change its rules on the iptables tab" to Res.string.error_nft_iptables_table,
     "iptables made every table of this host: they are saved on the iptables tab" to Res.string.error_nft_iptables_only,
+    "saved, but not loaded at boot: %1\$s is not installed or not enabled" to Res.string.error_not_at_boot,
     "%1\$s: %2\$s is not a value it takes" to Res.string.error_value_not_taken,
     "%1\$s: a value is needed" to Res.string.error_value_needed,
     "%1\$s gave no JSON" to Res.string.error_command_no_json,

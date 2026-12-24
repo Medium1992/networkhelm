@@ -606,6 +606,8 @@ The file of nftables gets every table except those iptables made. nft checks the
 
 ipset sets go to `/etc/iptables/ipsets` on Debian and Ubuntu (loaded by ipset-persistent), to `/etc/ipset.conf` on Arch and to a file for each set in `/etc/ipset.d` on Alpine. On Fedora and RHEL the ipset service (ipset-service) saves them itself, and without it they go to `/etc/sysconfig/ipset`.
 
+The program does not install or enable the service that loads the file. When it is missing or off, the window says so after saving: a restart would leave the host without these rules.
+
 #### Change guard
 
 A firewall change can cut the session. The guard protects against that. The same guard stands behind the risky VPN and Docker changes described below.

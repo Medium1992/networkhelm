@@ -636,7 +636,7 @@ class LinuxAdminTest {
 
     @Test
     fun theBootFileOfNftablesHasNoTableOfIptablesAndIsCheckedBeforeItTakesThePlace() = runTest {
-        val host = nftHost("nft list tables" to ok("table ip nat\ntable inet filter\ntable ip rdnat\n"), "nft --debug=netlink" to ok("ip nat\n"), "for f in /etc/nftables.conf" to ok())
+        val host = nftHost("nft list tables" to ok("table ip nat\ntable inet filter\ntable ip rdnat\n"), "nft --debug=netlink" to ok("ip nat\n"), "s=nftables; " to ok())
         SshHostSession(host, device, linux = true).run(MenuPath.parse("firewall/nftables"), "save", emptyMap()).toList()
         val save = host.ran.last()
         assertTrue("{ echo '#!/usr/sbin/nft -f' && echo 'flush ruleset' && nft list table inet filter && nft list table ip rdnat; } > \"\$f.new\" && nft -c -f \"\$f.new\" && " in save, save)
@@ -644,6 +644,22 @@ class LinuxAdminTest {
         val docker = nftHost("nft list tables" to ok("table ip nat\n"), "nft --debug=netlink" to ok("ip nat\n"))
         val refused = assertFailsWith<DeviceException> { SshHostSession(docker, device, linux = true).run(MenuPath.parse("firewall/nftables"), "save", emptyMap()).toList() }
         assertEquals(ErrorCategory.Unsupported, refused.category)
+    }
+
+    @Test
+    fun aSaveForBootTellsWhenNothingWouldLoadIt() = runTest {
+        val host = Host(
+            listOf(
+                "for t in" to ok("iptables-save\nip6tables-save\nipset\n"), "id -u" to ok("0\n"),
+                "s=iptables; " to ok("iptables-persistent\n"), "s=ip6tables; " to ok(), "s=ipset; " to ok("ipset\n"),
+            ),
+        )
+        val session = SshHostSession(host, device, linux = true)
+        suspend fun save(path: String) = session.run(MenuPath.parse(path), "save", emptyMap()).toList()
+        val rules = assertFailsWith<DeviceException> { save("firewall/iptables") }
+        assertEquals("saved, but not loaded at boot: iptables-persistent is not installed or not enabled", rules.message)
+        assertEquals("saved, but not loaded at boot: ipset is not installed or not enabled", assertFailsWith<DeviceException> { save("firewall/ipset") }.message)
+        assertEquals(emptyList(), save("firewall/ip6tables"))
     }
 
     private val ipsetSave = "create blocked hash:net family inet hashsize 1024 maxelem 65536 timeout 600 bucketsize 12 initval 0x62bbba81\n" +
@@ -664,7 +680,7 @@ class LinuxAdminTest {
 
     @Test
     fun anIpsetIsCreatedRenamedAndSavedByTheCommandsItsFormShows() = runTest {
-        val host = Host(listOf("for t in" to ok("ipset\niptables-save\n"), "id -u" to ok("0\n"), "ipset save" to ok(ipsetSave), "if [ -x /usr/libexec/ipset/" to ok()))
+        val host = Host(listOf("for t in" to ok("ipset\niptables-save\n"), "id -u" to ok("0\n"), "ipset save" to ok(ipsetSave), "s=ipset; " to ok()))
         val session = SshHostSession(host, device, linux = true)
         val sets = MenuPath.parse("firewall/ipset")
         assertEquals(
@@ -683,7 +699,7 @@ class LinuxAdminTest {
         assertNull(session.hostCommand(sets, EditKind.Set, listOf("blocked"), mapOf("type" to "hash:ip")), "a set keeps its type")
         assertNull(session.hostCommand(sets, EditKind.Add, emptyList(), mapOf("name" to "rdtest", "type" to "hash:ip", "elements" to "192.0.2.1; reboot")))
         session.run(sets, "save", emptyMap()).toList()
-        assertTrue(host.ran.any { it.startsWith("if [ -x /usr/libexec/ipset/ipset.start-stop ]; then /usr/libexec/ipset/ipset.start-stop save;") })
+        assertTrue(host.ran.any { "if [ -x /usr/libexec/ipset/ipset.start-stop ]; then /usr/libexec/ipset/ipset.start-stop save;" in it })
     }
 
     @Test
