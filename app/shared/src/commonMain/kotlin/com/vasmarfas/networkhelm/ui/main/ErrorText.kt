@@ -378,6 +378,7 @@ import networkhelm.app.shared.generated.resources.error_opnsense_not_saved
 import networkhelm.app.shared.generated.resources.error_opnsense_read_only
 import networkhelm.app.shared.generated.resources.error_opnsense_refused
 import networkhelm.app.shared.generated.resources.error_opnsense_unknown_list
+import networkhelm.app.shared.generated.resources.error_package_along
 import networkhelm.app.shared.generated.resources.error_package_name
 import networkhelm.app.shared.generated.resources.error_package_name_needed
 import networkhelm.app.shared.generated.resources.error_packages_no_command
@@ -870,6 +871,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "packages have no command %1\$s" to Res.string.error_packages_no_command,
     "name the package" to Res.string.error_package_name_needed,
     "%1\$s is not the name of a package" to Res.string.error_package_name,
+    "this would also remove %1\$s: choose them as well if they are to go" to Res.string.error_package_along,
     "exit %1\$s" to Res.string.error_exit_status,
     "this needs root, and the host has no sudo" to Res.string.error_root_no_sudo,
     "this needs root: sudo asks for a password, and the login went with a key" to Res.string.error_root_key_login,

@@ -66,8 +66,27 @@ internal class LinuxPackages(private val ssh: SshSession, private val root: Root
     // what the manager printed as it installed what an overview offers: the engines of containers, the kinds of VPN and of proxies
     suspend fun install(names: List<String>): String = run(installing(need(), names))
 
+    // a manager told not to ask takes along whatever needs the package, be it the ssh server: nothing goes that was not chosen
     private suspend fun uninstall(ids: List<String>) {
-        run(removing(need(), names(ids.joinToString(" "))))
+        val manager = need()
+        val names = names(ids.joinToString(" "))
+        val along = needing(manager, names)
+        if (along.isNotEmpty()) throw DeviceException(ErrorCategory.Api, "this would also remove ${along.take(12).joinToString(", ")}${if (along.size > 12) ", ..." else ""}: choose them as well if they are to go")
+        run(removing(manager, names))
+    }
+
+    private suspend fun needing(manager: Manager, names: List<String>): List<String> {
+        val found = when (manager) {
+            Manager.Apt -> ssh.exec("LC_ALL=C apt-get -s remove ${names.joined()}").output.lines().filter { it.startsWith("Remv ") }.map { it.split(' ')[1] }
+            Manager.Dnf, Manager.Yum, Manager.Zypper -> NEEDED.findAll(ssh.exec("LC_ALL=C rpm -e --test ${names.joined()} 2>&1").output).map { it.groupValues[1] }.toList()
+            // apk leaves such a package and calls that a success
+            Manager.Apk -> ssh.exec("apk del -s ${names.joined()}").output.substringAfter("not removed due to:", "").substringBefore("\n\n")
+                .split(' ', '\n').filter { it.isNotEmpty() && !it.endsWith(':') }
+            // pacman refuses and names what needs the package
+            Manager.Pacman -> emptyList()
+        }
+        // dpkg-query names the architecture of a library, apt does not
+        return found.map { it.substringBefore(':') }.distinct() - names.map { it.substringBefore(':') }.toSet()
     }
 
     private fun installing(manager: Manager, names: List<String>) = when (manager) {
@@ -152,6 +171,9 @@ internal class LinuxPackages(private val ssh: SshSession, private val root: Root
         // the file of the host stays, and the new one lies beside it as .dpkg-dist
         const val APT = "DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=60 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold"
         val PACKAGE = Regex("[A-Za-z0-9][A-Za-z0-9+._:@-]*")
+
+        // libcrypto.so.3()(64bit) is needed by (installed) openssh-server-9.9p1-7.el9.x86_64
+        val NEEDED = Regex("""is needed by \(installed\) (\S+)-[^-\s]+-[^-\s]+""")
         val INSTALLED = listOf("name", "version", "architecture", "size", "description")
         val UPDATE = listOf("name", "version", "new-version", "architecture", "repository")
     }

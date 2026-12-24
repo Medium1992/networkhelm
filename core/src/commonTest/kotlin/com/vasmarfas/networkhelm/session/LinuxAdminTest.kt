@@ -489,6 +489,37 @@ class LinuxAdminTest {
     }
 
     @Test
+    fun whatNeedsAPackageGoesOnlyWhenItWasChosenToo() = runTest {
+        val path = MenuPath.parse("system/package")
+        val apt = Host(
+            listOf(
+                "for t in" to ok("apt-get\n"), "id -u" to ok("0\n"), "DEBIAN_FRONTEND=noninteractive apt-get" to ok("Removing libwtmpdb0 ...\n"),
+                "LC_ALL=C apt-get -s remove" to ok("NOTE: This is only a simulation!\nRemv openssh-server [1:10.0p1-7]\nRemv libwtmpdb0 [0.73.0-3]\n"),
+            ),
+        )
+        val debian = SshHostSession(apt, device, linux = true)
+        val kept = assertFailsWith<DeviceException> { debian.remove(path, listOf("libwtmpdb0:amd64")) }
+        assertEquals("this would also remove openssh-server: choose them as well if they are to go", kept.message)
+        assertTrue(apt.ran.none { it.startsWith("DEBIAN_FRONTEND") }, "${apt.ran}")
+        debian.remove(path, listOf("libwtmpdb0:amd64", "openssh-server"))
+        assertTrue(apt.ran.last().endsWith(" remove 'libwtmpdb0:amd64' 'openssh-server' 2>&1"), apt.ran.last())
+
+        val needed = "error: Failed dependencies:\n\tlibwtmpdb.so.0()(64bit) is needed by (installed) openssh-server-9.9p1-7.el9.x86_64\n"
+        val dnf = Host(listOf("for t in" to ok("dnf\n"), "id -u" to ok("0\n"), "LC_ALL=C rpm -e --test 'libwtmpdb'" to ExecResult(needed, "", 1), "LC_ALL=C rpm -e --test 'tree'" to ok(), "dnf -y remove" to ok()))
+        val fedora = SshHostSession(dnf, device, linux = true)
+        assertEquals(kept.message, assertFailsWith<DeviceException> { fedora.remove(path, listOf("libwtmpdb")) }.message)
+        fedora.remove(path, listOf("tree"))
+        assertEquals("dnf -y remove 'tree' 2>&1", dnf.ran.last())
+
+        val left = "World updated, but the following packages are not removed due to:\n  libcrypto3: openssh syslinux\n              openssl\n  libssl3: openssh\n\nOK: 78.4 MiB in 71 packages\n"
+        val apk = Host(listOf("for t in" to ok("apk\n"), "id -u" to ok("0\n"), "apk del -s 'libcrypto3' 'libssl3'" to ok(left), "apk del -s 'tree'" to ok("(1/1) Purging tree (2.3.2-r0)\n"), "apk del 'tree'" to ok()))
+        val alpine = SshHostSession(apk, device, linux = true)
+        assertEquals("this would also remove openssh, syslinux, openssl: choose them as well if they are to go", assertFailsWith<DeviceException> { alpine.remove(path, listOf("libcrypto3", "libssl3")) }.message)
+        alpine.remove(path, listOf("tree"))
+        assertEquals("apk del 'tree' 2>&1", apk.ran.last())
+    }
+
+    @Test
     fun aCheckForUpdatesThatFailedIsNoEmptyList() = runTest {
         fun session(check: ExecResult) = SshHostSession(
             Host(listOf("for t in" to ok("dnf\n"), "id -u" to ok("0\n"), "LC_ALL=C dnf -q check-update" to check, "rpm -qa" to ok("coreutils\t9.9-1.fc44\tx86_64\t1\tGNU\n"))), device, linux = true,
