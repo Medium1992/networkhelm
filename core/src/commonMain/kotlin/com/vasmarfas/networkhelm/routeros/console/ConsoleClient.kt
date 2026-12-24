@@ -218,6 +218,15 @@ class ConsoleClient internal constructor(
             call = translate(words, portion)
             answer = run(call, heavy)
         }
+        // the older consoles describe no menu: the line stops at the sign of fib=yes, where the word takes no value
+        while (!answer.ok && answer.word?.endsWith('=') == true) {
+            val name = answer.word.orEmpty().dropLast(1)
+            val menu = words.first().substringBeforeLast('/')
+            if (name in switches.value[menu].orEmpty()) break
+            switches.update { it + (menu to it[menu].orEmpty() + name) }
+            call = translate(words, portion)
+            answer = run(call, heavy)
+        }
         while (!answer.ok) {
             val last = answer.text.substringAfterLast('\n')
             val menu = call.menu

@@ -58,6 +58,7 @@ private val STOPPED = Regex("expected end of command \\(line 1 column (\\d+)\\)"
 internal fun stoppedAt(text: String, line: String, before: Int): String? {
     val at = (STOPPED.find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null) - 1 - before
     if (at !in line.indices) return null
+    if (line[at] == '=') return line.substring(0, at).substringAfterLast(' ') + "="
     return line.substring(at).takeWhile { !it.isWhitespace() && it != ']' && it != ';' }.substringBefore('=').ifEmpty { null }
 }
 

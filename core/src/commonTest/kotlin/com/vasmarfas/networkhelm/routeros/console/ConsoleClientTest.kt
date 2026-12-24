@@ -115,8 +115,11 @@ private class FakeConsole(stale: String = "", banner: Boolean = true, private va
         }
         val script = line.removeSurrounding("{\r", "\r}").replace(";\r", "; ").replace("\r", "")
         val (begin, command, end) = checkNotNull(MARKERS.matchEntire(script)).destructured
-        // a column the handler gives as {word} is the one that word starts at in the typed line
-        val text = STOPPED_AT.replace(handler(command)) { "column ${line.indexOf(" " + it.groupValues[1]) + 2}" }
+        // a column the handler gives as {word} is the one that word starts at in the typed line, and {word=} that of the sign after it
+        val text = STOPPED_AT.replace(handler(command)) {
+            val (word, sign) = it.destructured
+            "column ${line.indexOf(" $word$sign") + 2 + if (sign.isEmpty()) 0 else word.length}"
+        }
         val asking = text.startsWith("?")
         if (text == "~echo") {
             out.trySend(bytesOf(line.take(line.length / 2)))
@@ -146,7 +149,7 @@ private class FakeConsole(stale: String = "", banner: Boolean = true, private va
 
 private val PICK = Regex("\\[:pick \\[[^\\]]*\\] (\\d+) (\\d+)\\]")
 
-private val STOPPED_AT = Regex("column \\{([a-z-]+)\\}")
+private val STOPPED_AT = Regex("column \\{([a-z-]+)(=?)\\}")
 
 // answers a line one piece at a time, with a pause before each
 private class DrippingConsole(private val chunks: Int, private val millis: Long) : ShellChannel {
@@ -646,6 +649,23 @@ class ConsoleClientTest {
         assertEquals(mapOf("name" to "total", "usage" to "2.5", ".section" to "0"), client.command(listOf("/tool/profile")).first().attributes)
         val refused = assertFailsWith<ApiTrapException> { client.call(listOf("/tool/torch", "=interface=ether1", "=duration=2")) }
         assertEquals("torch is not available over the console of RouterOS 6", refused.message)
+    }
+
+    @Test
+    fun aWordWithoutAValueIsLearntWhereTheConsoleStopsAtItsSign() = runTest {
+        val sent = mutableListOf<String>()
+        val client = classic { line ->
+            sent += line
+            if ("fib=" in line) "!expected end of command (line 1 column {fib=})" else "*401"
+        }
+        assertEquals("*401", client.call(listOf("/routing/table/add", "=fib=true", "=name=office")).done["ret"])
+        client.call(listOf("/routing/table/set", "=.id=*401", "=fib=false"))
+        assertEquals(
+            listOf(":put [/routing table add fib=\"true\" name=office]", ":put [/routing table add fib name=office]", ":put [/routing table set numbers=*401 !fib]"),
+            sent,
+        )
+        val refused = classic { "!expected end of command (line 1 column {speed})" }
+        assertFailsWith<ApiTrapException> { refused.call(listOf("/routing/table/add", "=speed=1")) }
     }
 
     @Test
