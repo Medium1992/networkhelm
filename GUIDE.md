@@ -835,7 +835,7 @@ The window edits squid.conf:
 - acl lines.
 - basic_ncsa_auth users. Their passwords are hashed on the host: `openssl passwd -apr1`, without openssl `cryptpw` from busybox.
 
-A changed squid.conf goes through `squid -k parse` and comes back on an error. A running Squid takes it with `squid -k reconfigure`, and a new cache_dir restarts it.
+A changed squid.conf goes through `squid -k parse` and comes back on an error. A running Squid takes it with `squid -k reconfigure`, and a new cache_dir restarts it. A port another program listens on is refused, and when Squid does not listen again with a new setting, the old file comes back.
 
 Basic Auth of Users adds a rule that lets the users in before `deny all`. The Debian, Fedora and Alpine packages allow `localhost` above it, so from the host itself Squid still lets you in without a login. It also writes `authenticate_ttl 0 seconds`, so a removed user and an old password stop working at once: without it Squid 4 and later keeps letting in a user it knows. Connections already open go on until they close.
 

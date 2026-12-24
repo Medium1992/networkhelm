@@ -205,10 +205,10 @@ if rc-service $name status >/dev/null 2>&1; then rc-service $name restart; fi
 fi"""
 
 // a service of a proxy under systemd or OpenRC; one not active 3 s after its start failed, and the end of its journal says why
-internal class ProxyService(private val root: Root, private val tools: suspend () -> Set<String>, private val name: String) {
-    suspend fun bring(command: String) {
+internal class ProxyService(private val root: Root, private val tools: suspend () -> Set<String>, private val name: String, private val log: String? = null) {
+    suspend fun bring(command: String, ready: String? = null) {
         val systemd = "systemctl" in tools()
-        if (command == "down") root.proxied(if (systemd) "systemctl stop $name" else "rc-service $name stop") else start(if (systemd) "systemctl start $name" else "rc-service $name start")
+        if (command == "down") root.proxied(if (systemd) "systemctl stop $name" else "rc-service $name stop") else start(if (systemd) "systemctl start $name" else "rc-service $name start", ready)
     }
 
     suspend fun restart(ready: String? = null) = start(if ("systemctl" in tools()) "systemctl restart $name" else "rc-service $name restart", ready)
@@ -240,7 +240,7 @@ internal class ProxyService(private val root: Root, private val tools: suspend (
     suspend fun start(line: String, ready: String? = null) {
         val systemd = "systemctl" in tools()
         val active = if (systemd) "systemctl is-active -q $name" else "rc-service $name status >/dev/null 2>&1"
-        val journal = if (systemd) "journalctl -u $name -n 12 --no-pager -o cat" else "tail -n 12 /var/log/messages"
+        val journal = log ?: if (systemd) "journalctl -u $name -n 12 --no-pager -o cat" else "tail -n 12 /var/log/messages"
         val wait = if (ready == null) "" else "n=0; while $active && ! $ready && [ \$n -lt 20 ]; do sleep 1; n=\$((n+1)); done; "
         val up = if (ready == null) active else "$active && $ready"
         val result = root.exec("$line >/dev/null 2>&1; sleep 3; ${wait}if $up; then exit 0; fi; $journal 2>/dev/null; exit 1")

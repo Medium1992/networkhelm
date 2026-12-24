@@ -223,11 +223,31 @@ class LinuxProxySquidTest {
         assertTrue("rd-test-peer" !in error.message.orEmpty(), error.message)
     }
 
-    // the check of Squid passes a port another program has and a directory that cannot be made
+    // a Squid with no other port than a taken one ends, some time after its master and systemd called it active
+    @Test
+    fun aPortAnotherProgramHasIsRefusedAndANewOneIsWaitedFor() = runTest {
+        val sockets = "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\ntcp LISTEN 0 128 127.0.0.1:4500 0.0.0.0:* users:((\"xray\",pid=2,fd=3))\n" +
+            "udp UNCONN 0 0 0.0.0.0:3130 0.0.0.0:* users:((\"dnsmasq\",pid=3,fd=3))\ntcp LISTEN 0 256 *:3129 *:* users:((\"squid\",pid=4,fd=12))\n"
+        fun host() = host(state(auth = false), "ss -H -tulnp" to ok(sockets))
+        for (taken in listOf("22", "3128, 4500", "192.0.2.1:22", "127.0.0.1:4500")) {
+            val host = host()
+            val error = assertFailsWith<DeviceException> { SshHostSession(host, device, linux = true).set(squid, "squid", mapOf("http-port" to taken)) }
+            assertEquals("port ${taken.substringAfterLast(':').substringAfterLast(' ')} is taken on the host", error.message)
+            assertTrue(host.given.isEmpty(), "squid.conf stays as it is")
+        }
+        val free = host()
+        SshHostSession(free, device, linux = true).set(squid, "squid", mapOf("http-port" to "3128, 3129, 3130, 192.0.2.1:4500"))
+        val wait = free.ran.last()
+        assertTrue(wait.startsWith("squid -k reconfigure"), wait)
+        assertTrue("grep -F ':3130 ' | grep -q squid && ss -H -tlnp | grep -F ' 192.0.2.1:4500 ' | grep -q squid" in wait, wait)
+        assertTrue("':3128 '" !in wait, "the port it has is not waited for")
+    }
+
+    // the check of Squid passes an address the host does not have and a directory that cannot be made
     @Test
     fun aSettingSquidEndsOverBringsTheOldFileAndSquidBack() = runTest {
         val failures = listOf(
-            Triple(mapOf("http-port" to "4500"), "squid -k reconfigure -f /etc/squid/squid.conf", "FATAL: Unable to open HTTP Socket"),
+            Triple(mapOf("http-port" to "198.51.100.9:3128"), "squid -k reconfigure -f /etc/squid/squid.conf", "FATAL: Unable to open HTTP Socket"),
             Triple(mapOf("cache-dir" to "ufs /srv/none 100 16 256"), "squid -N -z -f /etc/squid/squid.conf", "FATAL: Failed to make swap directory /srv/none"),
         )
         for ((changes, command, reason) in failures) {

@@ -12,12 +12,12 @@ import com.vasmarfas.networkhelm.openwrt.quote
 // through squid -k parse and comes back when that fails; a running Squid takes it with squid -k reconfigure, a new cache_dir with a restart.
 // Sizes and times go with their units, as Squid takes a bare number for bytes or seconds and only warns of it
 internal class LinuxProxySquid(private val root: Root, private val tools: suspend () -> Set<String>) {
-    private val service = ProxyService(root, tools, "squid")
+    private val service = ProxyService(root, tools, "squid", SQUID_FAILURES)
 
     val tables: Map<String, HostTable> = mapOf(
         "proxy/squid" to HostTable(
             SQUID_FIELDS, { listOfNotNull(state().row()) }, settings = true, slow = true, arguments = { SQUID_ARGUMENTS }, set = ::set,
-            commands = listOf("up", "down"), run = { command, _ -> service.bring(command); emptyList() }, present = { "squid" in tools() },
+            commands = listOf("up", "down"), run = { command, _ -> service.bring(command, listens()); emptyList() }, present = { "squid" in tools() },
         ),
         "proxy/squid/access" to HostTable(
             listOf("action", "acls"), { state().access() }, slow = true, arguments = { ACCESS_ARGUMENTS }, add = ::addAccess, set = ::setAccess,
@@ -46,12 +46,14 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
         fields.forEach { (field, value) -> squidCheck(field, value) }
         val parent = changes.filterKeys { it in PARENT }.mapValues { (field, value) -> if (field == "parent-password") value.orEmpty() else value.orEmpty().trim() }
         parent.forEach { (field, value) -> parentCheck(field, value) }
+        val ports = fields["http-port"].orEmpty().split(SQUID_LIST).filter { it.isNotEmpty() && it !in host.ports() }
+        if (ports.isNotEmpty()) refuseTaken(ports)
         val auth = changes["auth"]?.let { it in ValueType.Flag.on }?.takeIf { it != host.auth() }
         val cache = changes["cache"]?.let { it in ValueType.Flag.on }
         val helper = if (auth == true) host.helper ?: throw DeviceException(ErrorCategory.Unsupported, "the host has no basic_ncsa_auth of Squid") else ""
         if (auth == true) root.proxied(passwdMade(PASSWD))
         if (fields.isNotEmpty() || auth != null || parent.isNotEmpty() || cache != null) {
-            edit(settings = true, cacheDir = "cache-dir" in fields) { text ->
+            edit(listens(ports), cacheDir = "cache-dir" in fields) { text ->
                 fields.forEach { (field, value) -> text.put(field, value) }
                 when (auth) {
                     true -> text.authOn(helper)
@@ -65,9 +67,27 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
         changes["autostart"]?.let { service.autostart(it in ValueType.Flag.on) }
     }
 
-    // squid.conf read whole, as it is written, changed and written back through the check of Squid. The check passes a port another program
-    // has and a directory that cannot be made, and Squid ends over either, so after a change of the settings it is waited for
-    private suspend fun edit(settings: Boolean = false, cacheDir: Boolean = false, change: (SquidText) -> Unit) {
+    private suspend fun refuseTaken(ports: List<String>) {
+        val others = parseListening(root.exec("ss -H -tulnp 2>/dev/null").output, "").filter { it["protocol"].orEmpty().startsWith("tcp") && "squid" !in it["process"].orEmpty() }
+        for (item in ports) {
+            val address = item.substringBeforeLast(':', "").removeSurrounding("[", "]")
+            val port = item.substringAfterLast(':')
+            if (others.any { it["port"] == port && (address.isEmpty() || it["address"] in listOf(address, "0.0.0.0", "::", "*")) }) {
+                throw DeviceException(ErrorCategory.ArgumentValue, "port $port is taken on the host")
+            }
+        }
+    }
+
+    // a Squid that ended over a port stays active for a while, as its master starts it again and again: it is up once it listens
+    private fun listens(ports: List<String> = emptyList()): String {
+        val sockets = ports.map { if (it.startsWith("[")) it.substringAfterLast(']') else if (':' in it) " $it" else ":$it" }
+        val each = sockets.map { " | grep -F '$it '" }.ifEmpty { listOf("") }.joinToString(" && ") { "ss -H -tlnp$it | grep -q squid" }
+        return "{ ! command -v ss >/dev/null || { $each; }; }"
+    }
+
+    // squid.conf read whole, as it is written, changed and written back through the check of Squid. The check passes an address the host does
+    // not have and a directory that cannot be made, and Squid ends over either, so after a change of the settings it is waited for
+    private suspend fun edit(ready: String? = null, cacheDir: Boolean = false, change: (SquidText) -> Unit) {
         val running = running(state().state)
         val before = root.output("cat $SQUID_CONF")
         val text = SquidText(before)
@@ -78,9 +98,9 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
                 cacheDir -> {
                     if (running) service.bring("down")
                     root.proxied("squid -N -z -f $SQUID_CONF >/dev/null")
-                    if (running) service.bring("up")
+                    if (running) service.bring("up", ready)
                 }
-                settings -> service.start(SQUID_RECONFIGURE)
+                ready != null -> service.start(SQUID_RECONFIGURE, ready)
                 else -> root.proxied(SQUID_RECONFIGURE)
             }
         }
@@ -185,12 +205,14 @@ internal class SquidState(
     // Squid takes the last line of a directive that holds one value
     fun value(key: String) = values(key).lastOrNull().orEmpty()
 
+    fun ports() = values("http_port").map { it.split(BLANKS).first() }
+
     fun auth() = values("auth_param").any { it.split(BLANKS).take(2) == listOf("basic", "program") }
 
     fun row(): Item? = if (!found) null else Item(
         "squid",
         linkedMapOf(
-            "state" to state, "autostart" to "$autostart", "version" to version, "http-port" to values("http_port").joinToString(", ") { it.split(BLANKS).first() },
+            "state" to state, "autostart" to "$autostart", "version" to version, "http-port" to ports().joinToString(", "),
             "auth" to "${auth()}", "users" to "${users.size}", "cache" to "${values("cache").none { it.split(BLANKS) == listOf("deny", "all") }}",
             "cache-dir" to values("cache_dir").joinToString("; "), "dns-nameservers" to values("dns_nameservers").flatMap { it.split(BLANKS) }.joinToString(", "),
             "access-log" to values("access_log").joinToString("; "),
@@ -546,6 +568,10 @@ END { for (k in r) print k, r[k], y[k] + 0, w[k] + 0, m[k] }' | sort -k6,6nr | a
 true"""
 
 private const val SQUID_RECONFIGURE = "squid -k reconfigure -f $SQUID_CONF"
+
+// what Squid said last of a failure, in its own log or, before it has one, in the journal
+private const val SQUID_FAILURES =
+    $$"""{ tail -n 60 /var/log/squid/cache.log; journalctl -u squid -n 60 --no-pager -o cat; } 2>/dev/null | grep -aoE '(FATAL|ERROR): .*' | tac | awk '!s[$0]++' | head -n 4 | tac"""
 
 // squid -k parse prints each line it reads; only what failed comes back, masked, with the status of Squid, which may be 0 all the same
 private val SQUID_CHECK = $$"""o=$(squid -k parse -f $$SQUID_CONF 2>&1); r=$?; case "$o" in *FATAL*) r=1;; esac; printf '%s\n' "$o" | grep -E 'FATAL|ERROR|Bungled' | $$PROXY_MASK; exit $r"""
