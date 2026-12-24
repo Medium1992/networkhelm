@@ -84,6 +84,35 @@ class UiInheritTest {
         assertEquals(listOf("name", "type", "rate", "axis"), pack.forms.getValue("native/7/0/gadgets/oval").tabs.first().fields)
     }
 
+    // a generic window of the generic one, as Interface of PPP: a type without a tab that New makes, one nobody makes, and a type in the first entry
+    private val pipes = gadgets.dropLast(1) + ",{name:'Pipes',c:[" +
+        "{title:'Gadget',type:'map',inherit:'gen',generic:'pipe',nonaddable:1,typeon:'type',typevalue:4294967295,c:[{name:'Status',type:'tab',combine:1},{name:'User',type:'string',id:'s5',ro:1}]}," +
+        "{title:'Long Pipe',type:'map',hide:1,nonpublic:1,inherit:'pipe',prefix:'pipe-out',typevalue:5,c:[{name:'Dial',type:'tab'},{name:'Login',type:'string',id:'s6'},{name:'User',type:'string',nonpublic:1,override:1}]}," +
+        "{title:'Bent Pipe',type:'map',hide:1,nonpublic:1,nonaddable:1,inherit:'pipe',typevalue:6,c:[{name:'Angle',type:'number',id:'u7'}]}]}]"
+
+    @Test
+    fun aGenericWindowOfAnotherOneShowsTheRowsOfItsTypesAndTheirHiddenWindowsOpenThem() = runTest {
+        val (gadget, pipe) = uiWindowPacks(entries(pipes), null)
+        assertEquals(listOf("Gadget"), pipe.window.tabs.map { it.title })
+        val table = pipe.paths.getValue("native/7/0/pipes/gadget")
+        assertEquals(mapOf(TYPE_FIELD to listOf("5", "6")), table.where)
+        assertEquals(false, table.native?.add)
+        assertEquals(mapOf("5" to "native/7/0/pipes/long-pipe"), table.open?.paths)
+        assertEquals(setOf("1", "2", "5"), gadget.paths.getValue("native/7/0/gadgets/gadget").open?.paths?.keys)
+        val type = gadget.paths.getValue("native/7/0/gadgets/gadget").native?.fields?.single { it.name == "type" }
+        assertEquals(mapOf(1L to "Round", 2L to "Square", 5L to "Long Pipe", 6L to "Bent Pipe"), type?.names)
+        val long = pipe.paths.getValue("native/7/0/pipes/long-pipe")
+        assertEquals(true, long.native?.add)
+        assertEquals("5", long.native?.fields?.single { it.name == TYPE_FIELD }?.default)
+    }
+
+    @Test
+    fun aFieldWithoutAnIdTakesThePlaceOfTheInheritedOneOfItsName() = runTest {
+        val form = uiWindowPacks(entries(pipes), null).last().forms
+        assertEquals(listOf("General" to listOf("name", "type", "rate"), "Dial" to listOf("login"), "Status" to listOf("downs")), form.getValue("native/7/0/pipes/long-pipe").tabs.map { it.title to it.fields })
+        assertEquals(listOf("downs", "user"), form.getValue("native/7/0/pipes/gadget").tabs.single { it.title == "Status" }.fields)
+    }
+
     private val shapes = "[{name:'Shapes',c:[{name:'Shape',title:'Shape',type:'map',path:[8,0],nameval:'Name',c:[" +
         "{name:'General',type:'tab'},{name:'Name',type:'string',id:'s1'},{name:'caps',type:'number',id:'u2',nonpublic:1,ro:1}," +
         "{name:'combo',type:'number',id:'u3',def:4294967295,nonpublic:1,opt:1,ro:1},{name:'Combo Mode',type:'enm',id:'u3',on:'combo',values:{type:'static',map:['auto','copper']}}," +

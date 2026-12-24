@@ -173,7 +173,22 @@ suspend fun uiPacks(
         }
     }
     val targets = UiTargets(entries, packs, hidden)
-    made.map { it.linked(windows, targets, byEntry[it.pack.menu].orEmpty()) }
+    opening(made.map { it.linked(windows, targets, byEntry[it.pack.menu].orEmpty()) })
+}
+
+// a row of a generic table opens the window of its type, which may stand in another entry, as Bridge the rows of Interface
+private fun opening(packs: List<Pack>): List<Pack> {
+    val types = HashMap<List<Long>, MutableMap<String, String>>()
+    for (pack in packs) for ((path, shown) in pack.paths) {
+        val type = shown.where[TYPE_FIELD]?.singleOrNull() ?: continue
+        types.getOrPut(shown.native?.handler ?: continue) { LinkedHashMap() }[type] = path
+    }
+    fun PackPath.open(): PackOpen? {
+        val kinds = where[TYPE_FIELD]
+        if (kinds?.size == 1 || native?.fields?.none { it.name == TYPE_FIELD } != false) return null
+        return types[native.handler]?.filterKeys { kinds == null || it in kinds }?.takeIf { it.isNotEmpty() }?.let { PackOpen(TYPE_FIELD, it) }
+    }
+    return packs.map { pack -> if (pack.paths.values.all { it.open() == null }) pack else pack.changed(pack.paths.mapValues { (_, shown) -> shown.open()?.let { shown.copy(open = it) } ?: shown }) }
 }
 
 // a button that opens the window of an entry by the name of that entry, which is known when the packs of all entries are made
@@ -326,9 +341,6 @@ private suspend fun uiPack(entry: UiNode, resolver: UiResolver, schema: UiSchema
         }
     }
     if (tabs.isEmpty()) return null
-    // a row of the generic table opens the form of the window of its type
-    val typed = keys.mapNotNull { (window, key) -> window.number("typevalue")?.let { it.toString() to key } }.toMap()
-    for ((window, key) in keys) if (typed.isNotEmpty() && window.text(TYPED_BY) != null && window.number("typevalue") == null) paths[key] = paths.getValue(key).copy(open = PackOpen(TYPE_FIELD, typed))
     for ((key, links) in buttons) paths[key] = (paths[key] ?: PackPath()).let { it.copy(links = it.links + links) }
     val prio = (entry.attrs["prio"] as? JgNumber)?.value?.toInt()
     return Made(entry.name ?: title, Pack(menu = listOfNotNull(group, title), window = PackWindow(title, tabs, selector), paths = paths, forms = forms, prio = prio, hidden = owned), opens, menus, hidden)
@@ -903,7 +915,7 @@ private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: UiRefere
     // the window of one type of a generic table, as Ethernet of Interfaces, shows the rows of that type, which the hidden field of the type tells
     val typeNode = window.text(TYPED_BY)?.let { on -> window.children.firstOrNull { it.name == on && it.text("id") != null } }
     // a new row goes out with the type of the window, which its form does not show
-    val typed = window.attrs["typevalue"]?.let { mapOf("def" to it) }.orEmpty()
+    val typed = (window.attrs["typevalue"] as? JgNumber)?.let { mapOf("def" to it) }.orEmpty()
     val type = typeNode?.let { node -> nativeField(UiField(node.name.orEmpty(), node.kind.orEmpty(), true, null, UiNode(node.kind, node.attrs + typed, node.children)), TYPE_FIELD, handled, editable = typed.isNotEmpty()) }
     val lookups = buildMap<String, PackLookup> {
         for (column in form.columns) {
@@ -920,7 +932,10 @@ private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: UiRefere
         }
     }
     val spec = if (type == null && lookups.isEmpty()) native.spec else native.spec.copy(fields = native.spec.fields + listOfNotNull(type), lookups = lookups.values.toList())
-    val typeValue = window.number("typevalue")?.takeIf { type != null }
+    val typeValues = when (val told = window.attrs["typevalue"].takeIf { type != null }) {
+        is JgList -> told.items
+        else -> listOfNotNull(told)
+    }.mapNotNull { (it as? JgNumber)?.value?.toLong()?.toString() }
     val flagged = form.flags.mapNotNull { flag -> native.named[flag.name]?.let { PackFlag(it, flag.letter) } }
     val shown = native.named.filterKeys { title -> form.flags.none { it.name == title } }.filterValues { !it.startsWith(".") }
     val columns = form.columns.flatMap { native.parts[it.label] ?: listOfNotNull(native.named[it.label] ?: lookups[it.label]?.name) }.distinct().ifEmpty { shown.values.take(NATIVE_COLUMNS) }
@@ -938,7 +953,7 @@ private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: UiRefere
     val tabs = formTabs(form, { graphsOf(it, native, rates) }) { item, _ ->
         native.parts[item.label] ?: rates[item.label]?.let { listOf(it.first) } ?: (listOf(item.label) + if (item.kind == "group") members(item, labels) else emptyList()).mapNotNull(native.named::get)
     }
-    val key = NATIVE_PATHS + "/" + native.spec.handler.joinToString("/") + (place?.let { "/$it" } ?: typeValue?.let { "/t$it" } ?: "")
+    val key = NATIVE_PATHS + "/" + native.spec.handler.joinToString("/") + (place?.let { "/$it" } ?: typeValues.singleOrNull()?.let { "/t$it" } ?: "")
     val titles = form.tabs.flatMap { tab -> tab.items.filterNotNull() }.associate { it.node to it.label }
     val place = { node: UiNode? -> node?.let { titles[it] }?.let { title -> native.parts[title]?.lastOrNull() ?: native.named[title] } }
     // a button that stands beside a field or under it is one of its place; the others of a command are one button
@@ -966,7 +981,7 @@ private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: UiRefere
                 groups = native.of(groupedNumbers),
                 gauges = gauges,
                 refresh = window.number("autorefresh"),
-                where = typeValue?.let { mapOf(TYPE_FIELD to listOf(it.toString())) }.orEmpty(),
+                where = if (typeValues.isEmpty()) emptyMap() else mapOf(TYPE_FIELD to typeValues),
                 native = spec,
                 radios = form.tabs.flatMap { tab -> tab.items.filterNotNull() }.filter { it.isRadio() }.flatMap { native.parts[it.label] ?: listOfNotNull(native.named[it.label]) }.distinct(),
                 rates = rates.values.associate { it },
