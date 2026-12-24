@@ -8,6 +8,7 @@ import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.LinkState
 import com.vasmarfas.networkhelm.model.ListEvent
 import com.vasmarfas.networkhelm.model.MenuPath
+import com.vasmarfas.networkhelm.model.NodeKind
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.SafeModeKind
 import com.vasmarfas.networkhelm.packs.PackNative
@@ -15,6 +16,7 @@ import com.vasmarfas.networkhelm.routeros.RouterOsSession
 import com.vasmarfas.networkhelm.routeros.api.ApiConnectionClosedException
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 import com.vasmarfas.networkhelm.routeros.api.ApiTrapException
+import com.vasmarfas.networkhelm.routeros.schema.PrintSchema
 import com.vasmarfas.networkhelm.session.NativeObjects
 import com.vasmarfas.networkhelm.session.NativeSide
 import com.vasmarfas.networkhelm.session.watchSettings
@@ -777,8 +779,23 @@ class ConsoleClientTest {
 
     @Test
     fun aCountOfAMenuWithoutAListIsAnUnknownParameterAsTheApiSaysIt() = runTest {
-        val client = classic { "!expected end of command (line 1 column 27)" }
+        val client = classic { command ->
+            if ("count-only" in command) "!expected end of command (line 1 column 27)" else "(eval /ip dns getvalue-name=a)"
+        }
         assertEquals("unknown parameter", assertFailsWith<ApiTrapException> { client.call(listOf("/ip/dns/print", "=count-only=")) }.message)
+    }
+
+    @Test
+    fun aCommandThatTakesPrintForItsFirstValueIsNoMenuOfSettings() = runTest {
+        val sent = mutableListOf<String>()
+        val client = classic { command ->
+            sent += command
+            if ("count-only" in command) "!expected end of command (line 1 column 25)" else "expected end of command (line 1 column 17)"
+        }
+        assertEquals("no such command", assertFailsWith<ApiTrapException> { client.call(listOf("/tool/torch/print", "=count-only=")) }.message)
+        assertEquals(listOf("/tool torch print count-only", ":put [:parse \"/tool torch get value-name=a\"]"), sent)
+        val binding = classic { command -> if ("count-only" in command) "!syntax error (line 1 column 52)" else "syntax error (line 1 column 31)" }
+        assertEquals(NodeKind.Command, PrintSchema(binding).describe(MenuPath.parse("ip/hotspot/host/make-binding")).kind)
     }
 
     @Test
@@ -1802,7 +1819,7 @@ class ConsoleClientTest {
         val settings = listOf("/ip/settings/print")
         val count = assertFailsWith<ApiTrapException> { client.call(settings + "=count-only=") }
         assertEquals("unknown parameter", count.message)
-        assertTrue(shell.history.single().startsWith(":put "))
+        assertTrue(shell.history.first().startsWith(":put "))
         assertEquals("192.0.2.1", client.call(settings).rows.single()["servers"])
         assertEquals(2, shell.history.count { "find" in it })
         assertFailsWith<ApiTrapException> { client.call(listOf("/ip/dns/set", "=servers=192.0.2.2")) }

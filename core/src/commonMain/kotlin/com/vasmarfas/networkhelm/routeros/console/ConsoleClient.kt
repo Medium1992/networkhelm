@@ -227,7 +227,13 @@ class ConsoleClient internal constructor(
             }
             answer = run(call, heavy)
         }
-        if (!answer.ok) throw trap(answer.text.ifBlank { "the console gave no answer" }.let { if (call.probe) probed(it) else it })
+        if (!answer.ok) {
+            val refusal = trap(answer.text.ifBlank { "the console gave no answer" })
+            if (!call.probe) throw refusal
+            val said = probed(refusal.message.orEmpty())
+            val command = refusal.category in 0..1 && !said.startsWith("no such") && call.fallback?.let { trap(run(it).text).category } == 0
+            throw trap(if (command) "no such command" else said)
+        }
         return result(call, answer.text)
     }
 

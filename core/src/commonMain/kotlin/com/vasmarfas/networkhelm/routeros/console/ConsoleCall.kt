@@ -154,7 +154,12 @@ internal fun classicCall(
             val command = if (call.command == "/ping") "/ping" else "/tool ping"
             ConsoleCall("$command${given()}", Reply.Ping)
         }
-        verb == "print" && named.any { it.first == "count-only" } -> ConsoleCall("$menu print count-only$select", Reply.Count, probe = true, quick = true)
+        // a command that takes print for its first value stops at count-only as a menu of settings does; :parse gives the code of a get
+        // for the menu and the refusal itself for the command, and runs neither
+        verb == "print" && named.any { it.first == "count-only" } -> {
+            val get = ConsoleCall(":put [:parse ${quoted("$menu get value-name=a", encoding)}]", Reply.Text, quick = true)
+            ConsoleCall("$menu print count-only$select", Reply.Count, get, probe = true, quick = true)
+        }
         verb == "print" -> {
             val found = "[$menu find$select]"
             val rows = if (portion == null) found else "[:pick $found ${portion.first} ${portion.last + 1}]"
