@@ -193,6 +193,34 @@ class LinuxDockerContainersTest {
     }
 
     @Test
+    fun aContainerOfAnotherImageTakesTheDefaultsOfThatImage() = runTest {
+        val old = "87deced11966e779b7967cbd3cb91973f526454a3aeeb5914eb59e069bd6c59d"
+        val inspected = INSPECT_29.replace(""""Env":["GREETING=hello",""", """"Env":["GREETING=hello","NH_VERSION=1",""")
+            .replace(""""Labels":{"nh.sample":"1"}""", """"Labels":{"nh.sample":"1","nh.version":"1"}""")
+        val command = json(inspected).getValue("Config").jsonObject.getValue("Cmd")
+        val image = """{"Id":"sha256:1","Config":{"Cmd":$command,"WorkingDir":"/","Labels":{"nh.version":"1"},""" +
+            """"Env":["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","NH_VERSION=1"]}}"""
+        suspend fun made(change: suspend (HostTable) -> Unit): JsonObject {
+            val host = host(
+                "GET /v1.56/containers/$old/json " to engineAnswer(inspected), "GET /v1.56/images/" to engineAnswer(image),
+                "POST /v1.56/images/create?" to engineStream(listOf("""{"status":"Pull complete","progressDetail":{},"id":"37bb94b0940b"}"""), "\r\n"),
+                "POST /v1.56/containers/create" to engineAnswer(CREATED_C3, "201 Created"), "POST /v1.56/containers/" to ENGINE_NO_CONTENT, "DELETE /v1.56/containers/" to ENGINE_NO_CONTENT,
+            )
+            change(table(host))
+            return body(host, "POST /v1.56/containers/create?name=nh-sample-web")
+        }
+        for (other in listOf(made { assertNotNull(it.set)(old, mapOf("image" to "alpine:edge", "recreate" to "true")) }, made { val _ = assertNotNull(it.run)("recreate", mapOf("numbers" to old)) })) {
+            assertEquals(Json.parseToJsonElement("""["GREETING=hello"]"""), other["Env"])
+            assertEquals(json("""{"nh.sample":"1"}"""), other["Labels"])
+            assertEquals(emptySet(), other.keys.intersect(setOf("Cmd", "WorkingDir")))
+        }
+        val own = made { assertNotNull(it.set)(old, mapOf("image" to "alpine:edge", "entrypoint" to "tini --", "recreate" to "true")) }
+        assertEquals(command, own["Cmd"])
+        val same = made { assertNotNull(it.set)(old, mapOf("tty" to "true", "recreate" to "true")) }
+        assertEquals(command, same["Cmd"])
+    }
+
+    @Test
     fun aContainerTheEngineDeletesOnItsStopIsNotDeletedAgainAndIsMadeAnewWhenItsReplacementDoesNotStart() = runTest {
         val old = "87deced11966e779b7967cbd3cb91973f526454a3aeeb5914eb59e069bd6c59d"
         val new = "e736fc8bafbea47449f6baca64e002291d34ea098d7626d38eb623485bd07380"

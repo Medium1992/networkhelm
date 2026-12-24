@@ -139,6 +139,7 @@ internal class DockerContainers(private val api: DockerApi) {
         val inspected = inspect(id)
         val spec = Spec.of(inspected, keepAnonymous = true)
         for (field in FIELDS) if (field.argument.name in changes) field.write(spec, changes[field.argument.name].orEmpty())
+        if (pull || spec.image != inspected.config()?.text("Image")) defaults(inspected.text("Image"))?.let(spec::without)
         if (pull) pull(spec.image, changes["registries"])
         val old = inspected.text("Name").removePrefix("/")
         val name = changes["name"]?.ifEmpty { null } ?: old
@@ -187,6 +188,14 @@ internal class DockerContainers(private val api: DockerApi) {
                 put("EndpointConfig", endpoint)
             })
         }
+    }
+
+    // an image forced away from under its container is no longer there to ask
+    private suspend fun defaults(image: String): JsonObject? = try {
+        (api.get("/images/${urlEncoded(image)}/json") as? JsonObject)?.config()
+    } catch (e: DeviceException) {
+        if (e.category != ErrorCategory.MissingItem) throw e
+        null
     }
 
     // the copy starts stopped: the ports of the host it takes are still the original's
@@ -286,6 +295,23 @@ private class Spec(config: Map<String, JsonElement>, host: Map<String, JsonEleme
     var mounts = emptyList<String>()
 
     val image get() = config.text("Image")
+
+    // the engine lists what the image gave among the settings of the container, and another image has its own to give; the command
+    // of the image goes with its entrypoint only
+    fun without(image: JsonObject) {
+        val entrypoint = config.texts("Entrypoint") == image.texts("Entrypoint")
+        for (key in FROM_IMAGE) {
+            val own = config[key]
+            val given = image[key] ?: continue
+            when {
+                key == "Cmd" && !entrypoint -> continue
+                own == given -> config.remove(key)
+                own is JsonObject && given is JsonObject -> config[key] = JsonObject(own.filter { (name, value) -> given[name] != value })
+            }
+        }
+        visible = visible - image.texts("Env").toSet()
+        hidden = hidden - image.texts("Env").toSet()
+    }
 
     fun json(): JsonObject = JsonObject(buildMap {
         putAll(config)
@@ -658,6 +684,8 @@ private fun hostSize(name: String, key: String) = Field(Argument(name, ValueType
 private fun healthTime(name: String, key: String) = Field(Argument(name, ValueType.Text(), optional = true), { it.config()?.inner("Healthcheck")?.long(key)?.takeIf { n -> n > 0 }?.let(::interval).orEmpty() }) { spec, value ->
     spec.config.within("Healthcheck") { place(key, value.ifEmpty { null }?.let { JsonPrimitive(nanoseconds(it)) }) }
 }
+
+private val FROM_IMAGE = listOf("Env", "Cmd", "Entrypoint", "WorkingDir", "User", "Labels", "StopSignal", "Healthcheck", "Shell")
 
 private val MOUNT_KEYS = setOf("type", "source", "src", "target", "destination", "dst", "readonly", "ro", "bind-propagation", "tmpfs-size", "tmpfs-mode")
 

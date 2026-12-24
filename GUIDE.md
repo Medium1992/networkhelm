@@ -987,6 +987,7 @@ The form of a container is split into tabs by the keys of `docker run`: General,
 
 - CPU, memory, pids and the restart policy change on the fly (`docker update`). A new name is a rename.
 - Any other change recreates the container, and only with the Recreate field ticked. The old container is renamed, the new one is created and started, and only then the old one is removed. If a step fails, the new one is removed, and the old one gets its name back and starts again.
+- With another image, by Recreate with Pulled Image too, the variables, the command and the labels the old image gave the container give way to those of the new one. What was set by hand stays.
 
 Variables whose name has pass, secret, token, key, credential, private or auth in it go into the Secret Variables field. Their values are not read back, an empty value keeps the old one, and on the "Inspect" tab they are masked. With "Hide passwords and keys" on, each line of the field is shown as dots with an eye, like a password, and the change log also has dots instead of values.
 
