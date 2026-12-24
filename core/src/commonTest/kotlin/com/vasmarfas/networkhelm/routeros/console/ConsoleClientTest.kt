@@ -627,6 +627,26 @@ class ConsoleClientTest {
     private fun classic(handler: suspend (String) -> String) = ConsoleClient(1, Dialect.Classic) { FakeConsole(handler = handler).also { consoles += it } }
 
     @Test
+    fun anActionRunsOnRouterOs6AndAToolIsReadWhereItGivesItsRows() = runTest {
+        val sent = mutableListOf<String>()
+        val client = classic { line ->
+            sent += line
+            when {
+                "/interface ethernet monitor" in line -> "\u0001name\u0002str\u0002ether1\n\u0001status\u0002str\u0002link-ok\n\u0003"
+                "/tool profile" in line -> "\u0001name\u0002str\u0002total\n\u0001usage\u0002num\u000225\n\u0003"
+                "as-value" in line -> "!expected end of command (line 1 column {as-value})"
+                else -> ""
+            }
+        }
+        assertEquals(emptyMap(), client.call(listOf("/undo")).done)
+        assertEquals(listOf(tableLine("/undo as-value"), ":put [/undo]"), sent)
+        assertEquals(listOf(mapOf("name" to "ether1", "status" to "link-ok")), client.call(listOf("/interface/ethernet/monitor", "=numbers=ether1", "=once=")).rows)
+        assertEquals(mapOf("name" to "total", "usage" to "2.5", ".section" to "0"), client.command(listOf("/tool/profile")).first().attributes)
+        val refused = assertFailsWith<ApiTrapException> { client.call(listOf("/tool/torch", "=interface=ether1", "=duration=2")) }
+        assertEquals("torch is not available over the console of RouterOS 6", refused.message)
+    }
+
+    @Test
     fun aNumberThatStandsForAWordAndThePartsOfASecondAreReadOnRouterOs6Too() = runTest {
         fun row(vararg fields: String) = fields.joinToString("\n") { "\u0001" + it.replace("|", "\u0002") } + "\n\u0003"
         val client = classic { command ->

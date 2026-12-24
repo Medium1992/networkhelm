@@ -3,8 +3,13 @@ package com.vasmarfas.networkhelm.routeros.console
 import com.vasmarfas.networkhelm.model.duration
 import com.vasmarfas.networkhelm.routeros.api.routerTime
 
-internal fun recordLine(source: String) =
-    ":foreach k,v in=[$source] do={:put (\"\\01\".\$k.\"\\02\".[:typeof \$v].\"\\02\".[:tostr \$v])};:put \"\\03\""
+private const val PRINTED = "do={:put (\"\\01\".\$k.\"\\02\".[:typeof \$v].\"\\02\".[:tostr \$v])};:put \"\\03\""
+
+internal fun recordLine(source: String) = ":foreach k,v in=[$source] $PRINTED"
+
+// a tool gives a list of rows, a monitor of one interface its fields alone
+internal fun tableLine(source: String) =
+    ":local a [$source];:if ([:typeof (\$a->0)]!=\"array\") do={:set a {\$a}};:foreach r in=\$a do={:foreach k,v in=\$r $PRINTED}"
 
 private const val PROPERTY = '\u0001'
 private const val TYPE = '\u0002'
@@ -63,7 +68,7 @@ internal fun records(text: String): Records {
             }
             line == END -> {
                 close()
-                rows += row
+                if (row.isNotEmpty()) rows += row
                 row = LinkedHashMap()
             }
             name != null -> value.append('\n').append(line)

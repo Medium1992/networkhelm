@@ -23,7 +23,7 @@ internal class ConsoleCall(
     val shared: Boolean = false,
 )
 
-internal const val AS_VALUE = "bad parameter as-value"
+internal const val AS_VALUE = "as-value"
 private const val DETAIL = "detail"
 private const val SENSITIVE = "show-sensitive"
 private const val STATS_DETAIL = "stats-detail"
@@ -45,7 +45,8 @@ private val FLAGS = setOf(
     "hide-sensitive", "show-sensitive", "show-hidden",
 )
 private val CHANGES = setOf("set", "remove", "enable", "disable", "move", "comment")
-private val READS = setOf("print", "export", "get", "find", "inspect", "ping", "traceroute", "monitor", "monitor-traffic", "torch", "scan", "profile")
+private val TOOLS = setOf("traceroute", "monitor", "torch", "scan", "profile")
+private val READS = TOOLS + setOf("print", "export", "get", "find", "inspect", "ping", "monitor-traffic")
 private const val ROWS = "options=json.no-string-conversion"
 
 // the menus whose times have parts of a second, which :serialize cuts: the 100ms of a bond came as 00:00:00
@@ -172,9 +173,17 @@ internal fun classicCall(
             val row = recordLine("$menu monitor-traffic \$n once as-value")
             ConsoleCall(":foreach n in={${names.joinToString(";") { quoted(it, encoding) }}} do={$row}", Reply.Records)
         }
-        else -> throw ApiTrapException(0, "$verb is not available over the console of RouterOS 6")
+        verb in READS && verb !in TOOLS -> throw unavailable(verb)
+        // RouterOS 7 gives the rows of a tool as-value and 6 only the fields of a monitor; most actions have nothing to give and refuse the word
+        else -> {
+            val asked = (if (menu == "/") "/" else "$menu ") + verb + call.numbers + given()
+            val changes = verb !in TOOLS
+            ConsoleCall(tableLine("$asked $AS_VALUE"), Reply.Records, ConsoleCall(":put [$asked]", Reply.Text, changes = true).takeIf { changes }, changes)
+        }
     }
 }
+
+internal fun unavailable(verb: String) = ApiTrapException(0, "$verb is not available over the console of RouterOS 6")
 
 private class Words(words: List<String>, encoding: ApiEncoding) {
     val command = words.first()

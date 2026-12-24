@@ -222,7 +222,7 @@ class ConsoleClient internal constructor(
                     refused.update { it + (menu to it[menu].orEmpty() + word) }
                     translate(words, portion)
                 }
-                last.startsWith(AS_VALUE) -> call.fallback ?: break
+                stopped == AS_VALUE -> call.fallback ?: if (dialect == Dialect.Classic) throw unavailable(words.first().substringAfterLast('/')) else break
                 else -> break
             }
             answer = run(call, heavy)

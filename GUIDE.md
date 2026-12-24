@@ -231,7 +231,7 @@ The services are listed in WinBox and in the console: `/ip service print`. Any o
 
 | Way | Port | Notes |
 | --- | --- | --- |
-| TCP 8291 (the WinBox port) | 8291 | the whole interface works through it, API, REST and SSH are not needed. The program picks it first if the port answers. The login over it does not work on RouterOS 6.42, pick the API there |
+| TCP 8291 (the WinBox port) | 8291 | the whole interface works through it, API, REST and SSH are not needed. The program picks it first if the port answers. The login over it does not work on RouterOS 6.42, pick the API there. Torch, Profile and Traceroute of RouterOS 6 need the API too |
 | API-SSL | 8729 | encrypted. It needs a certificate: without one RouterOS answers with anonymous TLS, which the program does not use |
 | API | 8728 | not encrypted |
 | REST over HTTPS and HTTP | 443 and 80 | RouterOS 7.1 and later only, the `www-ssl` and `www` services |
