@@ -929,7 +929,7 @@ Xray 26 из выпуска проверен на Debian 12 и Ubuntu 24.04: ч�
 
 System Proxy пишет один адрес прокси с логином в несколько мест:
 
-- `/etc/environment`, его читают и pacman, и apk.
+- `/etc/environment`, его получает каждый новый вход, оттуда берёт прокси и pacman. На Alpine это `/etc/profile.d/networkhelm-proxy.sh`, для нового входа в терминале и apk в нём.
 - свой файл apt.
 - `dnf.conf`.
 - `/etc/sysconfig/proxy` для zypper.

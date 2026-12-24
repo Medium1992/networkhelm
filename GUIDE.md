@@ -929,7 +929,7 @@ Xray 26 from the release was tested on Debian 12 and Ubuntu 24.04: the requests 
 
 System Proxy writes one proxy address with a login into several places:
 
-- `/etc/environment`, both pacman and apk read it.
+- `/etc/environment`, which each new login gets and pacman takes the proxy from. On Alpine it is `/etc/profile.d/networkhelm-proxy.sh`, for a new login in a terminal and apk in it.
 - its own apt file.
 - `dnf.conf`.
 - `/etc/sysconfig/proxy` for zypper.

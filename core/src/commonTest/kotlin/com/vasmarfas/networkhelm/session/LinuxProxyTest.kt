@@ -148,6 +148,21 @@ class LinuxProxyTest {
         assertTrue(host.sent.none { "rd%3Atest" in it || "rd:test" in it }, "${host.sent}")
     }
 
+    // OpenSSH and login of Alpine 3.25 know no PAM, and a login got none of the variables of /etc/environment
+    @Test
+    fun aLoginOfAlpineTakesTheProxyFromAScriptOfItsProfile() = runTest {
+        val read = "--nh-proxy-environment--\nexport http_proxy=\"http://proxy.example.net:3128\"\nexport HTTP_PROXY=\"http://proxy.example.net:3128\"\n\n--nh-proxy-apt--\n"
+        val host = host("for t in" to ok("rc-service\napk\n"), "m() {" to ok(read), "rm -f /etc/profile.d" to ok())
+        val session = SshHostSession(host, device, linux = true)
+        assertEquals(listOf("http://proxy.example.net:3128", "true"), listOf("http-proxy", "environment").map { session.rows("proxy/system").single()[it] })
+        session.set(system, "system", mapOf("no-proxy" to "localhost"))
+        assertTrue(host.ran.none { "/etc/environment" in it } && host.ran.any { "/etc/profile.d/networkhelm-proxy.sh" in it }, "${host.ran}")
+        val address = "http://proxy.example.net:3128"
+        assertEquals("export http_proxy=\"$address\"\nexport HTTP_PROXY=\"$address\"\nexport no_proxy=\"localhost\"\nexport NO_PROXY=\"localhost\"\n", host.given.single())
+        session.set(system, "system", mapOf("environment" to "no"))
+        assertEquals("rm -f /etc/profile.d/networkhelm-proxy.sh", host.ran.last())
+    }
+
     @Test
     fun aLoginInsideTheAddressIsRefusedAndAProgramTheHostLacksIsNamed() = runTest {
         val session = SshHostSession(host(), device, linux = true)
