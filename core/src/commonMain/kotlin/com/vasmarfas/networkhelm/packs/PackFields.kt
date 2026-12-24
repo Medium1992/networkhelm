@@ -54,8 +54,10 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
     override suspend fun outline(path: MenuPath): MenuSchema = shaped(delegate.outline(path), path, offer = false)
 
     private suspend fun shaped(schema: MenuSchema, path: MenuPath, offer: Boolean): MenuSchema {
-        val fixed = readonly[path].orEmpty()
-        val own = editable[path].orEmpty()
+        // the form of a command holds what it is given, and its rows tell some of it back under the same names, as address of a traceroute
+        val asked = if (schema.kind == NodeKind.Command) fields[path].orEmpty() else emptySet()
+        val fixed = readonly[path].orEmpty() - asked
+        val own = editable[path].orEmpty() + asked
         val common = if (schema.kind == NodeKind.List && path in packed && path !in filled) listArguments else emptyMap()
         val given = types[path].orEmpty().mapValues { (name, type) -> Argument(name, type) }
         val typed = (common + knownArguments(path) + given).mapValues { (name, argument) -> if (argument.readOnly && name in own) argument.copy(readOnly = false) else argument }

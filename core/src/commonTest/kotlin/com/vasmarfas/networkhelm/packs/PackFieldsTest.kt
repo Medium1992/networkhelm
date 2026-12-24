@@ -126,6 +126,17 @@ class PackFieldsTest {
     }
 
     @Test
+    fun aCommandTakesWhatItsFormHolds() = runTest {
+        val router = object : DeviceSession by PrintedSession("7.16.2") {
+            override suspend fun describe(path: MenuPath) = MenuSchema(path, NodeKind.Command, emptyList(), emptyList(), emptyList())
+        }
+        val session = PackFieldsSession(router, bundledPacks().values)
+        val asked = mapOf("tool/traceroute" to "address", "tool/torch" to "src-address", "tool/sniffer/quick" to "interface", "tool/profile" to "cpu")
+        for ((path, name) in asked) assertEquals(false, session.describe(MenuPath.parse(path)).argument(name)?.readOnly, "$path $name")
+        assertNull(session.describe(MenuPath.parse("tool/traceroute")).argument("loss"))
+    }
+
+    @Test
     fun anEnumerationOfTik4netComesWithItsValues() = runTest {
         val filter = PackFieldsSession(PrintedSession(), emptyList()).describe(MenuPath.parse("ip/firewall/filter"))
         val state = assertNotNull(filter.argument("connection-state"))
