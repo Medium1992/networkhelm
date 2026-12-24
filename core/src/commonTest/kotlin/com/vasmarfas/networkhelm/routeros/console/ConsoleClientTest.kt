@@ -649,6 +649,15 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun theFiguresOfATraceAreThoseOfTheApi() = runTest {
+        val table = """[{".id":"*1","address":["192.0.2.1"],"avg":26,"best":26,"last":26,"loss":0,"sent":1,"status":"","std-dev":0,"worst":26},""" +
+            """{".id":"*2","address":[],"last":4294967295,"loss":1000,"sent":1,"status":""}]"""
+        val hops = client { table }.command(listOf("/tool/traceroute", "=address=192.0.2.1", "=count=1")).toList().map { it.attributes }
+        assertEquals(listOf("192.0.2.1", "2.6", "0"), listOf("address", "last", "loss").map { hops[0][it] })
+        assertEquals(listOf("", "timeout", "100"), listOf("address", "last", "loss").map { hops[1][it] })
+    }
+
+    @Test
     fun aNumberThatStandsForAWordAndThePartsOfASecondAreReadOnRouterOs6Too() = runTest {
         fun row(vararg fields: String) = fields.joinToString("\n") { "\u0001" + it.replace("|", "\u0002") } + "\n\u0003"
         val client = classic { command ->
@@ -984,7 +993,7 @@ class ConsoleClientTest {
     fun listenIsRefusedSoTheDriverPollsAndAClosedClientRefusesEverything() = runTest {
         val client = client { "[]" }
         assertFailsWith<ApiTrapException> { client.command(listOf("/ip/address/listen")).toList() }
-        assertEquals(emptyList(), client.command(listOf("/tool/traceroute", "=address=127.0.0.1")).toList())
+        assertEquals(emptyList(), client.command(listOf("/tool/traceroute", "=address=127.0.0.1", "=count=1")).toList())
         client.call(listOf("/ip/address/print"))
         client.close()
         assertTrue(consoles.all { it.closed })

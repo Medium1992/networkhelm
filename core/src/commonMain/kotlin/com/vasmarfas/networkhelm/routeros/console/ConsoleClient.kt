@@ -48,7 +48,6 @@ import kotlin.random.Random
 private val BOOLEAN = Regex("invalid value of (\\S+), must be either yes or no")
 private val REFUSAL = Regex("^bad (?:parameter|command name) (\\S+)")
 private const val UNKNOWN_FIELD = "input does not match any value of value-name"
-private const val PROFILE = "/tool/profile"
 internal const val LINE_LIMIT = 16_000
 
 // RouterOS 6 redraws the line after every key, so a line of n characters costs about n squared
@@ -64,6 +63,14 @@ private val SCALES = mapOf(
     "/routing/stats/memory" to mapOf("object-size" to 1_000, "page-slack" to 1_000),
     "/tool/netwatch" to mapOf("loss-percent" to 10),
 )
+
+// the figures of a command that the console writes as whole numbers under a scale and the API as decimal ones
+private val FIGURES = mapOf(
+    "/tool/profile" to mapOf("usage" to 10),
+    "/tool/sniffer/quick" to mapOf("time" to 1_000_000),
+    "/tool/traceroute" to listOf("last", "avg", "best", "worst", "std-dev", "loss").associateWith { 10 },
+)
+private const val NO_ANSWER = "4294967295"
 
 // every console is a login of its own, and a server of RADIUS may count them against the sessions it allows an account
 const val CONSOLES = 4
@@ -249,14 +256,13 @@ class ConsoleClient internal constructor(
     override fun command(words: List<String>, sent: CompletableDeferred<Unit>?): Flow<ApiReply> = flow {
         if (words.first().endsWith("/listen")) throw ApiTrapException(null, "listen is not available over the console")
         sent?.complete(Unit)
-        val stream = rounds(words) { asked -> call(asked).rows.map { row -> if (words.first() == PROFILE) percents(row) else row } }
+        val stream = rounds(words) { asked -> call(asked).rows.map { figures(words.first(), it) } }
         if (stream == null) call(words).rows.forEach { emit(ApiReply("!re", it, null)) } else emitAll(stream)
     }
 
-    // the console writes the usage of profile in tenths of a percent, the API in percents
-    private fun percents(row: Map<String, String>): Map<String, String> {
-        val tenths = row["usage"]?.toIntOrNull() ?: return row
-        return row + ("usage" to if (tenths % 10 == 0) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}")
+    private fun figures(command: String, row: Map<String, String>): Map<String, String> {
+        val scales = FIGURES[command] ?: return row
+        return row.mapValues { (name, value) -> scales[name]?.let { if (value == NO_ANSWER) "timeout" else unscaled(value, it) } ?: value }
     }
 
     // a watch outlives a lost console, as it does a lost connection of the API
