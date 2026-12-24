@@ -343,6 +343,32 @@ class FilesWindowTest {
     }
 
     @Test
+    fun aFileDownloadedAfterItIsSavedIsTheSavedOne() = runDesktopComposeUiTest(1100, 700) {
+        Locale.setDefault(Locale.ENGLISH)
+        val kept = mutableListOf<String>()
+        val exchange = object : FileExchange {
+            override suspend fun pick() = emptyList<LocalFile>()
+            override suspend fun save(name: String, bytes: ByteArray) = kept.add("$name: ${bytes.decodeToString()}")
+        }
+        val router = FakeRouter(mapOf("file" to files), ssh = Ssh(Sftp()), fileTexts = mapOf("*1" to "contents of /rc.local"))
+        val storage = MemoryStorage()
+        val tab = RouterTab(router, "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        setContent { NetworkHelmTheme(dark = true) { CompositionLocalProvider(LocalFileExchange provides exchange) { MainScreen(tab, onDisconnect = {}) } } }
+        tab.open(MenuEntry("Files", "file"))
+        waitUntil(timeoutMillis = 5_000) { shown("rc.local") }
+        onNodeWithText("rc.local").performMouseInput { doubleClick() }
+        waitUntil(timeoutMillis = 5_000) { shown("contents of /rc.local") }
+        onNodeWithTag("editor-text").performTextInput("rd-test ")
+        onNodeWithTag("file-download").performClick()
+        waitUntil(timeoutMillis = 5_000) { kept.isNotEmpty() }
+        onNodeWithTag("file-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { shown("Saved") }
+        onNodeWithTag("file-download").performClick()
+        waitUntil(timeoutMillis = 5_000) { kept.size == 2 }
+        assertEquals(listOf("rc.local: contents of /rc.local", "rc.local: rd-test contents of /rc.local"), kept)
+    }
+
+    @Test
     fun aSmallTextIsEditedAndSavedWithSshOff() = runDesktopComposeUiTest(1100, 700) {
         val sftp = Sftp()
         val router = FakeRouter(mapOf("file" to files), ssh = Ssh(sftp, SshReach.Off), fileTexts = mapOf("*1" to "contents of /rc.local"))
