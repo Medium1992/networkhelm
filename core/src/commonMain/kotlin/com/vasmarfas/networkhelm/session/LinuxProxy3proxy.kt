@@ -51,7 +51,8 @@ internal class LinuxProxy3proxy(private val root: Root, private val tools: suspe
         val lines = text.access()
         val number = lineNumbers(lines.size, listOf(id.orEmpty())).single()
         val old = lines[number - 1]
-        text.replace(lines.mapIndexed { index, line -> if (index == number - 1) accessLine(changes["directive"] ?: old.directive, changes["arguments"] ?: old.arguments) else line })
+        val arguments = changes["arguments"]?.let { given -> old.password?.let { given.replace(MASK, it) } ?: given } ?: old.arguments
+        text.replace(lines.mapIndexed { index, line -> if (index == number - 1) accessLine(changes["directive"] ?: old.directive, arguments) else line })
     }
 
     private suspend fun removeLines(ids: List<String>) = edit { text ->
@@ -106,9 +107,11 @@ internal class LinuxProxy3proxy(private val root: Root, private val tools: suspe
     }
 }
 
-// a line of the list of access: a directive with its arguments as written
+// a line of the list of access: a directive with its arguments as written. A parent with a login has its password last, shown as a mask
 internal class ThreeLine(val directive: String, val arguments: String) {
-    fun row() = linkedMapOf("directive" to directive, "arguments" to arguments)
+    val password = arguments.split(BLANKS).takeIf { directive == "parent" && it.size == 6 }?.last()
+
+    fun row() = linkedMapOf("directive" to directive, "arguments" to if (password == null) arguments else arguments.removeSuffix(password) + MASK)
 
     fun text() = listOf(directive, arguments).filter { it.isNotEmpty() }.joinToString(" ")
 }
@@ -204,9 +207,11 @@ private fun threeSetting(field: String, value: String) = value.none { it == '\n'
 
 private fun accessLine(directive: String, arguments: String): ThreeLine {
     if (!DIRECTIVE.matches(directive) || directive == "users") throw DeviceException(ErrorCategory.ArgumentValue, "directive: $directive is not a value it takes")
-    if (arguments.any { it == '\n' || it == '\r' || it == '#' }) throw DeviceException(ErrorCategory.ArgumentValue, "arguments: $arguments is not a value it takes")
+    if (arguments.any { it == '\n' || it == '\r' || it == '#' } || MASK in arguments) throw DeviceException(ErrorCategory.ArgumentValue, "arguments: $arguments is not a value it takes")
     return ThreeLine(directive, arguments.trim())
 }
+
+private const val MASK = "(hidden)"
 
 private val BLANKS = Regex("\\s+")
 private val DIRECTIVE = Regex("[a-z][a-z0-9]*")

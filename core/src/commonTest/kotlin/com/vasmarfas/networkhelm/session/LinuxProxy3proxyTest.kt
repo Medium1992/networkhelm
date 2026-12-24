@@ -103,4 +103,24 @@ class LinuxProxy3proxyTest {
         val lines = host.given.single().lines()
         assertEquals(listOf("rotate 30", "external 0.0.0.0", "auth iponly", "internal 127.0.0.1"), lines.subList(lines.indexOf("rotate 30"), lines.indexOf("rotate 30") + 4))
     }
+
+    // the read masks the password of a parent, so the text of its line comes back from the window with the mask
+    @Test
+    fun aParentKeepsItsPasswordWhenItsLineChanges() = runTest {
+        fun conf(password: String) = "auth strong\nallow *\nparent 1000 socks5 192.0.2.7 1080 rd $password\nproxy\n"
+        val host = host(
+            "active", "c=\nfor f in" to ok("--nh-3proxy-- active enabled /etc/3proxy.cfg\n--nh-3proxy-conf--\n${conf("(hidden)")}"),
+            "cat '/etc/3proxy.cfg'" to ok(conf("rd-test-parent")),
+        )
+        val session = SshHostSession(host, device, linux = true)
+        val access = MenuPath.parse("proxy/3proxy/access")
+        val parent = session.rows("proxy/3proxy/access").single { it["directive"] == "parent" }
+        assertEquals("1000 socks5 192.0.2.7 1080 rd (hidden)", parent["arguments"])
+        session.set(access, parent.id, mapOf("arguments" to "1000 socks5 192.0.2.8 1080 rd (hidden)"))
+        assertEquals("parent 1000 socks5 192.0.2.8 1080 rd rd-test-parent", host.given.last().lines().single { it.startsWith("parent") })
+        session.set(access, parent.id, mapOf("arguments" to "1000 socks5 192.0.2.7 1080 rd rd-test-new"))
+        assertEquals("parent 1000 socks5 192.0.2.7 1080 rd rd-test-new", host.given.last().lines().single { it.startsWith("parent") })
+        val error = assertFailsWith<DeviceException> { session.add(access, mapOf("directive" to "parent", "arguments" to "1000 socks5 192.0.2.8 1080 rd (hidden)")) }
+        assertEquals("arguments: 1000 socks5 192.0.2.8 1080 rd (hidden) is not a value it takes", error.message)
+    }
 }
