@@ -582,17 +582,23 @@ internal fun ipsecNat(name: String, pools: List<String>, iptables: Boolean): Pai
 
 private fun hookFile(unit: String, name: String) = "/etc/systemd/system/$unit.d/$NAT_MARK-ipsec-$name.conf"
 
-// the rules of NAT for the networks of the clients of a server whose devices come and go, past those devices, which the addition to its
-// unit puts in where no firewall keeps them; a port of UDP sealed takes only what came through IPsec
+// the rules of NAT for the networks of the clients of a server whose devices come and go, which the addition to its unit puts in where
+// no firewall keeps them. They go by those networks too, as the uplink of the host may be a device of the same name, ppp0 of PPPoE; a port
+// of UDP sealed takes only what came through IPsec
 internal fun deviceNat(name: String, networks: List<String>, device: String, iptables: Boolean, sealed: String? = null): Pair<String, String> {
     if (iptables) {
-        val (up, down) = natHooks(networks, iptables = true).toList().map { it.substringBefore(" # ").replace("%i", "$device+") }
-        val seal = sealed?.let { "INPUT -p udp --dport $it -m policy --dir in --pol none -j DROP" }
-        return up + seal?.let { "; iptables -w -I $it" }.orEmpty() to down + seal?.let { "; iptables -w -D $it" }.orEmpty()
+        val rules = networks.flatMap { network ->
+            val tool = if (':' in network) "ip6tables" else "iptables"
+            listOf(
+                "$tool -w -t nat -A POSTROUTING -s $network ! -d $network -j MASQUERADE", "$tool -w -I FORWARD -i $device+ -s $network -j ACCEPT",
+                "$tool -w -I FORWARD -o $device+ -d $network -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+            )
+        } + listOfNotNull(sealed?.let { "iptables -w -I INPUT -p udp --dport $it -m policy --dir in --pol none -j DROP" })
+        return rules.joinToString("; ") to rules.joinToString("; ") { it.replace(" -A ", " -D ").replace(" -I ", " -D ") }
     }
     val table = "inet $NAT_MARK-$name"
     val rules = listOf("nft add table $table", "nft add chain $table nat '{ type nat hook postrouting priority 100; }'") +
-        networks.map { "nft add rule $table nat ${if (':' in it) "ip6" else "ip"} saddr $it oifname != '$device*' masquerade" } +
+        networks.map { network -> (if (':' in network) "ip6" else "ip").let { "nft add rule $table nat $it saddr $network $it daddr != $network masquerade" } } +
         listOfNotNull(sealed?.let { "nft add chain $table input '{ type filter hook input priority 0; }'; nft add rule $table input udp dport $it meta ipsec missing drop" })
     return rules.joinToString("; ") to "nft delete table $table"
 }

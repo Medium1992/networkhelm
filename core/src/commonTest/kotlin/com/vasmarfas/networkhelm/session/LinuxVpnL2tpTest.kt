@@ -173,7 +173,7 @@ class LinuxVpnL2tpTest {
         val (up, down) = deviceNat("l2tp", listOf("10.8.0.0/24"), "ppp", iptables = false, sealed = "1701")
         assertEquals(
             "nft add table inet networkhelm-nat-l2tp; nft add chain inet networkhelm-nat-l2tp nat '{ type nat hook postrouting priority 100; }'; " +
-                "nft add rule inet networkhelm-nat-l2tp nat ip saddr 10.8.0.0/24 oifname != 'ppp*' masquerade; " +
+                "nft add rule inet networkhelm-nat-l2tp nat ip saddr 10.8.0.0/24 ip daddr != 10.8.0.0/24 masquerade; " +
                 "nft add chain inet networkhelm-nat-l2tp input '{ type filter hook input priority 0; }'; nft add rule inet networkhelm-nat-l2tp input udp dport 1701 meta ipsec missing drop",
             up,
         )
@@ -196,8 +196,9 @@ class LinuxVpnL2tpTest {
         assertTrue(host.sent.none { "rd-test-first" in it || "rdTestMade" in it }, "the password and the key are on no command line")
 
         assertEquals(
-            "iptables -w -t nat -A POSTROUTING -s 10.8.0.0/24 ! -o ppp+ -j MASQUERADE; iptables -w -I FORWARD -i ppp+ -j ACCEPT; " +
-                "iptables -w -I FORWARD -o ppp+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; iptables -w -I INPUT -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
+            "iptables -w -t nat -A POSTROUTING -s 10.8.0.0/24 ! -d 10.8.0.0/24 -j MASQUERADE; iptables -w -I FORWARD -i ppp+ -s 10.8.0.0/24 -j ACCEPT; " +
+                "iptables -w -I FORWARD -o ppp+ -d 10.8.0.0/24 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; " +
+                "iptables -w -I INPUT -p udp --dport 1701 -m policy --dir in --pol none -j DROP",
             deviceNat("l2tp", listOf("10.8.0.0/24"), "ppp", iptables = true, sealed = "1701").first,
         )
     }
