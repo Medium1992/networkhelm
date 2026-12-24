@@ -57,6 +57,8 @@ private const val ADD = 0xFE0005L
 private const val REMOVE = 0xFE0006L
 private const val MOVE = 0xFE0007L
 private const val BEFORE = 0xFE0005
+// the first number of every handler of the routing process: OSPF, BGP, the tables and the rules
+private const val ROUTING = 44L
 private const val PAGES = 2_000
 // the numbers a router gives the reads it keeps for a source
 private val KEPT_READS = 0xFFFFF001L..0xFFFFFFFCL
@@ -427,9 +429,11 @@ class NativeObjectModel(
         val fields = values.flatMap { (name, text) -> typed(spec, name, text) }
         if (fields.isEmpty()) return
         // a field with a flag of presence is taken off by the flag alone
-        val off = values.filterValues { it == null }.keys.mapNotNull { name -> spec.fields.firstOrNull { it.name == name }?.takeIf { it.flag == null } }
-            .flatMap(::cleared).map { (key, value) -> (M2Message.typeOf(value).toLong() shl 24) or key.toLong() }
-        val all = if (off.isEmpty()) fields else fields + (M2Key.Unset to M2Value.U32s(off.toLongArray()))
+        val empty = values.filterValues { it == null }.keys.mapNotNull { name -> spec.fields.firstOrNull { it.name == name }?.takeIf { it.flag == null } }.flatMap(::cleared)
+        val off = empty.map { (key, value) -> (M2Message.typeOf(value).toLong() shl 24) or key.toLong() }
+        // the process of routing would keep an empty value as a value, a hold time of infinity for one, and takes off what only the list names
+        val sent = if (spec.handler.first() == ROUTING) fields.filter { (key) -> empty.none { it.first == key } } else fields
+        val all = if (off.isEmpty()) fields else sent + (M2Key.Unset to M2Value.U32s(off.toLongArray()))
         if (spec.single) write(spec.handler, SET_SINGLETON, all) else write(spec.handler, SET_RECORD, listOf(ELEMENT_ID to idOf(id)) + all)
     }
 

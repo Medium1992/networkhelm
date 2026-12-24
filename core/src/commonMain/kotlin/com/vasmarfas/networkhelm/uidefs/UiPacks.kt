@@ -658,7 +658,7 @@ private fun natives(window: UiNode, fields: List<Pair<UiTab?, UiField>>, taken: 
         val identity = window.kind == "map" && window.flag("nonaddable") && field.node.text("id")?.drop(1)?.toIntOrNull(16) == ELEMENT_ID
         val native = nativeField(field, name, handled, inside = field.node in groupedTuples, editable = editable && !field.readonly && !identity) ?: return null
         used += name
-        read[field.label] = native
+        read[field.label] = if (field.node.kind == "opt" && native.flag == null) native.byKey() else native
         return name
     }
     for ((_, field) in fields) {

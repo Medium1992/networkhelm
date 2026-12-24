@@ -90,6 +90,16 @@ class NativeObjectWriteTest {
     }
 
     @Test
+    fun theProcessOfRoutingIsToldOnlyTheKeysOfTheValuesTakenOff() = session { model, writer ->
+        val hold = PackNativeField("hold-time", 0x2C3009, "interval", letter = "u", writable = true, optional = true, keyed = true)
+        val templates = PackNative(listOf(44, 32), listOf(PackNativeField("name", 0x10, "string", letter = "s", writable = true), hold), edit = true)
+        model.change(templates, "*2", mapOf("name" to "rd-test", "hold-time" to null))
+        val asked = writer.asked.single()
+        assertEquals(listOf(0xFE0001 to M2Value.U32(2), 0x10 to M2Value.Text("rd-test")), asked.fieldsAfterTheHead())
+        assertEquals(listOf(0x082C3009L), asked.numbers(M2Key.Unset))
+    }
+
+    @Test
     fun aButtonOfAWindowIsPressedWithACommandOfOneByteAndTheIdOfItsElement() = session { model, writer ->
         model.act(scripts, 7, "*A")
         model.act(clock, 9, null)

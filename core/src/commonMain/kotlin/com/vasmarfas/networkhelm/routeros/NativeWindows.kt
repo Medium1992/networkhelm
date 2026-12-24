@@ -797,7 +797,7 @@ internal class NativeWindows(
 
     private fun normalized(spec: PackNative, items: List<Item>): List<Item> {
         // a number the router may leave unset it sends as 0 and a group it sends as off, which WinBox shows as unset with its plus button, as ARP Timeout of an ethernet
-        val zeros = spec.fields.filter { it.optional && it.flag == null && it.kind in zeroKinds }.map { it.name }.toSet()
+        val zeros = spec.fields.filter { it.optional && !it.keyed && it.flag == null && it.kind in zeroKinds }.map { it.name }.toSet()
         val rows = if (spec.filter.isEmpty()) items else items.filter { row ->
             spec.filter.all { (name, values) -> PackCondition.matches(values, row[name].orEmpty()) }
         }

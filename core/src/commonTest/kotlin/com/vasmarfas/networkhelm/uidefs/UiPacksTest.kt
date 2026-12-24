@@ -993,6 +993,19 @@ class UiPacksTest {
     }
 
     @Test
+    fun aFieldSetByItsKeyAloneStartsUnsetAndNotWithTheFirstNameOfItsList() = runTest {
+        val source = "[{name:'OSPF',c:[{name:'Instance',title:'Instances',type:'map',path:[44,109],c:[{name:'Name',type:'string',id:'sfe0010'}," +
+            "{name:'Version',type:'enm',id:'u1',def:2,values:{type:'static',map:{2:'2',3:'3'}}}," +
+            "{name:'Originate Default',type:'opt',c:[{type:'enm',id:'u2',values:{type:'static',map:['always','if installed','never']}}]}," +
+            "{name:'Protocol',type:'opt',id:'b3',c:[{type:'number',id:'u4'}]}]}]}]"
+        val fields = assertNotNull(uiWindowPacks(entries(source), null).single().paths.values.single().native).fields.associateBy { it.name }
+        assertEquals("2", fields.getValue("version").default)
+        val originate = fields.getValue("originate-default")
+        assertEquals(listOf(true, true, null), listOf(originate.optional, originate.keyed, originate.default))
+        assertFalse(fields.getValue("protocol").keyed)
+    }
+
+    @Test
     fun containerDevicesUseTheHiddenHardwareNameAndKeepAnUnknownDeviceId() = runTest {
         val container = "{name:'Container',c:[{name:'Container',title:'Container',type:'map',path:[146,1],c:[" +
             "{name:'Envlists',type:'string',id:'s1',width:100},{name:'Devices',type:'multi',id:'M4e',width:100,c:[" +

@@ -227,10 +227,16 @@ class PackNativeField(
     val choices: PackNativeRef? = null,
     // a password or a secret, a string the form hides
     val secret: Boolean = false,
+    // the record holds the key only while the value is set, so zero is a value too: Cost of an area range of OSPF
+    val keyed: Boolean = false,
 ) {
     // the field stands in a form while one of these sets of other fields hold the values it names
     fun dependingOn(depends: List<Map<String, String>>) =
-        PackNativeField(name, key, kind, names, scale, postfix, refers, letter, flag, pair, range, negation, members, parts, separator, writable, depends, offered, optional, default, choices, secret)
+        PackNativeField(name, key, kind, names, scale, postfix, refers, letter, flag, pair, range, negation, members, parts, separator, writable, depends, offered, optional, default, choices, secret, keyed)
+
+    // a field that is set by its key alone starts unset in a new record, whatever its first value is called
+    fun byKey() =
+        PackNativeField(name, key, kind, names, scale, postfix, refers, letter, flag, pair, range, negation, members, parts, separator, writable, depends, offered, true, null, choices, secret, true)
 }
 
 const val NATIVE_NO_KEY = -1
