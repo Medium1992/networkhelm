@@ -61,7 +61,13 @@ internal class RpcdFiles(private val ubus: Ubus) : SftpClient {
 
     // remove of rpcd takes a folder with all that is in it, so a folder goes to rmdir
     override suspend fun remove(path: String) {
-        val folder = call("stat", "path" to JsonPrimitive(path)).text("type") == "directory" && !linked(path)
+        val folder = try {
+            call("stat", "path" to JsonPrimitive(path)).text("type") == "directory" && !linked(path)
+        } catch (e: DeviceException) {
+            // a link that leads nowhere has no stat
+            if (!linked(path)) throw e
+            false
+        }
         if (folder) run("/bin/rmdir", path) else call("remove", "path" to JsonPrimitive(path))
     }
 

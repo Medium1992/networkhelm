@@ -43,6 +43,7 @@ class RpcdFilesTest {
                 "stat" -> when {
                     (links[path] ?: path) in folders -> JsonObject(mapOf("type" to JsonPrimitive("directory")))
                     path in files -> JsonObject(mapOf("type" to JsonPrimitive("file")))
+                    path in links -> throw UbusException(UbusStatus.PERMISSION_DENIED)
                     else -> throw UbusException(UbusStatus.NOT_FOUND)
                 }
                 "remove" -> {
@@ -136,5 +137,10 @@ class RpcdFilesTest {
         assertEquals(emptyMap(), rpcd.links)
         assertEquals(setOf("/tmp", "/srv"), rpcd.folders)
         assertEquals(emptyList(), rpcd.ran)
+
+        rpcd.links["/tmp/gone"] = "/nowhere"
+        channel.remove("/tmp/gone")
+        assertEquals(emptyMap(), rpcd.links)
+        assertFailsWith<DeviceException> { channel.remove("/tmp/none") }
     }
 }
