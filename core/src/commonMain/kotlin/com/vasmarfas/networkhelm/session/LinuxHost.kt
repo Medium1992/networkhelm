@@ -635,8 +635,7 @@ internal class LinuxHost(private val ssh: SshSession, password: String? = null, 
             "ip route show default", "grep '^[[:space:]]*nameserver' /etc/resolv.conf", "ip -o addr show",
             "if command -v systemctl >/dev/null; then systemctl --failed --type=service --no-legend --plain --no-pager; else rc-status -a; fi 2>/dev/null || echo $UNAVAILABLE",
             counted("systemctl list-units --type=service --state=running --no-legend --plain --no-pager"),
-            "who 2>/dev/null || echo $UNAVAILABLE", "ps -eo pid=,user=,pcpu=,rss=,comm= --sort=-pcpu 2>/dev/null | head -n 5",
-            "ps -eo pid=,user=,pcpu=,rss=,comm= --sort=-rss 2>/dev/null | head -n 5",
+            "who 2>/dev/null || echo $UNAVAILABLE", busiest("pcpu"), busiest("rss"),
             "for z in /sys/class/thermal/thermal_zone*; do [ -r \$z/temp ] && echo \"\$(cat \$z/type) \$(cat \$z/temp)\"; done",
             counted("ss -H -tuln"),
             "for s in firewalld ufw nftables; do echo \"\$s \$(systemctl is-active \$s)\"; done", "[ -f /var/run/reboot-required ] && echo yes",
@@ -804,6 +803,9 @@ private const val UNAVAILABLE = "--nh-unavailable--"
 
 private fun counted(command: String) =
     "{ $command 2>/dev/null || echo $UNAVAILABLE; } | awk '/^$UNAVAILABLE$/{error=1} END{if(error) print \"$UNAVAILABLE\"; else print NR}'"
+
+// all but the session of the command itself: ps and the shell around it, a moment old, would head the list
+internal fun busiest(by: String) = "ps -N -s \$(ps -o sid= -p \$\$) -o pid=,user=,pcpu=,rss=,comm= --sort=-$by 2>/dev/null | head -n 5"
 
 private fun openRcStates(text: String) = text.lineSequence().filter { it.startsWith(" ") && '[' in it }.associate {
     it.trim().substringBefore(' ') to it.substringAfter('[').substringBefore(']').trim()
