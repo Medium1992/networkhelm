@@ -151,11 +151,23 @@ private class TinyText(text: String) {
     fun put(field: String, value: String) {
         val key = TINY_DIRECTIVES.getValue(field)
         when (field) {
-            "allow", "deny", "connect-ports", "bind" -> set(key, value.split(TINY_LIST).filter { it.isNotEmpty() }.map { "$key $it" })
+            "allow", "deny", "connect-ports", "bind" -> {
+                set(key, value.split(TINY_LIST).filter { it.isNotEmpty() }.map { "$key $it" })
+                if (field == "allow" || field == "deny") denyFirst()
+            }
             "disable-via-header", "xtinyproxy" -> set(key, listOfNotNull(value.ifEmpty { null }?.let { "$key ${if (it in ValueType.Flag.on) "Yes" else "No"}" }))
             "via-proxy-name" -> set(key, listOfNotNull(value.ifEmpty { null }?.let { "$key \"$it\"" }))
             else -> set(key, listOfNotNull(value.ifEmpty { null }?.let { "$key $it" }))
         }
+    }
+
+    // tinyproxy goes by the first of these lines that fits a client, so a Deny after the Allow of its network lets it in
+    private fun denyFirst() {
+        val allow = indices("allow").firstOrNull() ?: return
+        val late = indices("deny").filter { it > allow }
+        val denied = late.map { lines[it] }
+        late.reversed().forEach { lines.removeAt(it) }
+        lines.addAll(allow, denied)
     }
 
     // the upstream for any site, the one without a domain; its password stays when the user does

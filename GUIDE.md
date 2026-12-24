@@ -844,7 +844,7 @@ Squid also sums up its access log for 30 days, with rotated and compressed files
 #### tinyproxy
 
 - Port, listen addresses and addresses of outgoing connections.
-- Allowed and denied clients, ports for CONNECT, limits.
+- Allowed and denied clients, ports for CONNECT, limits. A denied client stays out even when an allowed network takes it in.
 - The Via and X-Tinyproxy headers, an upstream proxy.
 - BasicAuth users. Their names and passwords may contain only Latin letters, digits, dots, hyphens and underscores, otherwise tinyproxy does not parse them.
 - The last BasicAuth user goes only when Allow or Deny limits the clients: without users tinyproxy asks nobody for a password.
