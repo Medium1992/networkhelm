@@ -1,6 +1,8 @@
 package com.vasmarfas.networkhelm.session
 
 import org.junit.Assume.assumeTrue
+import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -19,6 +21,23 @@ class LinuxStatusShellTest {
             val pids = lines.drop(1).map { it.trim().substringBefore(' ') }
             assertEquals(5, pids.size)
             assertFalse(lines.first() in pids, by)
+        }
+    }
+
+    // a df that asks the shares waits here as for a server that is gone
+    @Test
+    fun aShareThatDoesNotAnswerLeavesTheSizesOfTheLocalDisks() {
+        val folder = createTempDirectory("nh-df").toFile()
+        try {
+            fun sizes(df: String): String {
+                File(folder, "df").apply { writeText("#!/bin/sh\n$df\n") }.setExecutable(true)
+                return output("PATH=$folder:\$PATH; $DISK_SIZES")
+            }
+            assertEquals("-P -k\n", sizes("echo \"\$*\""))
+            assertEquals("-P -k -l\n", sizes("[ \"\$*\" != '-P -k' ] || exec sleep 60; echo \"\$*\""))
+            assertEquals("-P -k /\n", sizes("[ \"\$*\" != '-P -k' ] || kill \$\$; [ \"\$3\" != -l ] || exit 1; echo \"\$*\""))
+        } finally {
+            folder.deleteRecursively()
         }
     }
 }

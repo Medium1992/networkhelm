@@ -632,7 +632,7 @@ internal class LinuxHost(private val ssh: SshSession, password: String? = null, 
     private suspend fun status(): Map<String, String> {
         val parts = sections(
             *RESOURCE_COMMANDS,
-            "hostname", "uname -r", "systemd-detect-virt", "grep -m1 -i -E '^(model name|hardware|cpu model)' /proc/cpuinfo", "df -P -k", "cat /proc/mounts",
+            "hostname", "uname -r", "systemd-detect-virt", "grep -m1 -i -E '^(model name|hardware|cpu model)' /proc/cpuinfo", DISK_SIZES, "cat /proc/mounts",
             "ip route show default", "grep '^[[:space:]]*nameserver' /etc/resolv.conf", "ip -o addr show",
             "if command -v systemctl >/dev/null; then systemctl --failed --type=service --no-legend --plain --no-pager; else rc-status -a; fi 2>/dev/null || echo $UNAVAILABLE",
             counted("systemctl list-units --type=service --state=running --no-legend --plain --no-pager"),

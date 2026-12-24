@@ -234,6 +234,21 @@ class LinuxStorageTest {
         assertEquals("cp -p /etc/fstab.networkhelm /etc/fstab", host.rooted.last())
     }
 
+    // findmnt asks each mount for its size: without a limit of time the answer would come once the server of the share is back
+    @Test
+    fun aShareWhoseServerIsGoneStaysInTheListWithoutASize() = runTest {
+        val host = Host(
+            "findmnt" to ok(findmnt), "timeout 5 findmnt" to ExecResult("", "", 124),
+            "cat /proc/mounts" to ok(
+                "/dev/sda1 / ext4 rw,relatime 0 0\nnas:/share /mnt/nas nfs4 rw,relatime,hard 0 0\nrd@192.0.2.7:/srv /mnt/far fuse.sshfs rw 0 0\n" +
+                    "lxcfs /var/lib/lxcfs fuse.lxcfs rw 0 0\n--nh-section--\n" +
+                    "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000 400 600 40% /\n",
+            ),
+        )
+        val mounts = storage(host, "findmnt").getValue("system/storage").read()
+        assertEquals(listOf("/" to "1024000", "/mnt/nas" to "", "/mnt/far" to ""), mounts.map { it.id to it["size"] })
+    }
+
     @Test
     fun mountingAndUnmountingGoAsRootAndTheRootAndTheHomeStayMounted() = runTest {
         val host = Host(
