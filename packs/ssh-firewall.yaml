@@ -38,7 +38,7 @@ paths:
     totals: [orig-rate, repl-rate]
     form: connection
     actions:
-      - { title: Install conntrack, command: install, confirm: true, output: output }
+      - { title: Install conntrack, command: install, confirm: true, output: output, unloaded: true }
       - { title: Count Traffic, command: count-traffic, confirm: true }
     links:
       - { title: Tracking, path: firewall/connection/tracking }

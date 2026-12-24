@@ -21,11 +21,22 @@ import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.vasmarfas.networkhelm.app.MemoryStorage
 import com.vasmarfas.networkhelm.demo.demoHosts
 import com.vasmarfas.networkhelm.demo.demoRouter
+import com.vasmarfas.networkhelm.model.DeviceException
+import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.model.Filter
+import com.vasmarfas.networkhelm.model.Item
+import com.vasmarfas.networkhelm.model.ListEvent
+import com.vasmarfas.networkhelm.model.MenuPath
+import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.packs.MenuEntry
 import com.vasmarfas.networkhelm.packs.bundledPacks
+import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import java.io.File
 import java.util.Locale
 import javax.imageio.ImageIO
@@ -48,15 +59,16 @@ class LinuxFirewallWindowsTest {
     private fun SkikoComposeUiTest.typed(field: String) = onAllNodes(hasAnyAncestor(hasTestTag("field-$field")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
         .fetchSemanticsNodes().map { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
 
-    private fun SkikoComposeUiTest.connections() {
+    private fun SkikoComposeUiTest.connections(shows: String = "sshd (4402)", session: (DeviceSession) -> DeviceSession = { it }) {
         Locale.setDefault(Locale.ENGLISH)
         val storage = MemoryStorage()
-        val tab = RouterTab(assertNotNull(demoRouter(demoHosts.getValue(Platform.Ssh))), "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
+        val demo = assertNotNull(demoRouter(demoHosts.getValue(Platform.Ssh)))
+        val tab = RouterTab(session(demo), "192.0.2.1", bundledPacks().values, storage, TableLayouts(storage))
         setContent { NetworkHelmTheme(dark = true) { MainScreen(tab, onDisconnect = {}) } }
         tab.open(MenuEntry("Firewall", "firewall"))
         shown("Connections")
         onAllNodesWithText("Connections").onLast().performClick()
-        shown("sshd (4402)")
+        shown(shows)
     }
 
     @Test
@@ -69,6 +81,37 @@ class LinuxFirewallWindowsTest {
         onNodeWithText("rsync (20117)").assertExists()
         assertEquals(2, onAllNodesWithText("tailscaled (1102)").fetchSemanticsNodes().size)
         picture("linux-connections-out")
+    }
+
+    // the kernels of Alpine and Fedora list no connections in /proc, so nothing can be read before conntrack is there
+    @Test
+    fun conntrackIsInstalledFromTheListThatNeedsIt() = runDesktopComposeUiTest(1600, 800) {
+        connections("this needs conntrack") { demo ->
+            object : DeviceSession by demo {
+                private val table = MenuPath.parse("firewall/connection")
+                private var installed = false
+
+                override suspend fun describe(path: MenuPath): MenuSchema {
+                    val schema = demo.describe(path)
+                    return if (path == table) MenuSchema(path, schema.kind, schema.children, schema.commands + "install", schema.arguments) else schema
+                }
+
+                override fun watch(path: MenuPath, filter: Filter?, properties: List<String>?): Flow<ListEvent> = flow {
+                    if (path == table && !installed) throw DeviceException(ErrorCategory.Unsupported, "this needs conntrack, which the host lacks: the button Install conntrack adds it")
+                    emitAll(demo.watch(path, filter, properties))
+                }
+
+                override fun run(path: MenuPath, command: String, arguments: Map<String, String>): Flow<Item> = flow {
+                    installed = command == "install"
+                    emit(Item("", mapOf("output" to "Setting up conntrack")))
+                }
+            }
+        }
+        onNodeWithText("Remove").assertDoesNotExist()
+        onNodeWithText("Install conntrack").performClick()
+        onAllNodesWithText("Install conntrack").onLast().performClick()
+        shown("Setting up conntrack")
+        shown("sshd (4402)")
     }
 
     @Test

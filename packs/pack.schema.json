@@ -328,7 +328,8 @@
                 "confirm": { "description": "Ask before running: Uninstall of a package.", "type": "boolean" },
                 "depends": { "description": "The button stands where one of these sets of fields holds the values it names; an empty value stands for a field the window does not show: the buttons of the update window by its .state.", "type": "array", "items": { "type": "object", "additionalProperties": { "type": "string" } } },
                 "output": { "description": "The property of the reply that is text to read and copy, shown with its QR code: conf of show-client-config of a WireGuard peer.", "type": "string" },
-                "added": { "description": "The form runs the action by itself for the row it has just added and stays open with its output: Client Links of a new server of Xray.", "type": "boolean" }
+                "added": { "description": "The form runs the action by itself for the row it has just added and stays open with its output: Client Links of a new server of Xray.", "type": "boolean" },
+                "unloaded": { "description": "The button stands while the list could not be read as well: Install conntrack, the tool that reads it.", "type": "boolean" }
             }
         },
         "form": {
