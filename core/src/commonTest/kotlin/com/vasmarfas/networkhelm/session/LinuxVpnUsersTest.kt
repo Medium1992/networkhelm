@@ -91,6 +91,34 @@ class LinuxVpnUsersTest {
     }
 
     @Test
+    fun theLimitOfAUserIsTheOneOfItsAddressAndIsReadBeforeAnythingIsChanged() = runTest {
+        val host = host("cat /etc/networkhelm/vpn-limits" to ok("renamed wg0 10.66.0.2/32 1000 1000\nphone wg0 10.66.0.3/32 2000 2000\n"), "/usr/local/sbin/networkhelm-vpn-limits" to ok())
+        val session = SshHostSession(host, device, linux = true)
+        assertEquals(listOf("1M/1M", "2M/2M", ""), session.rows("vpn/user").map { it["rate-limit"] })
+        session.set(users, "laptop", mapOf("rate-limit" to "5M/20M"))
+        assertEquals("phone wg0 10.66.0.3/32 2000 2000\nlaptop wg0 10.66.0.2/32 20000 5000\n", host.given.last())
+
+        val changes = host.given.size
+        val unread = assertFailsWith<DeviceException> { session.add(users, mapOf("name" to "tv", "servers" to "wireguard/wg0", "rate-limit" to "fast")) }
+        assertEquals("rate-limit: fast is not a value it takes", unread.message)
+        val nowhere = assertFailsWith<DeviceException> { session.set(users, "tablet", mapOf("disabled" to "yes", "rate-limit" to "5M")) }
+        assertEquals("a rate limit needs an address in a tunnel of WireGuard", nowhere.message)
+        assertEquals(changes, host.given.size)
+    }
+
+    @Test
+    fun theLimitsOfAPeerAndOfAnInterfaceGoWithThem() = runTest {
+        val kept = "laptop wg0 10.66.0.2/32 1000 1000\nphone wg0 10.66.0.3/32 2000 2000\nguest wg1 10.66.0.3/32 3000 3000\n"
+        val host = host("cat /etc/networkhelm/vpn-limits" to ok(kept), "/usr/local/sbin/networkhelm-vpn-limits" to ok(), "if systemctl is-active" to ok())
+        val session = SshHostSession(host, device, linux = true)
+        session.remove(MenuPath.parse("vpn/wireguard/peer"), listOf("wg0/$phoneKey"))
+        assertEquals("laptop wg0 10.66.0.2/32 1000 1000\nguest wg1 10.66.0.3/32 3000 3000\n", host.given.last())
+        session.remove(MenuPath.parse("vpn/wireguard"), listOf("wg0"))
+        assertEquals("guest wg1 10.66.0.3/32 3000 3000\n", host.given.last())
+        assertEquals("/usr/local/sbin/networkhelm-vpn-limits 'wg0'", host.ran.last())
+    }
+
+    @Test
     fun aRemovedUserLosesItsPeerAndItsCertificateIsRevoked() = runTest {
         val host = host()
         SshHostSession(host, device, linux = true).remove(users, listOf("phone", "tablet"))

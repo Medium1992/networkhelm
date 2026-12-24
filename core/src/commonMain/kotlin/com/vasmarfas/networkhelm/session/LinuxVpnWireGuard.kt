@@ -20,6 +20,7 @@ internal class LinuxVpnWireGuard(
     private val root: Root,
     private val tools: suspend () -> Set<String>,
     private val guard: LinuxGuard,
+    private val limits: LinuxVpnLimits,
     private val kind: WgKind = WIREGUARD,
 ) {
     private val nat = LinuxVpnNat(root, tools, guard)
@@ -126,6 +127,7 @@ internal class LinuxVpnWireGuard(
                 WgSource.Running -> "true"
             }
             root.masked(listOfNotNull(face.downLine().takeIf { face.name in host.live }, gone, "rm -rf ${quote("${kind.kept}/${face.name}")}").joinToString(" && "))
+            limits.drop(face.name)
         }
     }
 
@@ -284,15 +286,18 @@ internal class LinuxVpnWireGuard(
         val host = state()
         for ((face, keys) in ids.map(host::peer).groupBy({ it.first }, { it.second })) {
             val names = mutableListOf<String>()
+            val addresses = mutableListOf<String>()
             change(host, face) { file, _ ->
                 keys.fold(WgApply()) { apply, key ->
                     val part = face.peer(file, key) ?: throw DeviceException(ErrorCategory.MissingItem, "the host has no ${kind.title} peer ${face.id}/$key")
                     part.value("#Name")?.let { names += it }
                     val was = face.was(part)
+                    addresses += was.allowed
                     file.parts.remove(part)
                     apply + face.peerApply(file, was, null)
                 }
             }
+            limits.set(addresses.map { face.name to it }, emptyList())
             if (names.isNotEmpty()) root.masked("rm -f " + names.joinToString(" ") { "${quote("${kind.kept}/${face.name}/$it.key")} ${quote("${kind.kept}/${face.name}/$it.once")}" })
         }
     }

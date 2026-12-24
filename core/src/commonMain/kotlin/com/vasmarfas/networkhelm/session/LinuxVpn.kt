@@ -16,7 +16,8 @@ internal class LinuxVpn(
     private val guard: LinuxGuard,
     private val packages: LinuxPackages,
 ) {
-    private val wireGuard = LinuxVpnWireGuard(ssh, root, tools, guard)
+    private val limits = LinuxVpnLimits(root)
+    private val wireGuard = LinuxVpnWireGuard(ssh, root, tools, guard, limits)
     private val openVpn = LinuxVpnOpenVpn(ssh, root, tools, guard)
     private val ipsec = LinuxVpnIpsec(ssh, root, tools, guard)
     private val ocserv = LinuxVpnOcserv(ssh, root, tools, guard)
@@ -25,11 +26,11 @@ internal class LinuxVpn(
     private val pptp = LinuxVpnPptp(ssh, root, tools, guard)
     private val openConnect = LinuxVpnOpenConnect(ssh, root, tools, guard)
     private val sstp = LinuxVpnSstp(ssh, root, tools, guard)
-    private val amnezia = LinuxVpnWireGuard(ssh, root, tools, guard, AMNEZIA)
+    private val amnezia = LinuxVpnWireGuard(ssh, root, tools, guard, limits, AMNEZIA)
     private val tailscale = LinuxVpnTailscale(ssh, root, tools, guard)
     private val zerotier = LinuxVpnZerotier(ssh, root, tools, guard)
     private val panel = LinuxVpnPanel(root, tools, wireGuard, amnezia)
-    private val users = LinuxVpnUsers(wireGuard, openVpn, ipsec, ocserv, l2tp, pptp, LinuxVpnLimits(root), tools)
+    private val users = LinuxVpnUsers(wireGuard, openVpn, ipsec, ocserv, l2tp, pptp, limits, tools)
     private val collector = LinuxVpnCollector(root, tools)
 
     val tables: Map<String, HostTable> = wireGuard.tables + openVpn.tables + ipsec.tables + ocserv.tables + libreswan.tables + l2tp.tables + pptp.tables +

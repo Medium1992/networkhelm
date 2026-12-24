@@ -27,6 +27,7 @@ import networkhelm.app.shared.generated.resources.vpn_error_libreswan_psk
 import networkhelm.app.shared.generated.resources.vpn_error_nat_address
 import networkhelm.app.shared.generated.resources.vpn_error_nat_manager
 import networkhelm.app.shared.generated.resources.vpn_error_no_device
+import networkhelm.app.shared.generated.resources.vpn_error_no_limit
 import networkhelm.app.shared.generated.resources.vpn_error_no_management
 import networkhelm.app.shared.generated.resources.vpn_error_no_openrc
 import networkhelm.app.shared.generated.resources.vpn_error_no_openssl
@@ -142,6 +143,7 @@ internal val vpnErrorTemplates: List<Pair<String, StringResource>> = listOf(
     "the password may hold no line break" to Res.string.vpn_error_ovpn_password_break,
     "the host has a VPN user %1\$s already" to Res.string.vpn_error_user_exists,
     "the host has no VPN user %1\$s" to Res.string.vpn_error_no_user,
+    "a rate limit needs an address in a tunnel of WireGuard" to Res.string.vpn_error_no_limit,
     "the host has neither systemd nor the crontabs of cron for the collector" to Res.string.vpn_error_collector_runner,
     "the collector has no command %1\$s" to Res.string.vpn_error_collector_command,
     "the host has an IPsec connection %1\$s already" to Res.string.vpn_error_ipsec_exists,

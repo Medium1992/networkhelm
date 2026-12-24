@@ -46,6 +46,7 @@
     <string name="vpn_error_ovpn_password_break">the password may hold no line break</string>
     <string name="vpn_error_user_exists">the host has a VPN user %1$s already</string>
     <string name="vpn_error_no_user">the host has no VPN user %1$s</string>
+    <string name="vpn_error_no_limit">a rate limit needs an address in a tunnel of WireGuard</string>
     <string name="vpn_error_collector_runner">the host has neither systemd nor the crontabs of cron for the collector</string>
     <string name="vpn_error_collector_command">the collector has no command %1$s</string>
     <string name="vpn_error_ipsec_exists">the host has an IPsec connection %1$s already</string>
