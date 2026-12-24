@@ -500,7 +500,15 @@ fun <T, K : Any> DataTable(
                                 val touch = down.type != PointerType.Mouse
                                 if (!touch && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
                                 val y = down.position.y.roundToInt()
-                                val item = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size } ?: return@awaitEachGesture
+                                val item = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }
+                                if (item == null) {
+                                    // an empty list has no row to press, and its keys work all the same
+                                    if (!touch) {
+                                        down.consume()
+                                        focus.requestFocus()
+                                    }
+                                    return@awaitEachGesture
+                                }
                                 val index = item.index
                                 val id = currentKeys.getOrNull(index) ?: return@awaitEachGesture
                                 // a header of a category above the row, or after the last one, folds that category

@@ -3,6 +3,7 @@ package com.vasmarfas.networkhelm.ui.table
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.doubleClick
@@ -76,6 +77,22 @@ class DataTableKeysTest {
         assertEquals("rd-test-b", state.anchor)
         press(Key.Spacebar)
         assertEquals(setOf("rd-test-b"), state.selected)
+    }
+
+    @Test
+    fun aPressBesideTheRowsGivesTheKeyboardToTheTable() = runDesktopComposeUiTest(600, 300) {
+        val state = TableState<String>()
+        val keys = mutableListOf<Key>()
+        setContent {
+            NetworkHelmTheme {
+                DataTable(emptyList(), listOf(TableColumn<String>("name", "Name", 200.dp) { it }), key = { it }, state = state, onKey = { keys.add(it.key) })
+            }
+        }
+        press(Key.F5)
+        assertEquals(emptyList(), keys)
+        onNodeWithTag("table").performClick()
+        press(Key.F5)
+        assertEquals(listOf(Key.F5), keys)
     }
 
     @Test
