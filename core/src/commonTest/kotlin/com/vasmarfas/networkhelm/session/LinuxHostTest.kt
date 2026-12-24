@@ -159,7 +159,9 @@ class LinuxHostTest {
                 "date +%z" to "+0300\n--rd-section--\n" +
                     """{"__CURSOR":"s=1;i=2","__REALTIME_TIMESTAMP":"1792766506000000","PRIORITY":"6","SYSLOG_FACILITY":"3","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Accepted publickey for rd-test"}""" + "\n" +
                     """{"__CURSOR":"s=1;i=3","__REALTIME_TIMESTAMP":"1792766507000000","PRIORITY":"3","MESSAGE":[208,159,209,128,208,184]}""" + "\n",
-                "systemctl list-units" to "ssh.service loaded active running OpenBSD Secure Shell server\nrd-test.service masked inactive dead rd-test\n",
+                "systemctl list-units" to "ssh.service loaded active running OpenBSD Secure Shell server\nrd-test.service masked inactive dead rd-test\n" +
+                    "wg-quick@rd-test.service loaded active exited WireGuard via wg-quick(8) for rd/test\n--rd-section--\nssh.service enabled enabled\nwg-quick@.service disabled enabled\n",
+                "systemctl is-enabled 'wg-quick@rd-test.service'" to "enabled\n",
             ),
         )
         val session = SshHostSession(host, device, linux = true)
@@ -168,9 +170,11 @@ class LinuxHostTest {
         assertEquals(listOf("2026-10-23 17:41:46", "daemon.info", "sshd: Accepted publickey for rd-test"), listOf("time", "topics", "message").map { log[0][it] })
         assertEquals(listOf("err", "При"), listOf("topics", "message").map { log[1][it] })
         val services = session.rows("system/service")
-        assertEquals(listOf("ssh", "rd-test"), services.map { it["name"] })
+        assertEquals(listOf("ssh", "rd-test", "wg-quick@rd-test"), services.map { it["name"] })
         assertEquals(listOf("active (running)", "true", "false"), listOf("status", "running", "disabled").map { services[0][it] })
         assertEquals("true", services[1]["disabled"])
+        assertEquals(listOf("enabled", "", "enabled"), services.map { it["enabled"] })
+        assertEquals(null, session.describe(MenuPath.parse("system/service")).argument("disabled"))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

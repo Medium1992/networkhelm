@@ -124,7 +124,8 @@ internal class LinuxHost(private val ssh: SshSession, password: String? = null, 
         "system/clock" to HostTable(listOf("date", "time", "gmt-offset"), { listOf(Item("", clock())) }, settings = true),
         "system/process" to HostTable(listOf("pid", "user", "cpu", "memory", "vsz", "stat", "command"), ::processes, commands = SIGNALS.keys.toList(), run = ::signal),
         "system/service" to HostTable(
-            listOf("name", "enabled", "load", "status", "running", "disabled", "description"), ::services,
+            // a masked unit is crossed out in the list; in its form the box Enabled would read as started at boot
+            listOf("name", "enabled", "load", "status", "running", "description"), ::services,
             commands = listOf("start", "stop", "restart", "reload", "enable", "disable"), run = ::service, present = { "systemctl" in tools() || "rc-service" in tools() },
         ),
     ) + firewall.tables + packages.tables + storage.tables + logs.tables + vpn.tables + proxy.tables + docker.tables + proxmox.tables
@@ -680,9 +681,12 @@ internal class LinuxHost(private val ssh: SshSession, password: String? = null, 
             "systemctl list-unit-files --type=service --no-legend --plain --no-pager 2>/dev/null || echo $UNAVAILABLE",
         ) + List(2) { "" }
         if (UNAVAILABLE in units) throw DeviceException(ErrorCategory.Api, "systemctl list-units failed")
-        val states = files.lines().map { it.trim().split(blanks) }.filter { it.size >= 2 && it[0].endsWith(".service") }.associate { it[0] to it[1] }
+        val listed = files.lines().map { it.trim().split(blanks) }.filter { it.size >= 2 && it[0].endsWith(".service") }.associate { it[0] to it[1] }
         val loaded = units.lines().map { it.trim().split(blanks, limit = 5) }.filter { it.size >= 4 && it[0].endsWith(".service") && it[1] != "not-found" }
         val loadedNames = loaded.mapTo(HashSet()) { it[0] }
+        // the files name the template of an instance like wg-quick@wg0, never the instance
+        val instances = loadedNames.filter { '@' in it && it !in listed }
+        val states = if (instances.isEmpty()) listed else listed + instances.zip(ssh.exec("systemctl is-enabled ${instances.joinToString(" ", transform = ::quote)}").output.lines())
         val unloaded = states.filterKeys { name -> !name.endsWith("@.service") && name !in loadedNames }.filterValues { it != "alias" }
         return loaded.map { row ->
             Item(row[0], linkedMapOf(
