@@ -156,6 +156,16 @@ class LinuxVpnOcservTest {
     }
 
     @Test
+    fun aServerOfOneStepTakesNoDnsRoutesOrDomainOfTheExampleOfThePackage() = runTest {
+        val host = host("umask 077; [ -e" to ok(), "if systemctl is-active" to ok(), "systemctl" to ok())
+        val values = mapOf("client-endpoint" to "vpn.example.net", "port" to "443", "network" to "10.8.0.0/24", "dns" to "", "nat" to "false")
+        SshHostSession(host, device, linux = true).run(wizard, "create", values).toList()
+        val written = host.given.first().lines()
+        assertEquals(emptyList(), written.filter { line -> listOf("dns", "route", "default-domain").any { line.startsWith("$it ") } })
+        assertTrue("ipv4-network = 10.8.0.0" in written && "device = vpns" in written, "$written")
+    }
+
+    @Test
     fun aServerOfOneStepStopsBeforeItsCertificateWhereItsUserIsTakenOrNothingKeepsItsNat() = runTest {
         val taken = host()
         val user = assertFailsWith<DeviceException> { SshHostSession(taken, device, linux = true).run(wizard, "create", mapOf("client-endpoint" to "vpn.example.net", "user" to "alice")).toList() }
