@@ -557,6 +557,17 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun aTimeBelowASecondIsReadAsThePrintShowsIt() = runTest {
+        val client = client { command ->
+            if ("/tool/netwatch/print" in command) """[{".id":"*1","host":"fe80::1.2","interval":"00:00:10","packet-interval":"00:00:00.200","rtt-avg":"00:00:00.002773","timeout":"00:00:01.500"}]""" else ""
+        }
+        assertEquals(
+            mapOf(".id" to "*1", "host" to "fe80::1.2", "interval" to "00:00:10", "packet-interval" to "200ms", "rtt-avg" to "2ms773us", "timeout" to "1s500ms"),
+            client.call(listOf("/tool/netwatch/print")).rows.single(),
+        )
+    }
+
+    @Test
     fun eachRefusedBooleanOfOneCommandIsSentAgainAsYesOrNo() = runTest {
         val sent = mutableListOf<String>()
         val client = client { command ->

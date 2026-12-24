@@ -61,6 +61,15 @@ class ConsoleCallTest {
     }
 
     @Test
+    fun aMenuWithTimesBelowASecondMakesThemTextBeforeTheyAreSerialized() {
+        fun fine(command: String) = ":local rows [$command]; " +
+            ":foreach i,row in=\$rows do={ :foreach k,v in=\$row do={ :if ([:typeof \$v] = \"time\") do={ :set (\$rows->\$i->\$k) [:tostr \$v] } } }; " +
+            ":put [:serialize to=json options=json.no-string-conversion \$rows]"
+        val call = call("/interface/bonding/print", refused = mapOf("/interface/bonding" to setOf("stats-detail", "stats")))
+        assertEquals(listOf("", " detail show-sensitive").joinToString("; ") { fine("/interface/bonding/print as-value$it") }, call.line)
+    }
+
+    @Test
     fun aMenuThatRefusesProplistIsAskedWithoutItAndStillKeepsWhatWasAskedFor() {
         fun resource(vararg refused: String) = call("/system/resource/print", "=.proplist=.id,uptime,cpu-load", refused = mapOf("/system/resource" to refused.toSet()))
         val first = resource()

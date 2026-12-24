@@ -47,6 +47,13 @@ private val FLAGS = setOf(
 private val CHANGES = setOf("set", "remove", "enable", "disable", "move", "comment")
 private val READS = setOf("print", "export", "get", "find", "inspect", "ping", "traceroute", "monitor", "monitor-traffic", "torch", "scan", "profile")
 private const val ROWS = "options=json.no-string-conversion"
+
+// the menus whose times have parts of a second, which :serialize cuts: the 100ms of a bond came as 00:00:00
+internal val FINE = setOf(
+    "/interface/bonding", "/interface/vrrp", "/interface/wifi", "/interface/wifi/configuration", "/interface/wifi/network", "/interface/wireless",
+    "/queue/type", "/radius", "/routing/bfd/configuration", "/routing/bfd/session", "/routing/pimsm/interface", "/routing/pimsm/interface-template",
+    "/routing/stats/process", "/routing/stats/step", "/tool/netwatch",
+)
 private const val HEX = "0123456789ABCDEF"
 
 internal fun consoleCall(
@@ -83,7 +90,7 @@ internal fun consoleCall(
             val asked = if (PROPLIST in refusals) "" else list
             val part = portion.takeIf { FIND !in refusals && FROM !in refusals }
             val rows = if (part == null) select else " from=\$part"
-            val reads = views.joinToString("; ") { flags -> serialized("$menu as-value${flags.joinToString("") { " $it" }}${given()}$asked$rows") }
+            val reads = views.joinToString("; ") { flags -> serialized("$menu as-value${flags.joinToString("") { " $it" }}${given()}$asked$rows", fine = key in FINE) }
             val line = if (part == null) reads else ":local part [:pick [$key/find$select] ${part.first} ${part.last + 1}]; :if ([:len \$part] > 0) do={ $reads } else={ :put \"[]\" }"
             ConsoleCall(line, Reply.Rows, menu = key, offered = views.flatten().toSet() + listOfNotNull(PROPLIST.takeIf { asked.isNotEmpty() }) + if (part == null) emptySet() else setOf(FIND, FROM), proplist = proplist, heavy = part != null, plain = views.first().isEmpty() && DETAIL in views.getOrNull(1).orEmpty())
         }
@@ -174,7 +181,13 @@ private fun views(refusals: Set<String>): List<List<String>> {
     }
 }
 
-private fun serialized(command: String) = ":put [:serialize to=json $ROWS [$command]]"
+// a time made into text on the router keeps its parts of a second
+private fun serialized(command: String, fine: Boolean = false) = if (fine) {
+    ":local rows [$command]; :foreach i,row in=\$rows do={ :foreach k,v in=\$row do={ :if ([:typeof \$v] = \"time\") do={ :set (\$rows->\$i->\$k) [:tostr \$v] } } }; " +
+        ":put [:serialize to=json $ROWS \$rows]"
+} else {
+    ":put [:serialize to=json $ROWS [$command]]"
+}
 
 private fun name(text: String): String {
     if (!NAME.matches(text)) throw ApiTrapException(1, "bad name $text")

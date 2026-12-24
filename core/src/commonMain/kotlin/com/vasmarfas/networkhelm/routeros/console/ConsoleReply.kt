@@ -3,6 +3,8 @@ package com.vasmarfas.networkhelm.routeros.console
 import com.vasmarfas.networkhelm.model.duration
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 import com.vasmarfas.networkhelm.routeros.api.ApiTrapException
+import com.vasmarfas.networkhelm.routeros.api.micros
+import com.vasmarfas.networkhelm.routeros.api.routerTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -140,7 +142,8 @@ internal fun word(menu: String, name: String, value: String): String? = when (na
     "vlan-id" -> "none".takeIf { value == "0" && menu.startsWith("/interface/wifi") }
     "src-port", "dst-port" -> "any".takeIf { value == "0" && menu == "/ip/ipsec/policy" }
     "gmt-offset", "time-zone", "dst-delta" -> value.toIntOrNull()?.takeIf { menu.startsWith("/system/clock") }?.let(::offset)
-    else -> null
+    // 00:00:00.100 is 100ms
+    else -> value.takeIf { menu in FINE && ':' in it && '.' in it }?.let(::micros)?.let(::routerTime)
 }
 
 private const val LARGEST = "4294967295"
