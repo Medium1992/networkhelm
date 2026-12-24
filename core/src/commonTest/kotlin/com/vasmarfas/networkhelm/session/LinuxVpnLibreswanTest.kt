@@ -88,6 +88,15 @@ class LinuxVpnLibreswanTest {
         assertTrue(delete.startsWith("ipsec delete 'bad2' >/dev/null 2>&1;"), delete)
     }
 
+    @Test
+    fun theProposalsGoAsTheFormShowsThem() = runTest {
+        val host = host()
+        val session = SshHostSession(host, device, linux = true)
+        val shown = session.describe(conns).argument("ike")?.placeholder.orEmpty()
+        session.add(conns, mapOf("name" to "home", "right" to "203.0.113.10", "ike" to shown, "esp" to "aes256-sha2;dh19"))
+        assertEquals("conn home\n    right=203.0.113.10\n    ike=$shown\n    esp=aes256-sha2;dh19\n", host.given.first())
+    }
+
     // an up the peer refused in the lab on 17.11, .notes/lab/samples/libreswan-pair.txt: pluto exits with 56 and keeps reviving the conn
     // until it is taken down
     @Test

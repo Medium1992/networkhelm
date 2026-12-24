@@ -157,7 +157,7 @@ private fun libreswanCheck(key: String, value: String) {
 }
 
 private val LIBRESWAN_NAME = Regex("[A-Za-z0-9_-]{1,32}")
-private val LIBRESWAN_VALUE = Regex("[A-Za-z0-9%@.:/,_=+-]+")
+private val LIBRESWAN_VALUE = Regex("[A-Za-z0-9%@.:;/,_=+-]+")
 
 // #3: "office"[1] 203.0.113.9, type=ESP, add_time=1794939000, inBytes=1024, outBytes=2048, ..., id='@office'; Libreswan 4 puts 006 before it
 private val LIBRESWAN_SA = Regex("^(?:\\d+ )?#\\d+: \"([^\"]+)\"")
