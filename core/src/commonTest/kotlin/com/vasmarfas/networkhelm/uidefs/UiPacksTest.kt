@@ -850,7 +850,7 @@ class UiPacksTest {
         "{name:'Counters',type:'multibignumber',id:'Q7',c:[{type:'bignumber'}]}," +
         "{name:'Code',type:'numberrange',id:'u40',highid:'u41',deflow:0,defhigh:255},{name:'Rate',type:'bigunit',id:'q50',postfix:'bps'}," +
         "{name:'Speed (Tx/Rx)',type:'tuple',postfix:'bits/s',c:[{name:'',type:'bigunit',id:'q51'},{name:'',type:'bigunit',id:'q52'}]}," +
-        "{name:'Server',type:'ipaddrandport',id:'u60',portid:'u61'},{name:'Owner',type:'hyperlink',id:'u70',path:[167,1]}," +
+        "{name:'Server',type:'ipaddrandport',id:'u60',portid:'u61'},{name:'Owner',type:'hyperlink',id:'u70',path:[167,1]},{name:'Hop',type:'hyperlink',id:'u71',path:[167,99]}," +
         "{name:'Hardware',type:'macnetwork',id:'r80',maskid:'r81'},{name:'Tcp Flags',type:'multitristate',id:'u90',maskid:'u91',values:{type:'static',map:{'1':'syn'}}}," +
         "{name:'Target',type:'union',single:1,c:[{type:'network',id:'u3',maskid:'u4',range:1},{type:'string',id:'s8'}]}," +
         "{name:'Old File',type:'string',id:'s1',values:{type:'dynamic',path:[72]}}]}]}"
@@ -873,6 +873,7 @@ class UiPacksTest {
         assertEquals(listOf("bits/s", "bits/s"), listOf(fields.getValue("speed-tx").postfix, fields.getValue("speed-rx").postfix))
         assertEquals(0x61, fields.getValue("server").pair)
         assertEquals(PackNativeRef(listOf(167, 1), listOf(0x2009, 0x200a), "@"), fields.getValue("owner").refers)
+        assertFalse("hop" in fields)
         assertEquals(0x81, fields.getValue("hardware").pair)
         assertEquals(listOf(0x91, mapOf(1L to "syn")), fields.getValue("tcp-flags").let { listOf(it.pair, it.names) })
         val target = fields.getValue("target")

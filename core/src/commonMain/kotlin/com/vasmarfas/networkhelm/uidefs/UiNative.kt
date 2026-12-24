@@ -186,6 +186,8 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
         kind == "addr" -> INTERFACE_NAMES
         else -> null
     }
+    // a link is the number of a row, which tells nothing where the window behind it has no name for its rows
+    if (kind == "hyperlink" && refers == null) return null
     // the second value of a pair field lies under its own id: the mask of a network, the top of a range, the port of an address
     val pair = (node.text("maskid") ?: node.text("highid") ?: node.text("portid") ?: node.text("oid").takeIf { kind == "multitristatearray" })?.let(::idKey)
     val shown = when {
