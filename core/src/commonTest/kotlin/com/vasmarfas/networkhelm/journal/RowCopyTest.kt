@@ -52,6 +52,13 @@ class RowCopyTest {
     }
 
     @Test
+    fun aRowTheRouterMakesSwitchedOffSaysThatItIsOn() {
+        val clients = MenuPath.parse("interface/pppoe-client")
+        val named = MenuSchema(clients, NodeKind.List, emptyList(), listOf("add"), listOf(Argument("name", ValueType.Text()), Argument("disabled", ValueType.YesNo)))
+        assertEquals("/interface pppoe-client add name=wan disabled=no", addCommands(Platform.RouterOs, clients, named, listOf(Item("*1", mapOf("name" to "wan", "disabled" to "false")))))
+    }
+
+    @Test
     fun aValueEqualToTheDefaultOfTheSchemaIsLeftOut() {
         val withDefault = MenuSchema(filter, NodeKind.List, emptyList(), listOf("add"), listOf(Argument("chain", ValueType.Text()), Argument("log", ValueType.YesNo, default = "no")))
         val rows = listOf(Item("*1", mapOf("chain" to "forward", "log" to "no")), Item("*2", mapOf("chain" to "input", "log" to "yes")))
