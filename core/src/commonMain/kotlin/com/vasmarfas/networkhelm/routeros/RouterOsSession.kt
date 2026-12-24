@@ -122,6 +122,7 @@ class RouterOsSession(
     native: NativeSide? = null,
 ) : DeviceSession {
 
+    internal val dialect get() = (client as? ConsoleClient)?.dialect
     private val nativeWindows = NativeWindows(native, ::nativePort, pollInterval)
     private val sharedNative = native?.sessionPort != null && client is ConsoleClient
 

@@ -652,6 +652,20 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun aRouterOs7BeforeSerializeDescribesItsMenus() = runTest {
+        val sent = mutableListOf<String>()
+        val client = classic { line ->
+            sent += line
+            "\u0001name\u0002str\u0002table\n\u0001node-type\u0002str\u0002path\n\u0001type\u0002str\u0002self\n\u0003\n\u0001name\u0002str\u0002add\n\u0001node-type\u0002str\u0002cmd\n\u0001type\u0002str\u0002child\n\u0003"
+        }
+        assertEquals(
+            listOf(mapOf("name" to "table", "node-type" to "path", "type" to "self"), mapOf("name" to "add", "node-type" to "cmd", "type" to "child")),
+            client.call(listOf("/console/inspect", "=request=child", "=path=routing,table")).rows,
+        )
+        assertEquals(listOf(inspectionLine("/console/inspect request=child path=routing,table as-value")), sent)
+    }
+
+    @Test
     fun aWordWithoutAValueIsLearntWhereTheConsoleStopsAtItsSign() = runTest {
         val sent = mutableListOf<String>()
         val client = classic { line ->
@@ -1948,7 +1962,7 @@ class ConsoleClientTest {
                 assertEquals("test", session.device.id)
                 assertEquals(setOf("routeros"), session.device.packages)
                 assertTrue(session.device.deviceMode.isEmpty())
-                assertFalse(session.capabilities.menuContents)
+                assertEquals(version.startsWith("7."), session.capabilities.menuContents, version)
                 assertNotNull(session.terminalSession)
                 assertEquals(if (first == null) 1 else 2, reads)
             } finally {

@@ -178,6 +178,7 @@ internal fun classicCall(
             val row = recordLine("$menu monitor-traffic \$n once as-value")
             ConsoleCall(":foreach n in={${names.joinToString(";") { quoted(it, encoding) }}} do={$row}", Reply.Records)
         }
+        call.command == "/console/inspect" -> ConsoleCall(inspectionLine("/console/inspect${given()} $AS_VALUE"), Reply.Records, quick = true, shared = true)
         verb in READS && verb !in TOOLS -> throw unavailable(verb)
         // RouterOS 7 gives the rows of a tool as-value and 6 only the fields of a monitor; most actions have nothing to give and refuse the word
         else -> {

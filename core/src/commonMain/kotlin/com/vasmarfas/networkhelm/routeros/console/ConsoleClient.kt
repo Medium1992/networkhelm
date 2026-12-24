@@ -125,6 +125,7 @@ class ConsoleClient internal constructor(
     private var leaders = 0
     private val separator = "rds" + Random.nextInt(1 shl 30).toString(36)
     private val joint = "; :put \"$separator\"; "
+    private val limit = if (dialect == Dialect.Classic) CLASSIC_LINE_LIMIT else LINE_LIMIT
 
     override val status: Flow<LinkState> = link.asStateFlow()
 
@@ -331,7 +332,6 @@ class ConsoleClient internal constructor(
     private suspend fun undoable(): Int = call(listOf("/system/history/print", "=count-only=", "?floating-undo=true")).done["ret"]?.toIntOrNull() ?: 0
 
     private suspend fun run(call: ConsoleCall, heavy: Boolean = false): Answer {
-        val limit = if (dialect == Dialect.Classic) CLASSIC_LINE_LIMIT else LINE_LIMIT
         if (call.line.length > limit) throw DeviceException(ErrorCategory.ArgumentValue, "the line for the console is ${call.line.length} characters long, longer than the $limit that this router takes")
         if (encoding == ApiEncoding.Windows1251) {
             try {
@@ -424,7 +424,7 @@ class ConsoleClient internal constructor(
         var count = 0
         while (count < minOf(waiting.size, SHARED_MOST)) {
             length += waiting[count].call.line.length + joint.length
-            if (count > 0 && length > LINE_LIMIT) break
+            if (count > 0 && length > limit) break
             count++
         }
         return waiting.take(count).also { waiting.subList(0, count).clear() }
@@ -432,7 +432,7 @@ class ConsoleClient internal constructor(
 
     private suspend fun together(console: ConsoleTerminal, taken: List<Shared>) {
         try {
-            val answer = ask(console, ConsoleCall(taken.joinToString(joint) { it.call.line }, Reply.Rows))
+            val answer = ask(console, ConsoleCall(taken.joinToString(joint) { it.call.line }, Reply.Rows, quick = taken.all { it.call.quick }))
             if (taken.size == 1) {
                 taken.single().answer.complete(answer)
                 return

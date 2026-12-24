@@ -3,13 +3,21 @@ package com.vasmarfas.networkhelm.routeros.console
 import com.vasmarfas.networkhelm.model.duration
 import com.vasmarfas.networkhelm.routeros.api.routerTime
 
-private const val PRINTED = "do={:put (\"\\01\".\$k.\"\\02\".[:typeof \$v].\"\\02\".[:tostr \$v])};:put \"\\03\""
+private const val FIELD = "\"\\01\".\$k.\"\\02\".[:typeof \$v].\"\\02\".[:tostr \$v]"
+private const val PRINTED = "do={:put ($FIELD)};:put \"\\03\""
+private const val TOGETHER = 4_000
 
 internal fun recordLine(source: String) = ":foreach k,v in=[$source] $PRINTED"
 
 // a tool gives a list of rows, a monitor of one interface its fields alone
-internal fun tableLine(source: String) =
-    ":local a [$source];:if ([:typeof (\$a->0)]!=\"array\") do={:set a {\$a}};:foreach r in=\$a do={:foreach k,v in=\$r $PRINTED}"
+internal fun tableLine(source: String) = "${rowsOf(source)}{:foreach k,v in=\$r $PRINTED}"
+
+// a :put costs the console more than most inspections, so the rows of one go out together
+internal fun inspectionLine(source: String) =
+    ":local s \"\";${rowsOf(source)}{:foreach k,v in=\$r do={:set s (\$s.$FIELD.\"\\n\")};:set s (\$s.\"\\03\\n\");" +
+        ":if ([:len \$s]>$TOGETHER) do={:put \$s;:set s \"\"}};:put \$s"
+
+private fun rowsOf(source: String) = ":local a [$source];:if ([:typeof (\$a->0)]!=\"array\") do={:set a {\$a}};:foreach r in=\$a do="
 
 private const val PROPERTY = '\u0001'
 private const val TYPE = '\u0002'

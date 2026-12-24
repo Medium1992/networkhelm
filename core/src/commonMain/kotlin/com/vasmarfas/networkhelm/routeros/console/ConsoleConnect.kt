@@ -191,7 +191,7 @@ private fun capabilities(device: DeviceInfo, dialect: Dialect): Capabilities {
         terminal = true,
         files = true,
         export = version != null && version.major >= 7,
-        menuContents = dialect == Dialect.Serialize,
+        menuContents = dialect == Dialect.Serialize || version != null && version.major >= 7,
     )
 }
 
