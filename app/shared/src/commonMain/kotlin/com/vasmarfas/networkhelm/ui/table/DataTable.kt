@@ -391,9 +391,13 @@ fun <T, K : Any> DataTable(
     fun step(to: Int) = rowKeys.getOrNull(to.coerceIn(0, (order.size - 1).coerceAtLeast(0)))?.let { choose(setOf(it), it) }
     fun page() = (list.layoutInfo.visibleItemsInfo.size - 1).coerceAtLeast(1)
     fun anchorIndex() = anchor()?.let { rowKeys.indexOf(it) } ?: -1
+    // the row a press finds stays where it is, though the edge cuts it: the second press of a double click would meet the next one
+    var pressed by remember { mutableStateOf<Any?>(null) }
     LaunchedEffect(anchor()) {
         val at = anchorIndex()
-        if (at < 0) return@LaunchedEffect
+        val stays = pressed == anchor()
+        pressed = null
+        if (at < 0 || stays) return@LaunchedEffect
         val visible = list.layoutInfo.visibleItemsInfo
         val top = visible.firstOrNull()?.index ?: return@LaunchedEffect
         val bottom = visible.lastOrNull()?.index ?: return@LaunchedEffect
@@ -484,6 +488,7 @@ fun <T, K : Any> DataTable(
                                     val y = press.position.y.roundToInt()
                                     val index = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
                                     val id = index?.let(currentKeys::getOrNull) ?: continue
+                                    pressed = id
                                     press.consume()
                                     focus.requestFocus()
                                     if (id !in selection()) choose(setOf(id), id)
@@ -527,6 +532,7 @@ fun <T, K : Any> DataTable(
                                     if (waitForUpOrCancellation(PointerEventPass.Initial)?.also { it.consume() } != null) currentFold?.invoke(header)
                                     return@awaitEachGesture
                                 }
+                                pressed = id
                                 val cells = y >= item.offset + end - rowPx
                                 if (touch) {
                                     var scrolled = false

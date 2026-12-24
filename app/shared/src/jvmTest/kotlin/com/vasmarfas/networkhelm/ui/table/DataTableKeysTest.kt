@@ -1,6 +1,8 @@
 package com.vasmarfas.networkhelm.ui.table
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
@@ -10,6 +12,7 @@ import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
@@ -59,6 +62,26 @@ class DataTableKeysTest {
         assertTrue(afterPage in 4..30, "a page is a screenful of rows, got $afterPage")
         press(Key.PageUp)
         assertTrue(rows.indexOf(state.anchor) <= 1, "a page back from the first screen is the top")
+    }
+
+    @Test
+    fun aDoubleClickOpensTheRowTheEdgeCuts() = runDesktopComposeUiTest(600, 300) {
+        val opened = mutableListOf<String>()
+        val rows = List(60) { "row-%02d".format(it) }
+        setContent {
+            NetworkHelmTheme {
+                DataTable(rows, listOf(TableColumn<String>("name", "Name", 200.dp) { it }), key = { it }, onOpen = { opened += it }, modifier = Modifier.fillMaxSize())
+            }
+        }
+        val cut = rows.last { row -> onAllNodes(hasText(row)).fetchSemanticsNodes().any { it.positionInRoot.y < 298 } }
+        onRoot().performMouseInput { doubleClick(Offset(60f, 298f)) }
+        waitForIdle()
+        assertEquals(listOf(cut), opened)
+
+        // the keys still bring it in whole
+        press(Key.DirectionDown)
+        press(Key.DirectionUp)
+        assertTrue(top(cut) < 280, "the row stays cut at ${top(cut)}")
     }
 
     @Test

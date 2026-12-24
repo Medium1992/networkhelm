@@ -137,7 +137,12 @@ internal fun TreeTable(
         val present = order.toSet()
         if (!present.containsAll(state.selected)) choose(state.selected.filterTo(LinkedHashSet()) { it in present }, state.anchor?.takeIf { it in present })
     }
+    // the row a press finds stays where it is, though the edge cuts it: the second press of a double click would meet the next one
+    var pressed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.anchor) {
+        val stays = pressed == state.anchor
+        pressed = null
+        if (stays) return@LaunchedEffect
         val at = order.indexOf(state.anchor).takeIf { it >= 0 } ?: return@LaunchedEffect
         val shown = list.layoutInfo.visibleItemsInfo
         val first = shown.firstOrNull()?.index ?: return@LaunchedEffect
@@ -192,6 +197,7 @@ internal fun TreeTable(
                                 val y = press.position.y.roundToInt()
                                 val index = list.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
                                 val id = index?.let(currentOrder::getOrNull) ?: continue
+                                pressed = id
                                 press.consume()
                                 focus.requestFocus()
                                 if (id !in state.selected) choose(setOf(id), id)
@@ -218,6 +224,7 @@ internal fun TreeTable(
                                 toggle(row)
                                 return@awaitEachGesture
                             }
+                            pressed = id
                             if (touch) {
                                 var scrolled = false
                                 val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {

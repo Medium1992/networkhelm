@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.ui.files
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -340,6 +341,20 @@ class FilesWindowTest {
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Saved")).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1, tab.files.size)
         onNodeWithTag("file-via").assertExists()
+    }
+
+    @Test
+    fun aDoubleClickOpensTheFileTheEdgeCuts() = runDesktopComposeUiTest(1100, 700) {
+        val notes = List(60) { Item("*${it + 100}", mapOf("name" to "note-%02d".format(it), "type" to "file", "size" to "10")) }
+        val router = FakeRouter(mapOf("file" to notes), ssh = Ssh(Sftp()), fileTexts = notes.associate { it.id to "contents of ${it["name"]}" })
+        window(router, "note-00")
+        // the line about the chosen one takes its room first
+        onNodeWithText("note-00").performClick()
+        waitForIdle()
+        val edge = onNodeWithTag("tree").fetchSemanticsNode().boundsInRoot.bottom - 2
+        val cut = notes.map { it["name"].orEmpty() }.last { name -> onAllNodes(hasTestTag("row-$name")).fetchSemanticsNodes().any { it.positionInRoot.y < edge } }
+        onNodeWithTag("tree").performMouseInput { doubleClick(Offset(60f, height - 2f)) }
+        waitUntil(timeoutMillis = 5_000) { shown("contents of $cut") }
     }
 
     @Test
