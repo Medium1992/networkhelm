@@ -1060,7 +1060,7 @@ The [guard](#change-guard) covers the changes that can cut the session:
 
 The host puts the old state back in 60 seconds if the program cannot reach it after the change, and a second login checks that new sessions are still let in. A container that the form creates on such a network, that Duplicate copies or Recreate recreates goes without the guard. A rootless engine does not reach the interfaces of the host and does not need the guard.
 
-daemon.json is first checked with `dockerd --validate --config-file`. Then it is written, Docker restarts (`systemctl restart docker`, on Alpine `rc-service docker restart`), and the program waits up to 30 seconds for `docker info`. If a step fails or the session is lost, the previous file comes back, and Docker restarts again.
+daemon.json is first checked with `dockerd --validate --config-file`. Then it is written, Docker restarts (`systemctl restart docker`, on Alpine `rc-service docker restart`), and the program waits up to 30 seconds for `docker info`. The containers stop with Docker, and only those with a restart policy start again. If a step fails or the session is lost, the previous file comes back, and Docker restarts again.
 
 Podman has no daemon.json, and rootless Docker keeps its own in `~/.config/docker` of the login and restarts with `systemctl --user restart docker`. The tab edits only the file of the system Docker and says so in both cases.
 
