@@ -844,7 +844,7 @@ private fun ListView(
             try {
                 if (property != null) output = action.title to session.output(path, action, ids, property)
                 else {
-                    for (arguments in action.runs(ids)) session.run(path, action.command, arguments).collect()
+                    for (arguments in action.runs(ids)) session.run(action.menu(path), action.command, arguments).collect()
                     refresh++
                 }
             } finally {
@@ -1067,7 +1067,7 @@ private fun ListView(
             val modernNative = LocalSettings.current.winBoxMode && path.segments.firstOrNull() == NATIVE_PATHS &&
                 !compact && !classic && !Theme.material && !evangelionActive()
             val wide = modernNative && room >= with(LocalDensity.current) { 800.dp.roundToPx() }
-            val actions = pack?.actions.orEmpty().filter { (wide || canWrite) && it.command in schema.commands }
+            val actions = pack?.actions.orEmpty().filter { (wide || canWrite) && it.offered(schema.commands) }
             val side = wide && actions.isNotEmpty()
             var needed by remember(path, side) { mutableIntStateOf(0) }
             val short = !compact && needed > room

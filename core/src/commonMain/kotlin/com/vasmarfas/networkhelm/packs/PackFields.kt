@@ -32,7 +32,7 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
                 packed += MenuPath.parse(path)
                 readonly.getOrPut(MenuPath.parse(path)) { mutableSetOf() } += shown.readonly
                 if (shown.form == null && shown.columns.isNotEmpty() && shown.columns.all { it in shown.readonly }) filled += MenuPath.parse(path)
-                actions.getOrPut(MenuPath.parse(path)) { mutableSetOf() } += shown.actions.map { it.command }
+                for (action in shown.actions) actions.getOrPut(action.menu(MenuPath.parse(path))) { mutableSetOf() } += action.command
                 types.getOrPut(MenuPath.parse(path)) { mutableMapOf() } += shown.types
                 val form = shown.form?.let(pack.forms::get) ?: continue
                 for (tab in form.tabs) {

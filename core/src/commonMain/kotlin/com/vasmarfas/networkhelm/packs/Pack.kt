@@ -1,5 +1,6 @@
 package com.vasmarfas.networkhelm.packs
 
+import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.model.ValueType
@@ -327,6 +328,7 @@ class PackOwner(val path: String, val by: String, val title: String)
 class PackMonitor(val command: String, val argument: String? = null)
 
 // added: the form runs the action by itself for the row it has just added and stays open with what it gave, as Client Links of a new server
+// path: the menu the command belongs to, where it is not the one of the window and holds the same rows under the same ids
 @Serializable
 data class PackAction(
     val title: String,
@@ -343,7 +345,12 @@ data class PackAction(
     val at: Int = 0,
     val added: Boolean = false,
     val arrayIds: Boolean = false,
+    val path: String? = null,
 ) {
+    fun menu(window: MenuPath) = path?.let(MenuPath::parse) ?: window
+
+    fun offered(commands: List<String>) = path != null || command in commands
+
     fun runs(ids: List<String>): List<Map<String, String>> = when {
         !selection -> listOf(emptyMap())
         ids.isEmpty() -> emptyList()

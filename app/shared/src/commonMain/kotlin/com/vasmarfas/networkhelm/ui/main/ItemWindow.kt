@@ -552,7 +552,7 @@ fun ItemForm(
             problem = try {
                 val property = action.output
                 if (property != null) output = action.title to session.output(spec.path, action, listOfNotNull(id), property)
-                else for (arguments in action.runs(listOfNotNull(id))) session.run(spec.path, action.command, arguments).collect()
+                else for (arguments in action.runs(listOfNotNull(id))) session.run(action.menu(spec.path), action.command, arguments).collect()
                 null
             } catch (e: DeviceException) {
                 e.message
@@ -619,7 +619,7 @@ fun ItemForm(
                 }
                 split(Modifier.weight(1f).fillMaxWidth()) { fields ->
                     // WinBox keeps the actions of a described window in its panel whatever the tab, Torch and Blink of an interface beside its General tab too
-                    val actions = spec.shown?.actions.orEmpty().filter { it.command in current.commands && (!it.selection || id != null || spec.described) && it.depends.hold(form, current, id) && (spec.described || it.tabs.isEmpty() || shown.any { index -> tabs[index].title in it.tabs }) }
+                    val actions = spec.shown?.actions.orEmpty().filter { it.offered(current.commands) && (!it.selection || id != null || spec.described) && it.depends.hold(form, current, id) && (spec.described || it.tabs.isEmpty() || shown.any { index -> tabs[index].title in it.tabs }) }
                     val links = present(session, spec.shown?.links.orEmpty()).filter { link ->
                         (id != null || link.fill.none { it.from == ".id" }) && (!link.mergeRows || canWrite && id != null) && link.depends.hold(form, current, id)
                     }
