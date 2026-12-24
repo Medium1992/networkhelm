@@ -337,9 +337,9 @@ class RouterTab(
         telnets -= id
         telnetCalls -= id
         containers -= id
-        dockers -= id
-        proxies -= id
-        vpns -= id
+        dockers.remove(id)?.close()
+        proxies.remove(id)?.close()
+        vpns.remove(id)?.close()
         consoles.close(id)
         charts.close(id)
     }
@@ -363,6 +363,9 @@ class RouterTab(
     internal val dockers = mutableStateMapOf<Long, DockerCall>()
     internal val proxies = mutableStateMapOf<Long, ProxyCall>()
     internal val vpns = mutableStateMapOf<Long, VpnCall>()
+
+    internal fun closeKept() = (dockers.values + proxies.values + vpns.values).forEach { it.close() }
+
     val consoles = Consoles()
     val transfers = TransferQueues()
     var menu by mutableStateOf<List<MenuEntry>?>(null)
