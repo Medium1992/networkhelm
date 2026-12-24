@@ -276,7 +276,7 @@ internal class LinuxVpnL2tp(
                 "up" -> if (client.state != "active") guard.guarded(LinuxGuard.Backup("vpn", "true", "systemctl stop $unit")) { root.masked(unitWithDevice(unit, l2tpDevice(client.name), "xl2tpd")) }
                 "down" -> {
                     keepSession(ssh, l2tpDevice(client.name))
-                    root.masked("systemctl stop $unit")
+                    root.masked(unitStopped(unit))
                 }
             }
         }

@@ -171,6 +171,9 @@ internal fun unitWithDevice(unit: String, device: String, tool: String) = "syste
     "systemctl is-active --quiet $unit || { journalctl -u $unit -n 5 --no-pager -o cat >&2; exit 1; }; sleep 1; done; " +
     "echo '$tool made no device $device in 20 s' >&2; exit 1"
 
+// a unit stopped on purpose, which is no failure, though pppd and xl2tpd end with a status of their own then
+internal fun unitStopped(unit: String) = "systemctl stop $unit && { systemctl reset-failed $unit 2>/dev/null; true; }"
+
 // the address of the host this session reached it by
 internal suspend fun localAddress(ssh: SshSession): String =
     ssh.exec("echo \"\$SSH_CONNECTION\"").output.trim().split(' ').getOrNull(2)?.removePrefix("::ffff:").orEmpty()

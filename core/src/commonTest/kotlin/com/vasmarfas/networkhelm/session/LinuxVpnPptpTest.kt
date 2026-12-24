@@ -153,7 +153,7 @@ class LinuxVpnPptpTest {
 
         val trying = VpnHost(listOf("systemctl stop" to ok(), "for f in /etc/systemd/system/networkhelm-pptp-" to ok(home.replace("inactive", "activating"))) + answers)
         SshHostSession(trying, device, linux = true).run(MenuPath.parse("vpn/pptp/client"), "down", mapOf("numbers" to "home")).toList()
-        assertEquals("systemctl stop networkhelm-pptp-home.service", trying.ran.last())
+        assertEquals(unitStopped("networkhelm-pptp-home.service"), trying.ran.last())
 
         val bare = VpnHost(listOf("command -v pptp" to ExecResult("", "", 1)) + answers)
         val none = assertFailsWith<DeviceException> { SshHostSession(bare, device, linux = true).run(importing, "import", mapOf("name" to "lab", "text" to reply)).toList() }

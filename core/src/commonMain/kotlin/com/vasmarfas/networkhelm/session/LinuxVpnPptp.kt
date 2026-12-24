@@ -247,7 +247,7 @@ internal class LinuxVpnPptp(private val ssh: SshSession, private val root: Root,
                 "up" -> if (client.state != "active") guard.guarded(LinuxGuard.Backup("vpn", "true", "systemctl stop $unit")) { root.masked(unitWithDevice(unit, pptpDevice(client.name), "pppd")) }
                 "down" -> {
                     keepSession(ssh, pptpDevice(client.name))
-                    root.masked("systemctl stop $unit")
+                    root.masked(unitStopped(unit))
                 }
             }
         }

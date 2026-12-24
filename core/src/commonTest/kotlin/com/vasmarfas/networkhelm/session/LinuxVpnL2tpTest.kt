@@ -258,7 +258,7 @@ class LinuxVpnL2tpTest {
 
         val trying = VpnHost(listOf("systemctl stop" to ok(), "for f in /etc/systemd/system/networkhelm-l2tp-" to ok(home.replace("inactive", "activating"))) + answers)
         SshHostSession(trying, device, linux = true).run(clients, "down", mapOf("numbers" to "home")).toList()
-        assertEquals("systemctl stop networkhelm-l2tp-home.service", trying.ran.last())
+        assertEquals(unitStopped("networkhelm-l2tp-home.service"), trying.ran.last())
 
         val server = assertFailsWith<DeviceException> { SshHostSession(host(made), device, linux = true).run(importing, "import", mapOf("name" to "lab", "text" to reply)).toList() }
         assertEquals("the host is a server of L2TP and can be no client of another", server.message)
