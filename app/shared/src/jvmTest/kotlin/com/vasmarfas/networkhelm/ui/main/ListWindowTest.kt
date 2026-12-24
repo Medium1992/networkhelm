@@ -1485,7 +1485,7 @@ class ListWindowTest {
         picture("list-row-menu")
         onNodeWithText("Copy as command").performClick()
         waitUntil(timeoutMillis = 5_000) { clip.entry != null }
-        assertEquals("/ip firewall filter add chain=input action=drop disabled=true", runBlocking { clip.readText() })
+        assertEquals("/ip firewall filter add chain=input action=drop disabled=yes", runBlocking { clip.readText() })
         assertTrue(onAllNodes(hasText("Ctrl+C")).fetchSemanticsNodes().isEmpty(), "the menu closes")
     }
 

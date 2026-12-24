@@ -4,10 +4,13 @@ import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.MenuSchema
 import com.vasmarfas.networkhelm.model.Platform
+import com.vasmarfas.networkhelm.model.ValueType
 
 fun addValues(schema: MenuSchema, row: Item): Map<String, String> = row.values.filter { (name, value) ->
     val argument = schema.argument(name)
-    argument != null && !argument.readOnly && value.isNotEmpty() && value != argument.default && !(name == "disabled" && value in OFF)
+    // the API gives a word without a value, as blackhole of a route, as an empty one
+    val given = value.isNotEmpty() || argument?.type == ValueType.Switch
+    argument != null && !argument.readOnly && given && value != argument.default && !(name == "disabled" && value in OFF)
 }
 
 private val OFF = setOf("false", "no", "0")
