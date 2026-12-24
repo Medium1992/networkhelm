@@ -942,8 +942,14 @@ private fun ListView(
         act { for (id in ids) session.set(path, id, mapOf(switch.name to switch.word(if (switch.name == "disabled") !on else on))) }
     }
     val confirm = LocalSettings.current.confirmRemoval
+    // a host that counts its rows gives the number of a removed one to the next, which the next press would remove
+    fun drop(ids: List<String>) = act {
+        session.remove(path, ids)
+        state.selected -= ids.toSet()
+    }
+
     fun remove(ids: List<String>) {
-        if (confirm) removing = ids else act { session.remove(path, ids) }
+        if (confirm) removing = ids else drop(ids)
     }
     val selected = state.selected
     val clientTitle = stringResource(Res.string.table_client)
@@ -1487,7 +1493,7 @@ private fun ListView(
                 removing = null
                 if (quiet) scope.launch { store?.arrange { it.copy(confirmRemoval = false) } }
                 table.requestFocus()
-                act { session.remove(path, ids) }
+                drop(ids)
             }
         }
         confirming?.let { (action, ids) ->

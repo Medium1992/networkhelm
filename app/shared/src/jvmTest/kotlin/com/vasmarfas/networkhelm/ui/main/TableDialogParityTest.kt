@@ -179,6 +179,9 @@ class TableDialogParityTest {
         assertEquals(listOf(listOf("*2")), router.removed)
         assertTrue(store.current.confirmRemoval)
 
+        // a removed row is not chosen any more. A click right after the first one would be a double click
+        mainClock.advanceTimeBy(1_000)
+        onNodeWithText("drop").performClick()
         onNodeWithTag("table").performKeyInput { pressKey(Key.Delete) }
         waitUntil(timeoutMillis = 5_000) { seen(question) }
         onNodeWithTag("ask-again").performClick()
