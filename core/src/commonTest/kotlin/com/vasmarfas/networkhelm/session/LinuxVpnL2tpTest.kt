@@ -134,6 +134,14 @@ class LinuxVpnL2tpTest {
         assertEquals("systemctl stop xl2tpd && ${ikeTerminate("networkhelm-l2tp")}", host.ran.last())
     }
 
+    // on Debian 13 the unit of xl2tpd is made of its script of init and stayed active as xl2tpd was gone, so a start did nothing
+    @Test
+    fun aServerThatEndedByItselfStartsAgain() = runTest {
+        val host = host(made, "xl2tpd\nswanctl\nsystemctl\n", "! systemctl show" to ok())
+        SshHostSession(host, device, linux = true).run(l2tp, "up", emptyMap()).toList()
+        assertEquals("! systemctl show -p SubState xl2tpd 2>/dev/null | grep -q exited || systemctl stop xl2tpd; systemctl start xl2tpd", host.ran.last())
+    }
+
     private val empty = "--nh-l2tp-- inactive disabled\n--nh-l2tp-ppp--\n--nh-l2tp-users--\n"
 
     // the scan of a host with its default route on eth0, written to the format of the lab on 18.11

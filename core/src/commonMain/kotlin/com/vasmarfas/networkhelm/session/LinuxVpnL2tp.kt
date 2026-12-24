@@ -173,9 +173,10 @@ internal class LinuxVpnL2tp(
         if (result.exitStatus != 0) throw DeviceException(ErrorCategory.Api, "xl2tpd did not start: ${hidden(result.output.trim().ifEmpty { result.error.trim() })}")
     }
 
-    // a server that stops ends the SAs of its IPsec too; swanctl unloads no single connection, so charon keeps it for the next start
+    // a server that stops ends the SAs of its IPsec too; swanctl unloads no single connection, so charon keeps it for the next start. On
+    // Debian xl2tpd has a script of init alone, which systemd takes for active after xl2tpd has ended and would not start again
     private suspend fun bring(command: String): List<Item> {
-        root.masked(if (command == "up") "systemctl start xl2tpd" else "systemctl stop xl2tpd && ${ikeTerminate("networkhelm-l2tp")}")
+        root.masked(if (command == "up") "! $L2TP_EXITED || systemctl stop xl2tpd; systemctl start xl2tpd" else "systemctl stop xl2tpd && ${ikeTerminate("networkhelm-l2tp")}")
         return emptyList()
     }
 
@@ -418,6 +419,7 @@ private val L2TP_ARGUMENTS = listOf(
 )
 
 private const val L2TP_UNIT = "xl2tpd.service"
+private const val L2TP_EXITED = "systemctl show -p SubState xl2tpd 2>/dev/null | grep -q exited"
 private const val L2TP_HOOK = "/etc/systemd/system/xl2tpd.service.d/networkhelm-nat-l2tp.conf"
 private val L2TP_HOST = Regex("[A-Za-z0-9.:-]+")
 private val L2TP_CLIENT_NAME = Regex("[a-z0-9][a-z0-9-]{0,9}")
@@ -496,7 +498,7 @@ private const val L2TP_MOBILECONFIG = """<?xml version="1.0" encoding="UTF-8"?>
 
 // the service of xl2tpd, its settings and those of the file of pppd made here without comments, the users of this server in
 // chap-secrets by name, never their passwords, and whether charon has the IPsec of L2TP
-private val L2TP_STATE = $$"""echo "--nh-l2tp-- $(systemctl is-active xl2tpd 2>/dev/null) $(systemctl is-enabled xl2tpd 2>/dev/null)"
+private val L2TP_STATE = $$"""echo "--nh-l2tp-- $($$L2TP_EXITED && echo inactive || systemctl is-active xl2tpd 2>/dev/null) $(systemctl is-enabled xl2tpd 2>/dev/null)"
 [ ! -f /etc/xl2tpd/xl2tpd.conf ] || grep -vE '^[[:space:]]*([;#]|$)' /etc/xl2tpd/xl2tpd.conf
 echo --nh-l2tp-ppp--
 [ ! -f /etc/ppp/options.networkhelm-l2tp ] || grep -vE '^[[:space:]]*(#|$)' /etc/ppp/options.networkhelm-l2tp
