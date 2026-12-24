@@ -193,6 +193,32 @@ class LinuxDockerContainersTest {
     }
 
     @Test
+    fun aContainerTheEngineDeletesOnItsStopIsNotDeletedAgainAndIsMadeAnewWhenItsReplacementDoesNotStart() = runTest {
+        val old = "87deced11966e779b7967cbd3cb91973f526454a3aeeb5914eb59e069bd6c59d"
+        val new = "e736fc8bafbea47449f6baca64e002291d34ea098d7626d38eb623485bd07380"
+        val inspected = INSPECT_29.replace(""""AutoRemove":false""", """"AutoRemove":true""")
+        fun starting(start: ByteArray) = host(
+            "GET /v1.56/containers/$old/json " to engineAnswer(inspected), "POST /v1.56/containers/create" to engineAnswer(CREATED_C3, "201 Created"),
+            "POST /v1.56/containers/$new/start " to start, "POST /v1.56/containers/$old/" to ENGINE_NO_CONTENT, "DELETE /v1.56/containers/$new" to ENGINE_NO_CONTENT,
+        )
+        val steps = listOf(
+            "POST /v1.56/containers/$old/rename?name=nh-sample-web-replaced", "POST /v1.56/containers/create?name=nh-sample-web",
+            "POST /v1.56/containers/$old/stop", "POST /v1.56/containers/$new/start",
+        )
+        val good = starting(ENGINE_NO_CONTENT)
+        assertNotNull(table(good).set)(old, mapOf("command" to "sleep 60", "recreate" to "true"))
+        assertEquals(steps, lines(good).filterNot { it.startsWith("GET") })
+
+        val bad = starting(engineAnswer("""{"message":"exec: \"slep\": executable file not found"}""", "400 Bad Request"))
+        val failed = assertFailsWith<DeviceException> { assertNotNull(table(bad).set)(old, mapOf("command" to "slep 60", "recreate" to "true")) }
+        assertTrue(failed.message.orEmpty().startsWith("exec: \"slep\""))
+        assertEquals(
+            steps + listOf("DELETE /v1.56/containers/$new?force=1", "POST /v1.56/containers/create?name=nh-sample-web", "POST /v1.56/containers/$new/start"),
+            lines(bad).filterNot { it.startsWith("GET") },
+        )
+    }
+
+    @Test
     fun aNewContainerTakesTheFieldsGivenPullsAMissingImageAndStarts() = runTest {
         lateinit var host: DockerHost
         host = DockerHost(listOf("docker system dial-stdio </dev/null" to ok())) {

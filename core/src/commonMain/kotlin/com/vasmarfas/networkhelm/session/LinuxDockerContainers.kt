@@ -143,6 +143,9 @@ internal class DockerContainers(private val api: DockerApi) {
         val old = inspected.text("Name").removePrefix("/")
         val name = changes["name"]?.ifEmpty { null } ?: old
         val running = inspected.inner("State")?.flag("Running") == true
+        // one with AutoRemove is deleted by the engine as soon as it stops
+        val leaves = running && inspected.hostConfig()?.flag("AutoRemove") == true
+        var stopped = false
         val current = "/containers/${urlEncoded(inspected.text("Id"))}"
         api.send("POST", "$current/rename?name=${urlEncoded("$old-replaced")}")
         val replacement = try {
@@ -152,24 +155,38 @@ internal class DockerContainers(private val api: DockerApi) {
             throw e
         }
         try {
-            for ((network, endpoint) in spec.extra) {
-                api.send("POST", "/networks/${urlEncoded(network)}/connect", buildJsonObject {
-                    put("Container", replacement)
-                    put("EndpointConfig", endpoint)
-                })
-            }
+            connect(replacement, spec)
             if (running) {
                 api.send("POST", "$current/stop")
+                stopped = true
                 api.send("POST", "/containers/$replacement/start")
             }
         } catch (e: DeviceException) {
             undo(e) { api.send("DELETE", "/containers/$replacement?force=1") }
+            if (leaves && stopped) {
+                undo(e) {
+                    val before = Spec.of(inspected, keepAnonymous = true)
+                    val again = made(old, before)
+                    connect(again, before)
+                    api.send("POST", "/containers/$again/start")
+                }
+                throw e
+            }
             undo(e) { api.send("POST", "$current/rename?name=${urlEncoded(old)}") }
             if (running) undo(e) { api.send("POST", "$current/start") }
             throw e
         }
-        api.send("DELETE", "$current?force=1")
+        if (!leaves) api.send("DELETE", "$current?force=1")
         return replacement
+    }
+
+    private suspend fun connect(container: String, spec: Spec) {
+        for ((network, endpoint) in spec.extra) {
+            api.send("POST", "/networks/${urlEncoded(network)}/connect", buildJsonObject {
+                put("Container", container)
+                put("EndpointConfig", endpoint)
+            })
+        }
     }
 
     // the copy starts stopped: the ports of the host it takes are still the original's
