@@ -68,7 +68,7 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
             actions[path].orEmpty().filter { it !in schema.commands && it !in lacking }
         val listed = mutableMapOf<String, List<String>>()
         val local = localReferences[path.toString()].orEmpty()
-        val printed = states + localStates[path.toString()].orEmpty()
+        val printed = if (schema.kind == NodeKind.Command) emptySet() else states + localStates[path.toString()].orEmpty()
         val arguments = (known + more.map { typed[it] ?: Argument(it, ValueType.Text()) }).map { argument ->
             if (argument.name in printed) return@map argument.copy(readOnly = true)
             val source = (local[argument.name] ?: references[argument.name])?.takeIf { offer && argument.type == ValueType.Text() && !argument.readOnly } ?: return@map argument
@@ -89,9 +89,28 @@ class PackFieldsSession(private val delegate: DeviceSession, packs: Collection<P
         val listArguments = mapOf("comment" to Argument("comment", ValueType.Text()), "disabled" to Argument("disabled", ValueType.YesNo))
 
         // print of RouterOS 6 gives them among the settings of a row, and add refuses a copy of the row that repeats them
-        val states = setOf("DHCP", "actual-interface", "default", "dynamic", "free", "global", "idle-time", "inactive", "invalid", "link-local", "raw-value", "running", "status", "vcno")
+        val states = setOf(
+            "DHCP", "about", "active-server", "actual-interface", "actual-mtu", "agent-circuit-id", "agent-remote-id", "backup", "bgp-signaled", "blocked", "builtin", "bypassed",
+            "cisco-bgp-signaled", "current-address", "current-peers", "current-remote-address", "default", "default-name", "deprecated", "dynamic", "expires-after", "failure",
+            "free", "global", "grp-authority", "grp-member", "hw-crypto", "hw-offload-group", "idle-time", "inactive", "invalid", "last-seen", "link-local", "loop-protect-status",
+            "master", "match-count", "name-count", "pause-left", "pause-till", "port-number", "proxy-status", "radius", "rate-limited", "raw-value", "resolved-address", "running",
+            "slave", "status", "transit-capable", "used", "vcno",
+        )
 
-        val localStates = mapOf("interface/vlan" to setOf("mac-address"))
+        val localStates = mapOf(
+            "interface/bonding" to setOf("mac-address"),
+            "interface/eoip" to setOf("l2mtu"),
+            "interface/eoipv6" to setOf("l2mtu"),
+            "interface/macvlan" to setOf("l2mtu"),
+            "interface/ovpn-client" to setOf("tls-auth"),
+            "interface/vlan" to setOf("l2mtu", "mac-address"),
+            "interface/vrrp" to setOf("mac-address"),
+            "interface/vxlan" to setOf("l2mtu"),
+            "ip/dhcp-client" to setOf("netmask"),
+            "ip/dhcp-server/lease" to setOf("age", "src-mac-address"),
+            "ip/ipsec/peer" to setOf("responder"),
+            "ipv6/dhcp-server" to setOf("duid"),
+        )
 
         val references = mapOf(
             "interface" to "interface",

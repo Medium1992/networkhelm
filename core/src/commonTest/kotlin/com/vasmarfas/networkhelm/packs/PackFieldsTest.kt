@@ -111,9 +111,10 @@ class PackFieldsTest {
     @Test
     fun theStatesOfARowAreNotCopiedWithItsSettings() = runTest {
         val row = mapOf("name" to "host.rd.test", "address" to "192.0.2.7", "ttl" to "1d", "dynamic" to "false", "disabled" to "false")
+        val told = mapOf("name" to "tunnel", "actual-mtu" to "1280", "about" to "no route to the remote address", "remote-address" to "198.51.100.11")
         val router = object : DeviceSession by PrintedSession() {
             override suspend fun describe(path: MenuPath) =
-                MenuSchema(path, NodeKind.List, emptyList(), listOf("print", "add", "set", "remove"), row.map { (name, _) -> Argument(name, ValueType.Text()) })
+                MenuSchema(path, NodeKind.List, emptyList(), listOf("print", "add", "set", "remove"), (row + told).map { (name, _) -> Argument(name, ValueType.Text()) })
         }
         val session = PackFieldsSession(router, bundledPacks().values)
         val dns = MenuPath.parse("ip/dns/static")
@@ -123,6 +124,8 @@ class PackFieldsTest {
         val port = MenuPath.parse("interface/bridge/port")
         val ether = Item("*2", mapOf("interface" to "ether3", "bridge" to "bridge1", "status" to "inactive"))
         assertEquals("/interface bridge port add interface=ether3 bridge=bridge1", addCommands(Platform.RouterOs, port, session.describe(port), listOf(ether)))
+        val tunnel = session.describe(MenuPath.parse("interface/6to4"))
+        assertEquals("/interface 6to4 add name=tunnel remote-address=198.51.100.11", addCommands(Platform.RouterOs, tunnel.path, tunnel, listOf(Item("*3", told))))
     }
 
     @Test
