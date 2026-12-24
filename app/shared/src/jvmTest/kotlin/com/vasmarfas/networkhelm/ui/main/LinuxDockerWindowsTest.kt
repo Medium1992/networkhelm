@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -383,6 +384,36 @@ class LinuxDockerWindowsTest {
         tab(".env")
         shown("WEB_PORT")
         picture("docker-stack-env")
+    }
+
+    @Test
+    fun theTextOfAStackStaysWhileAnotherTabIsShownUntilItIsSaved() = runDesktopComposeUiTest(1100, 650) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(
+            output = mapOf(
+                "container/stack/config" to listOf(
+                    item("compose", "file" to "/home/nhlab/stacks/nhstack/compose.yaml", "text" to STACK),
+                    item("env", "file" to "/home/nhlab/stacks/nhstack/.env", "text" to "WEB_PORT=18081\n"),
+                ),
+            ),
+            platform = Platform.Ssh,
+        )
+        window(tab(router), DockerCall("stack-compose", "nhstack"))
+        shown("httpd")
+        onNodeWithTag("editor-text").performTextInput("# typed ")
+        tab(".env")
+        shown("WEB_PORT")
+        onNodeWithTag("editor-text").performTextInput("NH_NEW=1\n")
+        tab("Services")
+        tab("compose.yaml *")
+        shown("# typed")
+        onNodeWithTag("docker-stack-save").performClick()
+        shown("the file is saved")
+        assertEquals(mapOf("id" to "nhstack", "compose" to "# typed $STACK"), router.ran.last { it.first == "container/stack/save-config" }.second)
+        onAllNodesWithText("compose.yaml *").assertCountEquals(0)
+        tab(".env *")
+        shown("NH_NEW=1")
+        assertEquals(1, router.ran.count { it.first == "container/stack/config" })
     }
 
     @Test

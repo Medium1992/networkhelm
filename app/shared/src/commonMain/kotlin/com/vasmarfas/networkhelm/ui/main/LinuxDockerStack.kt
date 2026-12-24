@@ -20,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -183,13 +184,15 @@ internal fun StackNew(session: DeviceSession, template: String) {
 @Composable
 internal fun StackView(session: DeviceSession, stack: String, opened: String) {
     var shown by remember(stack) { mutableIntStateOf(STACK_TABS.indexOfFirst { it.first == opened }.coerceAtLeast(0)) }
+    // kept while another tab is shown: a variable of compose.yaml is often added to .env before either is saved
+    val editors = remember(stack) { mutableStateMapOf<String, EditorState>() }
     Column(Modifier.fillMaxSize().testTag("docker-stack")) {
-        TabStrip(STACK_TABS.map { stringResource(it.second) }, shown, { shown = it })
+        TabStrip(STACK_TABS.map { (name, title) -> stringResource(title) + if (editors[name]?.dirty == true) " *" else "" }, shown, { shown = it })
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (STACK_TABS[shown].first) {
                 "services" -> StackServices(session, stack)
                 "log" -> StackLog(session, stack)
-                else -> StackFile(session, stack, STACK_TABS[shown].first)
+                else -> StackFile(session, stack, STACK_TABS[shown].first, editors)
             }
         }
     }
@@ -284,29 +287,27 @@ private fun StackLog(session: DeviceSession, stack: String) {
 // compose.yaml or .env of the stack in the editor; Compose reads the stack with the change before the file is saved, and the
 // compose.yaml of a stack can become a template of the user
 @Composable
-private fun StackFile(session: DeviceSession, stack: String, part: String) {
+private fun StackFile(session: DeviceSession, stack: String, part: String, editors: MutableMap<String, EditorState>) {
     val palette = Theme.palette
     val templates = LocalDockerTemplates.current
-    var editor by remember(stack, part) { mutableStateOf<EditorState?>(null) }
-    var other by remember(stack) { mutableStateOf("") }
     val controls = remember { EditorControls() }
     val template = remember(stack) { TextFieldState(stack) }
     var saved by remember(stack, part) { mutableStateOf(false) }
     var kept by remember(stack) { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var running by remember { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(stack, part, attempt) {
+    suspend fun read() {
         problem = try {
-            val files = session.run(STACK, "config", mapOf("id" to stack)).toList().associateBy { it.id }
-            editor = editor(files[part]?.get("text").orEmpty(), if (part == "compose") Language.Yaml else Language.Config)
-            other = files[if (part == "compose") "env" else "compose"]?.get("text").orEmpty()
+            val files = session.run(STACK, "config", mapOf("id" to stack)).toList().associate { it.id to it["text"].orEmpty() }
+            editors[part] = editor(files[part].orEmpty(), if (part == "compose") Language.Yaml else Language.Config)
+            if ("env" !in editors) editors["env"] = editor(files["env"].orEmpty(), Language.Config)
             null
         } catch (e: DeviceException) {
             e.message
         }
     }
+    LaunchedEffect(stack, part) { if (part !in editors) read() }
     fun act(step: suspend () -> Unit) = scope.launch {
         running = true
         saved = false
@@ -322,7 +323,7 @@ private fun StackFile(session: DeviceSession, stack: String, part: String) {
             running = false
         }
     }
-    val shown = editor
+    val shown = editors[part]
     Column(Modifier.fillMaxSize()) {
         FlowRow(
             Modifier.fillMaxWidth().background(palette.raised).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -332,17 +333,19 @@ private fun StackFile(session: DeviceSession, stack: String, part: String) {
         ) {
             Button(stringResource(Res.string.docker_save), {
                 act {
-                    session.run(STACK, "save-config", mapOf("id" to stack, part to (shown ?: return@act).snapshot())).toList()
+                    val text = (shown ?: return@act).saveSnapshot()
+                    session.run(STACK, "save-config", mapOf("id" to stack, part to text.text)).toList()
+                    shown.markSaved(text)
                     saved = true
                 }
             }, Modifier.testTag("docker-stack-save"), enabled = !running && shown != null, primary = true)
-            Button(stringResource(Res.string.docker_refresh), { attempt++ }, enabled = !running)
+            Button(stringResource(Res.string.docker_refresh), { scope.launch { read() } }, enabled = !running)
             if (part == "compose" && templates != null) {
                 TextField(template, Modifier.width(180.dp), mono = true)
                 Button(stringResource(Res.string.docker_stack_save_template), {
                     act {
                         val title = template.text.toString().trim()
-                        templates.put(StackTemplate(title, (shown ?: return@act).snapshot(), envNames(other)))
+                        templates.put(StackTemplate(title, (shown ?: return@act).snapshot(), envNames(editors["env"]?.snapshot().orEmpty())))
                         kept = title
                     }
                 }, enabled = !running && shown != null && template.text.isNotBlank())
