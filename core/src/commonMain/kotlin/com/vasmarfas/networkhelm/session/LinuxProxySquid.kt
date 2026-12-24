@@ -149,10 +149,12 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
         reread(host)
     }
 
-    // Squid lets a login it knows in for two hours without a look at the file, and its helper misses the second of two changes made within
-    // a second: only a reconfigure ends the login of a removed user and of an old password at once
+    // Squid lets a login it knows in without a look at the file for two hours since its last request, and its helper misses the second of
+    // two changes made within a second. A reconfigure ends the login of a removed user and of an old password at once, from Squid 4 on
+    // only where authenticate_ttl is zero
     private suspend fun reread(host: SquidState) {
-        if (running(host.state)) root.proxied(SQUID_RECONFIGURE)
+        if (!running(host.state)) return
+        if (host.value(LOGIN_TTL) == NO_TIME) root.proxied(SQUID_RECONFIGURE) else edit { it.forgetLogins() }
     }
 
     // the hash is made on the host from the input, by openssl or, on Alpine without it, by cryptpw of busybox; the file is written in place
@@ -335,9 +337,12 @@ private class SquidText(text: String) {
     fun authOn(helper: String) {
         val first = indices(ACL).firstOrNull() ?: end()
         lines.addAll(first, listOf("auth_param basic program $helper $PASSWD", "auth_param basic realm proxy"))
+        forgetLogins()
         insert(ACL, "acl $USERS_ACL proxy_auth REQUIRED", null)
         insert(HTTP_ACCESS, "http_access allow $USERS_ACL", catchAll())
     }
+
+    fun forgetLogins() = set(LOGIN_TTL, listOf("$LOGIN_TTL $NO_TIME"))
 
     // the first parent of cache_peer, through which never_direct sends every request; its login stays where the form leaves it, as one of
     // login=PASS, and its password where its user stays. Squid reads %xx in a login as a character
@@ -372,7 +377,8 @@ private class SquidText(text: String) {
     fun authOff() {
         lines.removeAll { line ->
             val words = line.trim().split(BLANKS)
-            words.take(2) == listOf("auth_param", "basic") || words.take(2) == listOf(ACL, USERS_ACL) || words.first() == HTTP_ACCESS && words.any { it.removePrefix("!") == USERS_ACL }
+            words.take(2) == listOf("auth_param", "basic") || words.take(2) == listOf(ACL, USERS_ACL) || line.trim() == "$LOGIN_TTL $NO_TIME" ||
+                words.first() == HTTP_ACCESS && words.any { it.removePrefix("!") == USERS_ACL }
         }
     }
 }
@@ -435,6 +441,8 @@ private const val ACL = "acl"
 private const val USERS_ACL = "networkhelm_users"
 private const val PEER = "cache_peer"
 private const val PASSWD = "/etc/squid/passwords"
+private const val LOGIN_TTL = "authenticate_ttl"
+private const val NO_TIME = "0 seconds"
 
 private val BLANKS = Regex("\\s+")
 private val SQUID_LIST = Regex("[,;\\s]+")

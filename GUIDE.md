@@ -837,7 +837,7 @@ The window edits squid.conf:
 
 A changed squid.conf goes through `squid -k parse` and comes back on an error. A running Squid takes it with `squid -k reconfigure`, and a new cache_dir restarts it.
 
-Basic Auth of Users adds a rule that lets the users in before `deny all`. The Debian, Fedora and Alpine packages allow `localhost` above it, so from the host itself Squid still lets you in without a login.
+Basic Auth of Users adds a rule that lets the users in before `deny all`. The Debian, Fedora and Alpine packages allow `localhost` above it, so from the host itself Squid still lets you in without a login. It also writes `authenticate_ttl 0 seconds`, so a removed user and an old password stop working at once: without it Squid 4 and later keeps letting in a user it knows. Connections already open go on until they close.
 
 Squid also sums up its access log for 30 days, with rotated and compressed files, by clients and by sites: requests and bytes for a day, a week and a month.
 

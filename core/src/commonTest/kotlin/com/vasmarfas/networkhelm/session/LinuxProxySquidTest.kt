@@ -107,6 +107,7 @@ class LinuxProxySquidTest {
         val written = host.given.single().lines()
         val first = written.indexOfFirst { it.startsWith("acl ") }
         assertEquals(listOf("auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/passwords", "auth_param basic realm proxy"), written.subList(first - 2, first))
+        assertTrue("authenticate_ttl 0 seconds" in written, "$written")
         assertEquals("acl networkhelm_users proxy_auth REQUIRED", written.last { it.startsWith("acl ") })
         assertEquals(listOf("http_access allow localhost", "http_access allow networkhelm_users", "http_access deny all"), written.filter { it.startsWith("http_access") }.takeLast(3))
     }
@@ -115,12 +116,12 @@ class LinuxProxySquidTest {
     fun aUserGetsItsPasswordHashedFromTheInputAndNoCommandHoldsIt() = runTest {
         val host = host(state(auth = true))
         assertEquals("carol", SshHostSession(host, device, linux = true).add(user, mapOf("name" to "carol", "password" to "rd-test-carol")))
-        assertEquals("rd-test-carol\n", host.given.single())
+        assertEquals("rd-test-carol\n", host.given.first())
         assertTrue(host.ran.any { "openssl passwd -apr1 -stdin" in it && "u='carol'" in it }, "${host.ran}")
         assertTrue(host.sent.none { "rd-test-carol" in it }, "${host.sent}")
     }
 
-    // Squid lets a login it knows in for two hours without a look at the file
+    // Squid lets a login it knows in without a look at the file, from version 4 on after a reconfigure too unless authenticate_ttl is zero
     @Test
     fun aRemovedUserAndAnOldPasswordEndAtOnceInARunningSquid() = runTest {
         val changes = listOf<suspend SshHostSession.() -> Unit>(
@@ -130,6 +131,11 @@ class LinuxProxySquidTest {
             val host = host(state(auth = true))
             SshHostSession(host, device, linux = true).change()
             assertEquals("squid -k reconfigure -f /etc/squid/squid.conf", host.ran.last())
+            assertEquals("${file}authenticate_ttl 0 seconds\n", host.given.last())
+            val forgets = host(state(auth = true).replace("coredump_dir", "authenticate_ttl 0 seconds\ncoredump_dir"))
+            SshHostSession(forgets, device, linux = true).change()
+            assertEquals("squid -k reconfigure -f /etc/squid/squid.conf", forgets.ran.last())
+            assertTrue(forgets.given.none { "http_access" in it }, "squid.conf stays as it is")
             val stopped = host(state(auth = true).replace("active", "inactive"))
             SshHostSession(stopped, device, linux = true).change()
             assertTrue(stopped.ran.none { it.startsWith("squid -k") }, "${stopped.ran}")
