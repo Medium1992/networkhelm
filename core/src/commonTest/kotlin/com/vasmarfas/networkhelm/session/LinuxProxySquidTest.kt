@@ -74,6 +74,18 @@ class LinuxProxySquidTest {
         assertTrue("squid -k reconfigure -f /etc/squid/squid.conf" in host.ran, "${host.ran}")
     }
 
+    // Squid asks for a login at the rule of the users and lets a user it knows in there, so what comes after it has no effect
+    @Test
+    fun aNewRuleGoesBeforeTheOneThatLetsTheUsersIn() = runTest {
+        for (users in listOf("networkhelm_users", "people")) {
+            val conf = file.replace("http_access deny all", "acl $users proxy_auth REQUIRED\nhttp_access allow $users\nhttp_access deny all")
+            val host = host(state(auth = true), "cat /etc/squid/squid.conf" to ok(conf))
+            assertEquals("6", SshHostSession(host, device, linux = true).add(access, mapOf("action" to "deny", "acls" to "Safe_ports")))
+            val rules = host.given.single().lines().filter { it.startsWith("http_access") }
+            assertEquals(listOf("http_access deny Safe_ports", "http_access allow $users", "http_access deny all"), rules.takeLast(3))
+        }
+    }
+
     @Test
     fun aRuleMovedToTheTopLeavesTheIncludeWhereItStoodAmongTheRules() = runTest {
         val host = host(state(auth = false))

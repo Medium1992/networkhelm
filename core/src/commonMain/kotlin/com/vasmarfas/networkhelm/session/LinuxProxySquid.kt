@@ -89,7 +89,7 @@ internal class LinuxProxySquid(private val root: Root, private val tools: suspen
     private suspend fun addAccess(values: Map<String, String>): String {
         val line = accessLine(values["action"].orEmpty(), values["acls"].orEmpty())
         var id = ""
-        edit { text -> id = "${text.insert(HTTP_ACCESS, line, text.catchAll())}" }
+        edit { text -> id = "${text.insert(HTTP_ACCESS, line, text.newRule())}" }
         return id
     }
 
@@ -297,8 +297,18 @@ private class SquidText(text: String) {
         slots.forEachIndexed { index, slot -> lines[slot] = rules[order[index] - 1] }
     }
 
-    // the rule that takes every request, http_access deny all, closes the list, and a new rule goes before it
-    fun catchAll(): Int? = indices(HTTP_ACCESS).indexOfFirst { lines[it].trim().split(BLANKS).drop(2) == listOf("all") }.takeIf { it >= 0 }?.plus(1)
+    // the rule that takes every request, http_access deny all, closes the list
+    fun catchAll(): Int? = ruleOf(setOf("all"))
+
+    // a new rule goes before that one and before the one that lets every user in: a user Squid knows gets no further
+    fun newRule(): Int? {
+        val users = indices(ACL).map { lines[it].trim().split(BLANKS) }.filter { it.drop(2) == listOf("proxy_auth", "REQUIRED") }.map { it[1] }
+        return ruleOf(users.toSet() + "all")
+    }
+
+    // the first rule of one acl alone, one of those given
+    private fun ruleOf(acls: Set<String>): Int? =
+        indices(HTTP_ACCESS).indexOfFirst { lines[it].trim().split(BLANKS).drop(2).singleOrNull() in acls }.takeIf { it >= 0 }?.plus(1)
 
     // a directive of one value on one line, or of several values each on its line, at the place of its first line or at the end
     private fun set(key: String, values: List<String>) {

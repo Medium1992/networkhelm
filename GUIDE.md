@@ -831,7 +831,7 @@ The window edits squid.conf:
 - ports, cache, DNS, timeouts and log. Sizes and times are written with units, for example 256 MB or 30 seconds: Squid reads a bare number as bytes or seconds.
 - an upstream proxy that all requests go through (cache_peer with never_direct).
 - caching on or off (cache deny all).
-- http_access rules in order. A new rule goes before `http_access deny all`. Dragging keeps rules on their side of an `include`.
+- http_access rules in order. A new rule goes before `http_access deny all`, and with Basic Auth on before the rule that lets the users in, as Squid reads no rule after it for them. Dragging keeps rules on their side of an `include`.
 - acl lines.
 - basic_ncsa_auth users. Their passwords are hashed on the host: `openssl passwd -apr1`, without openssl `cryptpw` from busybox.
 
