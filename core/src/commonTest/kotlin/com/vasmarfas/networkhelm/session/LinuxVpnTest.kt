@@ -37,6 +37,17 @@ class LinuxVpnTest {
         assertEquals(listOf("AmneziaWG", "true", "amneziawg-tools amneziawg-go"), listOf("name", "installed", "packages").map { amnezia[it] })
     }
 
+    // sstp-client of Debian 13 recommends its plugin of NetworkManager, 161 packages with the desktop, ModemManager and wpasupplicant
+    @Test
+    fun theSstpClientComesWithoutNetworkManager() = runTest {
+        val host = VpnHost(listOf("for t in" to ok("apt-get\nsystemctl\n"), "id -u" to ok("0\n"), "DEBIAN_FRONTEND=noninteractive apt-get" to ok()))
+        install(host, "sstp")
+        assertTrue(host.ran.last().endsWith(" install 'sstp-client' 'network-manager-sstp-' 'network-manager-sstp-gnome-' 2>&1"), host.ran.last())
+        val fedora = VpnHost(listOf("for t in" to ok("dnf\n"), "id -u" to ok("0\n"), "dnf -y install" to ok()))
+        install(fedora, "sstp")
+        assertEquals("dnf -y install 'sstp-client' 2>&1", fedora.ran.last())
+    }
+
     // no distribution of the lab packages AmneziaWG: its tools and amneziawg-go come by a script of their own, after the packages of the
     // other kinds, and what it printed follows theirs
     @Test

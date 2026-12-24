@@ -55,7 +55,7 @@ internal class LinuxVpn(
         val names = chosen.flatMap { it.names(apt) }
         val output = names.takeIf { it.isNotEmpty() }?.let {
             try {
-                packages.install(names)
+                packages.install(names + if (apt) chosen.flatMap { it.without } else emptyList())
             } catch (e: DeviceException) {
                 val missing = MISSING.findAll(e.message.orEmpty()).mapNotNull { match -> match.groupValues.drop(1).firstOrNull { it.isNotEmpty() } }.filter { it in names }.toList()
                 if (missing.isEmpty()) throw e
@@ -69,8 +69,10 @@ internal class LinuxVpn(
 
     // socat reaches the management socket of OpenVPN where nc has no -U; Debian and Ubuntu split strongSwan: EAP-MSCHAPv2 lies in its
     // extauth plugins there, and openssl, gcrypt and curve25519 for the newer proposals in the standard ones. Elsewhere says where a
-    // kind comes from on hosts whose repositories lack it
-    private class Kind(val title: String, val tool: String, val packages: String, val apt: String = packages, val elsewhere: String? = null) {
+    // kind comes from on hosts whose repositories lack it, and without, as apt takes it, what it is not to bring along as recommended
+    private class Kind(
+        val title: String, val tool: String, val packages: String, val apt: String = packages, val elsewhere: String? = null, val without: List<String> = emptyList(),
+    ) {
         fun names(debian: Boolean) = (if (debian) apt else packages).split(' ')
     }
 
@@ -87,7 +89,8 @@ internal class LinuxVpn(
             "pptp" to Kind("PPTP", "pptpd", "pptpd"),
             "pptp-client" to Kind("PPTP Client", "pptp", "pptp", "pptp-linux"),
             "openconnect" to Kind("OpenConnect Client", "openconnect", "openconnect"),
-            "sstp" to Kind("SSTP Client", "sstpc", "sstp-client"),
+            // NetworkManager, which a server would get with the whole desktop, may take over its network
+            "sstp" to Kind("SSTP Client", "sstpc", "sstp-client", without = listOf("network-manager-sstp-", "network-manager-sstp-gnome-")),
             "tailscale" to Kind(
                 "Tailscale", "tailscale", "tailscale",
                 elsewhere = "the repositories of the host have no Tailscale: its own repository comes with curl -fsSL https://tailscale.com/install.sh | sh",
