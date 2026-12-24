@@ -54,6 +54,20 @@ internal val FINE = setOf(
     "/queue/type", "/radius", "/routing/bfd/configuration", "/routing/bfd/session", "/routing/pimsm/interface", "/routing/pimsm/interface-template",
     "/routing/stats/process", "/routing/stats/step", "/tool/netwatch",
 )
+
+// the states of a row, which print as-value of RouterOS 7.17 to 7.19 leaves out unless they are named
+internal val STATES = setOf(
+    "AH", "DHCP", "ESP", "HTTPS", "abandoned", "active", "assured", "attrs-merge", "attrs-updated", "authority", "authorized", "backup", "bgp", "bgp-mpls-vpn",
+    "bgp-signaled", "blackhole", "block-device", "blocked", "bound", "builtin", "busy", "by-romon", "bypassed", "cisco-bgp-signaled", "complete", "confirmed",
+    "connect", "crl", "default", "deprecated", "designated-router", "dhcp", "disabled", "dstnat", "dying", "dynamic", "ecmp", "egress", "empty", "encrypted",
+    "established", "expected", "expired", "external", "fasttrack", "flushing", "formatting", "forwarding", "free", "global", "guid-partition-table", "hold",
+    "hw-aead", "hw-offload", "hw-offloaded", "inactive", "ingress", "invalid", "is-is", "iscsi-export", "issued", "ldp", "limited", "link-local", "local",
+    "logging-active", "mac-cookie", "master", "modem", "mounted", "natt-peer", "negative", "nfs-sharing", "nvme-tcp-export", "on-demand", "operational", "ospf",
+    "partition", "passive", "passthrough", "paused", "preferred", "primary", "private-key", "provisioned", "radius", "raid-member", "raid-member-failed",
+    "rate-limited", "reachable", "read-only", "responder", "revoked", "rip", "router", "rsa", "running", "scheduled", "secondary", "seen-reply", "seen-traffic",
+    "self-originated", "sending-targeted-hello", "slave", "smart-card-key", "srcnat", "static", "stopping", "swap-enabled", "synthetic", "te-sender", "terminal",
+    "terminated", "traffic-eng", "transit-capable", "undoable", "unreachable", "unresolved", "used", "virtual", "vpls", "vpn", "wedged", "wraparound",
+)
 private const val HEX = "0123456789ABCDEF"
 
 internal fun consoleCall(
@@ -63,6 +77,7 @@ internal fun consoleCall(
     encoding: ApiEncoding = ApiEncoding.Utf8,
     portion: IntRange? = null,
     switches: Map<String, Set<String>> = emptyMap(),
+    states: Map<String, Set<String>> = emptyMap(),
 ): ConsoleCall {
     val call = Words(words, encoding)
     val path = call.path
@@ -88,11 +103,13 @@ internal fun consoleCall(
         verb == "print" -> {
             val views = views(refusals)
             val asked = if (PROPLIST in refusals) "" else list
+            val unasked = states[key].orEmpty().takeIf { it.isNotEmpty() && proplist.isEmpty() && PROPLIST !in refusals }
             val part = portion.takeIf { FIND !in refusals && FROM !in refusals }
             val rows = if (part == null) select else " from=\$part"
-            val reads = views.joinToString("; ") { flags -> serialized("$menu as-value${flags.joinToString("") { " $it" }}${given()}$asked$rows", fine = key in FINE) }
+            val reads = (views.map { flags -> flags.joinToString("") { " $it" } + given() + asked } + listOfNotNull(unasked?.let { given() + it.joinToString(",", " proplist=") }))
+                .joinToString("; ") { serialized("$menu as-value$it$rows", fine = key in FINE) }
             val line = if (part == null) reads else ":local part [:pick [$key/find$select] ${part.first} ${part.last + 1}]; :if ([:len \$part] > 0) do={ $reads } else={ :put \"[]\" }"
-            ConsoleCall(line, Reply.Rows, menu = key, offered = views.flatten().toSet() + listOfNotNull(PROPLIST.takeIf { asked.isNotEmpty() }) + if (part == null) emptySet() else setOf(FIND, FROM), proplist = proplist, heavy = part != null, plain = views.first().isEmpty() && DETAIL in views.getOrNull(1).orEmpty())
+            ConsoleCall(line, Reply.Rows, menu = key, offered = views.flatten().toSet() + listOfNotNull(PROPLIST.takeIf { asked.isNotEmpty() || unasked != null }) + if (part == null) emptySet() else setOf(FIND, FROM), proplist = proplist, heavy = part != null, plain = views.first().isEmpty() && DETAIL in views.getOrNull(1).orEmpty())
         }
         verb == "add" -> ConsoleCall(":put [$menu${given()}]", Reply.Id, changes = true)
         verb in CHANGES -> ConsoleCall("$menu$numbers${given()}", Reply.Nothing, changes = true)

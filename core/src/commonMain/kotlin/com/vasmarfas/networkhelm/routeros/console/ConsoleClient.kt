@@ -90,6 +90,9 @@ class ConsoleClient internal constructor(
     // the switches of each menu and command, as the schema tells them
     private val switches = MutableStateFlow(emptyMap<String, Set<String>>())
 
+    // the states of the rows of each menu that this router prints only by their names
+    private val states = MutableStateFlow(emptyMap<String, Set<String>>())
+
     // a settings menu has no rows to find
     private val refused = MutableStateFlow(
         if (dialect == Dialect.Classic) {
@@ -230,7 +233,7 @@ class ConsoleClient internal constructor(
 
     private fun translate(words: List<String>, portion: IntRange? = null) = try {
         when (dialect) {
-            Dialect.Serialize -> consoleCall(words, yesNo.value, refused.value, encoding, portion, switches.value)
+            Dialect.Serialize -> consoleCall(words, yesNo.value, refused.value, encoding, portion, switches.value, states.value)
             Dialect.Classic -> classicCall(words, yesNo.value, refused.value, encoding, portion, switches.value)
         }
     } catch (e: IllegalArgumentException) {
@@ -493,6 +496,10 @@ class ConsoleClient internal constructor(
 
     fun switches(menu: MenuPath, names: Set<String>) {
         if (names.isNotEmpty()) switches.update { it + ("/" + menu.segments.joinToString("/") to names) }
+    }
+
+    fun states(menu: MenuPath, names: Set<String>) {
+        if (names.isNotEmpty()) states.update { it + ("/" + menu.segments.joinToString("/") to names) }
     }
 
     private fun printed(menu: String, rows: List<Map<String, String>>): List<Map<String, String>> {

@@ -568,6 +568,29 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun aRouterThatPrintsNoStatesOfARowIsAskedForThemByName() = runTest {
+        val sent = mutableListOf<String>()
+        suspend fun read(version: String) = RouterOsSession(
+            client(size = 1) { command ->
+                sent += command
+                when {
+                    "request=child" in command -> """[{"type":"self","node-type":"dir"},{"type":"child","name":"get","node-type":"cmd"},{"type":"child","name":"print","node-type":"cmd"}]"""
+                    "request=completion" in command -> listOf("address", "disabled", "dynamic").joinToString(",", "[", "]") { """{"completion":"$it","show":true}""" }
+                    else -> command.split("; ").joinToString("\n") { if ("proplist" in it) """[{".id":"*1","disabled":true,"dynamic":false}]""" else """[{".id":"*1","address":"192.0.2.1/24"}]""" }
+                }
+            },
+            DeviceInfo(Platform.RouterOs, "lab", version, "x86_64", "CHR", setOf("routeros"), setOf("read", "write")),
+            Capabilities(false, false, false, SafeModeKind.None, terminal = true, files = false, export = true, menuContents = true),
+        ).get(MenuPath.parse("ip/address"), "*1")?.values
+
+        assertEquals(mapOf("address" to "192.0.2.1/24", "disabled" to "true", "dynamic" to "false"), read("7.19.6"))
+        assertTrue("/ip/address/print as-value proplist=disabled,dynamic where .id=\"*1\"" in sent.last(), sent.last())
+        sent.clear()
+        assertEquals(mapOf("address" to "192.0.2.1/24"), read("7.20.8"))
+        assertEquals(1, sent.size)
+    }
+
+    @Test
     fun eachRefusedBooleanOfOneCommandIsSentAgainAsYesOrNo() = runTest {
         val sent = mutableListOf<String>()
         val client = client { command ->
