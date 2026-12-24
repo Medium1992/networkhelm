@@ -90,8 +90,8 @@ fun uiKnownPaths(menu: List<MenuEntry>, packs: Collection<Pack>): Map<String, St
     }
 }
 
-// the hidden field a window of one type of a generic table reads the type of its rows from
-internal const val TYPE_FIELD = ".type"
+// the hidden field a window of one type of a generic table reads the type of its rows from. A route has a type of its own besides, .type
+const val TYPE_FIELD = ".row-type"
 
 private object NoConsole : UiSchema {
     override suspend fun members(path: MenuPath): UiMembers? = null
@@ -902,7 +902,9 @@ private fun nativeWindow(window: UiNode, originalForm: UiForm, handled: UiRefere
     val native = natives(window, (form.tabs.flatMap { tab -> tab.items.filterNotNull().map { tab to it } } + form.columns.map { null to it } + form.extras.map { null to it }), emptySet(), handled, form.flags, holders = true, doits = form.doits, active = form.active, own = true, links = form.links + form.buttons) ?: return null
     // the window of one type of a generic table, as Ethernet of Interfaces, shows the rows of that type, which the hidden field of the type tells
     val typeNode = window.text(TYPED_BY)?.let { on -> window.children.firstOrNull { it.name == on && it.text("id") != null } }
-    val type = typeNode?.let { node -> nativeField(UiField(node.name.orEmpty(), node.kind.orEmpty(), true, null, node), TYPE_FIELD, handled) }
+    // a new row goes out with the type of the window, which its form does not show
+    val typed = window.attrs["typevalue"]?.let { mapOf("def" to it) }.orEmpty()
+    val type = typeNode?.let { node -> nativeField(UiField(node.name.orEmpty(), node.kind.orEmpty(), true, null, UiNode(node.kind, node.attrs + typed, node.children)), TYPE_FIELD, handled, editable = typed.isNotEmpty()) }
     val lookups = buildMap<String, PackLookup> {
         for (column in form.columns) {
             if (column.kind != "lookup" || column.label in native.named || native.spec.single) continue

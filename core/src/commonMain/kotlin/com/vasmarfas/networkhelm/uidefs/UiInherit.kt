@@ -6,6 +6,9 @@ internal const val TYPED_BY = "typedby"
 // a window of one type that has no tab of its own and only opens the rows of its type
 internal const val TYPED_ONLY = "typedonly"
 
+// what a generic window says of itself alone, as All Routes that is hidden and Interface that adds nothing: the window of a type has marks of its own
+private val ownMarks = setOf("title", "hide", "nonpublic", "nonaddable", "removable")
+
 private class Section(val tab: UiNode?, val nodes: MutableList<UiNode>)
 
 private fun sections(children: List<UiNode>): List<Section> {
@@ -71,5 +74,5 @@ private fun merged(generic: UiNode, own: UiNode): UiNode {
     }
     val children = base.first().nodes + loose + tabs.sortedBy { it.tab?.number("priority") ?: 0L }.flatMap { listOfNotNull(it.tab) + it.nodes } + level
     // a window of a type without a name of its own, as Ethernet, keeps the name of the generic one, which titles its rows: Interface > ether1
-    return UiNode(own.kind, generic.attrs - "title" + (own.attrs - "inherit"), children)
+    return UiNode(own.kind, generic.attrs - ownMarks + (own.attrs - "inherit"), children)
 }

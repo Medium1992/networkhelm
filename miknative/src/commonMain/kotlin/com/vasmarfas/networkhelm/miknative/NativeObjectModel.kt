@@ -22,6 +22,7 @@ import com.vasmarfas.networkhelm.session.NativeSide
 import com.vasmarfas.networkhelm.session.RouterFacts
 import com.vasmarfas.networkhelm.session.RouterMark
 import com.vasmarfas.networkhelm.session.keepsWindow
+import com.vasmarfas.networkhelm.uidefs.TYPE_FIELD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -340,7 +341,7 @@ class NativeObjectModel(
         items(spec, records).also { made -> records.forEachIndexed { at, record -> record.number(ELEMENT_ID)?.let { into[it] = made[at] } } }
 
     private suspend fun items(spec: PackNative, records: List<M2Message>, offset: Int = 0, typeFilter: Filter? = null): List<Item> {
-        val type = if (typeFilter == null) null else spec.fields.singleOrNull { it.name == ".type" }
+        val type = if (typeFilter == null) null else spec.fields.singleOrNull { it.name == TYPE_FIELD }
         val included = if (typeFilter != null && type != null && !type.optional && !type.hasReferences()) {
             BooleanArray(records.size) { at ->
                 val value = rendered(records[at], type, emptyMap())

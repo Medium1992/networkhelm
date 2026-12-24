@@ -9,6 +9,7 @@ import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackNativeRef
 import com.vasmarfas.networkhelm.session.RouterFacts
+import com.vasmarfas.networkhelm.uidefs.TYPE_FIELD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -599,15 +600,15 @@ class NativeObjectModelTest {
         val connection = NativeConnection.open(client, "admin", "secret", this)
         try {
             val model = NativeObjectModel(connection)
-            val type = PackNativeField(".type", 2, "number")
+            val type = PackNativeField(TYPE_FIELD, 2, "number")
             val ref = PackNativeField("ref", 3, "number", refers = PackNativeRef(listOf(167, RESOURCES), listOf(4)))
             val spec = PackNative(listOf(167, DEVICES), listOf(type, ref), autostart = true)
-            val filter = Filter.And(listOf(Filter.Or(listOf(Filter.Equals(".type", "2")))))
+            val filter = Filter.And(listOf(Filter.Or(listOf(Filter.Equals(TYPE_FIELD, "2")))))
             val rows = checkNotNull(model.readTable(spec, filter) { error("the first page belongs to another tab") })
             assertEquals("#1", rows.single().id)
-            assertEquals("2", rows.single()[".type"])
+            assertEquals("2", rows.single()[TYPE_FIELD])
             val other = spec.copy(fields = listOf(type))
-            assertEquals("#0", checkNotNull(model.readTable(other, Filter.Equals(".type", "1")) {}).single().id)
+            assertEquals("#0", checkNotNull(model.readTable(other, Filter.Equals(TYPE_FIELD, "1")) {}).single().id)
             assertEquals(2, router.asked.size)
         } finally {
             connection.close()

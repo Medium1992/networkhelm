@@ -51,6 +51,30 @@ class UiInheritTest {
     }
 
     @Test
+    fun theMarksOfTheGenericWindowAreItsOwnAndANewRowOfAWindowOfATypeIsOfThatType() = runTest {
+        val marked = gadgets.replace("typeon:'type',", "typeon:'type',hide:1,nonpublic:1,nonaddable:1,").replace("typevalue:2,", "typevalue:2,nonaddable:1,removable:1,")
+        val pack = uiWindowPacks(entries(marked), null).single()
+        assertEquals(listOf("Round", "Square"), pack.window.tabs.map { it.title })
+        val round = assertNotNull(pack.paths.getValue("native/7/0/gadgets/round").native)
+        assertEquals(true to true, round.add to round.remove)
+        val type = round.fields.single { it.name == TYPE_FIELD }
+        assertEquals("1" to true, type.default to type.writable)
+        val square = assertNotNull(pack.paths.getValue("native/7/0/gadgets/square").native)
+        assertEquals(false to true, square.add to square.remove)
+    }
+
+    @Test
+    fun theTypeARowHasBesidesTheTypeOfItsWindowKeepsItsNameAndItsConditions() = runTest {
+        val text = "[{name:'Routes',c:[{title:'All Routes',type:'map',path:[44,21],generic:'route',hide:1,nonpublic:1,typeon:'rtype',c:[" +
+            "{name:'rtype',type:'number',id:'u81',nonpublic:1,ro:1},{name:'type',type:'number',id:'u112',nonpublic:1,ro:1},{name:'General',type:'tab'},{name:'Comment',type:'string',id:'s1'}]}," +
+            "{title:'Routes',type:'map',inherit:'route',typevalue:2,c:[{name:'OSPF',type:'tab',on:'ospf'},{name:'Metric',type:'number',id:'u123',ro:1}," +
+            "{name:'ospf',type:'cond',hidedynamicly:1,c:[{on:'type',pred:{type:'number',value:[6]}}]}]}]}]"
+        val fields = assertNotNull(uiWindowPacks(entries(text), null).single().paths.getValue("native/44/21/routes/routes").native).fields.associateBy { it.name }
+        assertEquals(0x81 to 0x112, fields.getValue(TYPE_FIELD).key to fields.getValue(".type").key)
+        assertEquals(listOf(mapOf(".type" to "6")), fields.getValue("metric").depends)
+    }
+
+    @Test
     fun aWindowOfATypeInAnEntryWithoutANameOnlyOpensTheRowsOfItsTypeAndTheEntryIsNoPartOfTheMenu() = runTest {
         val more = gadgets.dropLast(1) + ",{title:'odd',c:[{title:'Oval',type:'map',inherit:'gen',typevalue:3,c:[{name:'Axis',type:'number',id:'u401'}]}]}]"
         val packs = uiWindowPacks(entries(more), null)
