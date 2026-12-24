@@ -107,9 +107,11 @@ class LinuxVpnOpenConnectTest {
         assertEquals(journal.trim(), failed.message)
         assertTrue(refused.ran.last().startsWith("kill 4242; [ ! -e '/tmp/networkhelm-vpn.Ab12Cd/armed' ] || sh -c 'rm \"\$1/armed\" && rm -rf \"\$1\" && { systemctl stop networkhelm-openconnect-office.service; }'"), refused.ran.last())
 
-        val running = host("active")
-        SshHostSession(running, device, linux = true).run(connections, "down", mapOf("numbers" to "office")).toList()
-        assertEquals("systemctl stop networkhelm-openconnect-office.service", running.ran.last())
+        for (state in listOf("active", "activating")) {
+            val running = host(state)
+            SshHostSession(running, device, linux = true).run(connections, "down", mapOf("numbers" to "office")).toList()
+            assertEquals("systemctl stop networkhelm-openconnect-office.service", running.ran.last(), state)
+        }
         val over = host("active", "echo \"\$SSH_CONNECTION\"; ip -o addr show" to ok("10.10.0.2 50000 10.10.0.9 22\n7: oc-office    inet 10.10.0.9/32 scope global oc-office\n"))
         val kept = assertFailsWith<DeviceException> { SshHostSession(over, device, linux = true).run(connections, "down", mapOf("numbers" to "office")).toList() }
         assertEquals("this session goes over oc-office, and it would end with it", kept.message)

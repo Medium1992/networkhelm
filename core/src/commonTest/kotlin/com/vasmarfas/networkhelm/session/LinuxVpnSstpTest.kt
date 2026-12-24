@@ -103,5 +103,9 @@ class LinuxVpnSstpTest {
         val start = host.ran.single { it.startsWith("systemctl start ") }
         assertTrue(start.startsWith("systemctl start networkhelm-sstp-office.service && for i in \$(seq 20); do ip link show sstp-office") && "sstpc made no device sstp-office in 20 s" in start, start)
         assertTrue("systemctl stop networkhelm-sstp-office.service" in host.ran.single { it.startsWith("B=") }, "${host.ran}")
+
+        val trying = host("for f in /etc/systemd/system/networkhelm-sstp-" to ok(state.replace("office inactive", "office activating")))
+        SshHostSession(trying, device, linux = true).run(connections, "down", mapOf("numbers" to "office")).toList()
+        assertEquals("systemctl stop networkhelm-sstp-office.service", trying.ran.last())
     }
 }

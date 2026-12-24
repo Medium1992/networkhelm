@@ -139,6 +139,18 @@ class LinuxVpnOpenVpnTest {
     }
 
     @Test
+    fun aConnectionThatKeepsTryingStops() = runTest {
+        val connections = MenuPath.parse("vpn/openvpn/connection")
+        val trying = "full=1" to ok(files.replace("office inactive", "office activating"))
+        val host = VpnHost(listOf(tools, login, trying, "systemctl stop" to ok()))
+        SshHostSession(host, device, linux = true).run(connections, "down", mapOf("numbers" to "office")).toList()
+        assertEquals("systemctl stop 'openvpn-client@office'", host.ran.last())
+        val alpine = VpnHost(listOf("for t in" to ok("openvpn\n"), login, trying, "{ [ ! -e" to ok()))
+        SshHostSession(alpine, device, linux = true).run(connections, "down", mapOf("numbers" to "office")).toList()
+        assertEquals("{ [ ! -e /etc/init.d/'openvpn.office' ] || rc-service 'openvpn.office' stop; }", alpine.ran.last())
+    }
+
+    @Test
     fun theDefaultRouteOfIpv6GoesToClientsWithTheNetworkOfIpv6() = runTest {
         val stopped = files.replace("srv active enabled", "srv inactive enabled").replace("--nh-nat-- tun-srv\n", "")
         val host = VpnHost(

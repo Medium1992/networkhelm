@@ -133,14 +133,15 @@ internal class LinuxVpnOpenVpn(
         }
     }
 
-    // a start goes under the guard; a server this session comes in by is not stopped
+    // a start goes under the guard; a server this session comes in by is not stopped. One that fails starts again and again, and a
+    // connection of OpenRC waits for its server: neither is active then
     private suspend fun bring(command: String, arguments: Map<String, String>, find: (OpenVpnState, String) -> OvpnConf): List<Item> {
         val host = state()
         val systemd = systemd()
         for (conf in ids(arguments["numbers"]).map { find(host, it) }) {
             when (command) {
                 "up" -> if (!conf.running) guard.guarded(conf.backup(systemd)) { start(conf, conf.start(systemd)) }
-                "down" -> if (conf.running) {
+                "down" -> {
                     conf.directive("dev")?.let { keepSession(ssh, it) }
                     root.masked(conf.stop(systemd))
                 }
@@ -605,7 +606,7 @@ private val OPENVPN_SCRIPT = $$"""echo "--nh-zone-- $(date +%z)"
 m() { awk '{ l = tolower($0); sub(/^[ \t]+/, "", l) } h && l ~ /^<\/(key|tls-crypt|tls-crypt-v2|tls-auth|secret|pkcs12|auth-user-pass)>/ { h = 0 } !h { print } l ~ /^<(key|tls-crypt|tls-crypt-v2|tls-auth|secret|pkcs12|auth-user-pass)>/ { h = 1 }' "$1"; }
 a() { awk -v k="$1" 'tolower($1) == k { print $2; exit }' "$2"; }
 r() { case "$1" in ""|/*) echo "$1";; *) echo "$2/$1";; esac; }
-s() { x=$(systemctl is-active "$1" 2>/dev/null); [ -n "$x" ] || x=$(rc-service "$2" status 2>/dev/null | sed -n 's/.*status: *//p'); y=$(systemctl is-enabled "$1" 2>/dev/null); [ ! -e "/etc/runlevels/default/$2" ] || y=enabled; echo "${x:-unknown} ${y:-disabled}"; }
+s() { x=$(systemctl is-active "$1" 2>/dev/null); [ -n "$x" ] || x=$(rc-service "$2" status 2>&1 | sed -n 's/.*status: *//p'); y=$(systemctl is-enabled "$1" 2>/dev/null); [ ! -e "/etc/runlevels/default/$2" ] || y=enabled; echo "${x:-unknown} ${y:-disabled}"; }
 for c in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
 [ -f "$c" ] || continue
 grep -qiE '^[[:space:]]*(server|server-bridge|mode[[:space:]]+server)([[:space:]]|$)' "$c" || continue
@@ -856,7 +857,7 @@ private fun OvpnConf.start(systemd: Boolean) = if (systemd) "systemctl start ${u
 
 private fun OvpnConf.restart(systemd: Boolean) = if (systemd) "systemctl restart ${unit()}" else "rc-service ${service()} restart"
 
-private fun OvpnConf.stop(systemd: Boolean) = if (systemd) "systemctl stop ${unit()}" else "rc-service ${service()} stop"
+private fun OvpnConf.stop(systemd: Boolean) = if (systemd) "systemctl stop ${unit()}" else "{ [ ! -e /etc/init.d/${service()} ] || rc-service ${service()} stop; }"
 
 private fun OvpnConf.active(systemd: Boolean) = if (systemd) "systemctl is-active -q ${unit()}" else "rc-service ${service()} status >/dev/null 2>&1"
 

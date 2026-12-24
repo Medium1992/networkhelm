@@ -237,14 +237,15 @@ internal class LinuxVpnPptp(private val ssh: SshSession, private val root: Root,
         }
     }
 
-    // a connection that does not come up is stopped at once; one this session comes in by is not stopped
+    // a connection that does not come up is stopped at once; one this session comes in by is not stopped. One whose server does not
+    // answer starts again and again, and is not active then
     private suspend fun bringClients(command: String, arguments: Map<String, String>): List<Item> {
         val hosts = clients()
         for (client in arguments["numbers"].orEmpty().split(',').filter { it.isNotEmpty() }.map { find(hosts, it) }) {
             val unit = pptpUnit(client.name)
             when (command) {
                 "up" -> if (client.state != "active") guard.guarded(LinuxGuard.Backup("vpn", "true", "systemctl stop $unit")) { root.masked(unitWithDevice(unit, pptpDevice(client.name), "pppd")) }
-                "down" -> if (client.state == "active") {
+                "down" -> {
                     keepSession(ssh, pptpDevice(client.name))
                     root.masked("systemctl stop $unit")
                 }
