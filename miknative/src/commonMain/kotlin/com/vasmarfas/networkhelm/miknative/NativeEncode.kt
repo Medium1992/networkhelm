@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.miknative
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.packs.NATIVE_NO_KEY
 import com.vasmarfas.networkhelm.packs.PackNativeField
 
 private const val WORD = 0xFFFFFFFFL
@@ -84,6 +85,8 @@ private fun valued(field: PackNativeField, text: String, resolved: Map<Long, Str
         field.kind == "multi" -> listOf(field.key to M2Value.Messages(listed(text).map { element -> M2Message(encoded(field.parts.single(), element, resolved).map { M2Field(it.first, it.second) }) }))
         // the parts of a tuple stand in the text as the reader joins them, Nth of a rule as 3 1
         field.kind == "tuple" -> shared(field, field.parts, text.trim(), resolved)
+        // an address of a list is the whole message of its element
+        field.key == NATIVE_NO_KEY -> addressOf(field, text, resolved)
         second == null -> listOf(field.key to scalar(field, text, resolved))
         field.kind == "macnetwork" -> listOf(
             field.key to M2Value.Raw(macOf(field, text.substringBefore('/'))),
@@ -409,6 +412,8 @@ private fun addressOf(field: PackNativeField, text: String, resolved: Map<Long, 
         groups.size == 6 && groups.all { it.length == 2 } -> fields += ADDRESS_MAC to M2Value.Raw(macOf(field, rest))
         groups.size > 2 -> fields += ADDRESS_V6 to M2Value.Address6(ipv6Of(field, rest))
         named != null -> fields += ADDRESS_INTERFACE to M2Value.U32(named)
+        // 65001:7 is a route distinguisher or a target of routes
+        groups.size == 2 -> fields += ADDRESS_DISTINGUISHER to M2Value.Text(rest)
         else -> fields += ADDRESS_NAME to M2Value.Text(rest)
     }
     if (length.isNotEmpty()) fields += ADDRESS_LENGTH to M2Value.U32(prefixOf(field, length, IPV6_BITS))

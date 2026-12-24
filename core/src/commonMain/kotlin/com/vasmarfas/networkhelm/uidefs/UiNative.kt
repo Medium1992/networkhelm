@@ -121,7 +121,7 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
         val parts = node.children.map { nativeField(UiField(it.label.orEmpty(), it.kind.orEmpty(), true, null, it), name, windows, inside = true, editable = edit, writing = writing) ?: return null }
         return parts.takeIf { it.isNotEmpty() }?.let { PackNativeField(name, NATIVE_NO_KEY, "tuple", flag = flag, negation = negation, parts = it, separator = node.text("sep"), writable = edit && it.all { part -> part.writable }) }
     }
-    if (inside && node.kind == "addr" && node.text("id") == null) return PackNativeField(name, NATIVE_NO_KEY, "addr", refers = INTERFACE_NAMES, flag = flag, negation = negation)
+    if (inside && node.kind == "addr" && node.text("id") == null) return PackNativeField(name, NATIVE_NO_KEY, "addr", refers = INTERFACE_NAMES, flag = flag, negation = negation, writable = editable && "addr" in writing)
     if (node.kind == "tags") {
         val id = node.text("id")?.takeIf { it.startsWith('M') } ?: return null
         val tag = node.children.singleOrNull()?.takeIf { it.kind == "tag" && it.children.size == 2 } ?: return null

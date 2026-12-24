@@ -2,6 +2,7 @@ package com.vasmarfas.networkhelm.miknative
 
 import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
+import com.vasmarfas.networkhelm.packs.NATIVE_NO_KEY
 import com.vasmarfas.networkhelm.packs.NATIVE_WRITABLE_KINDS
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackNativeRef
@@ -153,12 +154,14 @@ class NativeEncodeTest {
         assertEquals(listOf(ADDRESS_INTERFACE to M2Value.U32(2)), address("ether1", mapOf(2L to "ether1")))
         assertEquals(listOf(ADDRESS_INTERFACE to M2Value.U32(2)), address("%ether1", mapOf(2L to "ether1")))
         assertEquals(listOf(ADDRESS_NAME to M2Value.Text("example.com")), address("example.com", mapOf(2L to "ether1")))
+        assertEquals(listOf(ADDRESS_DISTINGUISHER to M2Value.Text("65001:7")), address("65001:7"))
+        assertEquals(listOf(ADDRESS_INTERFACE to M2Value.U32(2)), address("vlan:7", mapOf(2L to "vlan:7")))
     }
 
     @Test
     fun anAddressReadsBackAsItWasTyped() {
         val field = field("addr", "m")
-        for (text in listOf("10.0.2.2", "example.com", "2001:db8::1", "02:5A:3C:91:0F:E7", "10.0.0.0/8")) {
+        for (text in listOf("10.0.2.2", "example.com", "2001:db8::1", "02:5A:3C:91:0F:E7", "10.0.0.0/8", "65001:7", "192.0.2.1:7")) {
             assertEquals(text, written(field, value(field, text), null), text)
         }
     }
@@ -218,6 +221,17 @@ class NativeEncodeTest {
             elements,
         )
         assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { encoded(list, "nothing", null) }.category)
+    }
+
+    @Test
+    fun theAddressesOfAListAreTheElementsThemselves() {
+        val servers = PackNativeField("x", 0xA, "multi", letter = "M", parts = listOf(PackNativeField("x", NATIVE_NO_KEY, "addr", writable = true)), writable = true)
+        val sent = encoded(servers, "192.0.2.1, 2001:db8::1, ntp.example.net, 10.0.0.0/8", null).single()
+        assertEquals(0xA, sent.first)
+        assertEquals(
+            listOf(listOf(ADDRESS_V4), listOf(ADDRESS_V6), listOf(ADDRESS_NAME), listOf(ADDRESS_V4, ADDRESS_LENGTH)),
+            (sent.second as M2Value.Messages).value.map { address -> address.fields.map { it.key } },
+        )
     }
 
     @Test
