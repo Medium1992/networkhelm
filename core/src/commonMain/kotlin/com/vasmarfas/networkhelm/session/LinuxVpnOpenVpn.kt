@@ -580,17 +580,21 @@ internal fun parseOpenVpn(text: String): OpenVpnState {
 }
 
 // a command to the management interface of a server and its answer; the password the interface asks for goes from its file on the
-// host, and socat reaches a socket of unix, else nc where it has -U
+// host, and socat reaches it, else nc, for a socket of unix where it has -U. The end of the input closes the connection, as OpenVPN
+// drops an answer not sent yet when it reads quit; one nc passes that end on with -q, another with -N, others by themselves
 internal suspend fun Root.manage(server: OvpnConf, command: String): String {
     val management = server.directive("management")?.split(BLANKS) ?: throw DeviceException(ErrorCategory.Unsupported, "${server.name} has no management interface to end a session with")
     val password = management.getOrNull(2)?.let { "head -n 1 ${quote(server.path(it))}; " }.orEmpty()
-    val connect = if (management.getOrNull(1) == "unix") {
+    val (socat, nc) = if (management.getOrNull(1) == "unix") {
         val socket = quote(server.path(management[0]))
-        "if command -v socat >/dev/null 2>&1; then socat - UNIX-CONNECT:$socket; else nc -U $socket; fi"
+        "UNIX-CONNECT:$socket" to "-U $socket"
     } else {
-        "nc ${quote(management[0])} ${quote(management.getOrElse(1) { "" })}"
+        val host = management[0]
+        val port = quote(management.getOrElse(1) { "" })
+        "TCP:${quote(if (':' in host) "[$host]" else host)}:$port" to "${quote(host)} $port"
     }
-    return masked("{ ${password}printf '%s\\nquit\\n' ${quote(command)}; } | { $connect; }")
+    val connect = "if command -v socat >/dev/null 2>&1; then socat -t 5 - $socat; else case \"\$(nc -h 2>&1)\" in *-q*) nc -q 5 $nc;; *-N*) nc -N $nc;; *) nc $nc;; esac; fi"
+    return masked("{ ${password}printf '%s\\n' ${quote(command)}; } | { $connect; }")
 }
 
 // the servers among the configurations of openvpn-server@ and openvpn@ with their lines that hold no key and the status file each

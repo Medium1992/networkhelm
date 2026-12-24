@@ -287,7 +287,7 @@ class LinuxVpnOpenVpnTest {
 
         session.set(clients, "srv/laptop", mapOf("disabled" to "yes"))
         assertEquals("ifconfig-push 10.8.0.10 255.255.255.0\ndisable\n", host.given.last())
-        assertTrue(host.ran.last().startsWith("{ printf '%s\\nquit\\n' 'kill laptop'; } | {"), host.ran.last())
+        assertTrue(host.ran.last().startsWith("{ printf '%s\\n' 'kill laptop'; } | {"), host.ran.last())
 
         session.remove(clients, listOf("srv/phone"))
         val revoked = host.ran.single { "revoke" in it }

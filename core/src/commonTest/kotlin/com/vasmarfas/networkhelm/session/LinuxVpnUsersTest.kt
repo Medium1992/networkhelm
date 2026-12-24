@@ -73,7 +73,7 @@ class LinuxVpnUsersTest {
         assertTrue(host.given.any { "#[disabled] [Peer]\n#[disabled] # Name = laptop\n#[disabled] PublicKey = $laptopKey" in it }, "${host.given}")
         assertTrue("ifconfig-push 10.8.0.10 255.255.255.0\ndisable\n" in host.given, "${host.given}")
         assertTrue(host.ran.any { it.startsWith("wg set 'wg0' peer '$laptopKey' remove") }, "${host.ran}")
-        assertTrue(host.ran.last().startsWith("{ printf '%s\\nquit\\n' 'kill laptop'; }"), host.ran.last())
+        assertTrue(host.ran.last().startsWith("{ printf '%s\\n' 'kill laptop'; }"), host.ran.last())
     }
 
     @Test
