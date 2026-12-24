@@ -239,6 +239,16 @@ class LinuxVpnIpsecTest {
         assertTrue(host.ran.last().startsWith("cd /etc/swanctl && rm -f conf.d/networkhelm-rw.conf networkhelm/networkhelm-rw-ca.key"), host.ran.last())
     }
 
+    @Test
+    fun charonOfOpenRcIsAskedOnceItAnswers() = runTest {
+        val stopped = state(false).substringBefore("--nh-unit--") + "--nh-unit-- - service\n"
+        val host = host(false, "echo --nh-loaded--" to ok(stopped), "rc-service strongswan start" to ok())
+        SshHostSession(host, device, linux = true).add(ipsec, mapOf("name" to "rw", "server-id" to "vpn.example.net"))
+        val started = host.ran.indexOf("rc-service strongswan start && for i in \$(seq 20); do swanctl --stats >/dev/null 2>&1 && break; sleep 1; done")
+        assertTrue(host.ran[started + 1].startsWith("swanctl --stats"), "${host.ran}")
+        assertTrue(host.ran.none { "restart" in it }, "${host.ran}")
+    }
+
     // in the lab on 18.11 a server of the first round with the same identity answered the client of a new one, and its CA failed the check
     // of the client: charon takes the first connection that answers as the identity asked for
     @Test

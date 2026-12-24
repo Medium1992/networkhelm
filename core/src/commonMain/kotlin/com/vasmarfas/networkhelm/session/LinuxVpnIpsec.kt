@@ -160,10 +160,10 @@ internal class LinuxVpnIpsec(private val ssh: SshSession, private val root: Root
         return connection
     }
 
-    // swanctl talks to charon, which its service starts
+    // swanctl talks to charon, which its service starts; OpenRC does not wait until it answers
     private suspend fun running(host: IpsecState) {
         if (host.active) return
-        root.masked(host.unit?.let { "systemctl start ${quote(it)}" } ?: "rc-service strongswan start")
+        root.masked(host.unit?.let { "systemctl start ${quote(it)}" } ?: "rc-service strongswan start && $CHARON_ANSWERS")
     }
 
     // charon takes its plugins as it starts, so the ones a package brought later need a restart; without them the server answers its
@@ -172,7 +172,7 @@ internal class LinuxVpnIpsec(private val ssh: SshSession, private val root: Root
         suspend fun missing() = EAP_PLUGINS - root.masked("swanctl --stats 2>/dev/null; true").lines().firstOrNull { it.trim().startsWith("loaded plugins:") }
             ?.substringAfter(':')?.trim()?.split(' ')?.toSet().orEmpty()
         if (missing().isEmpty()) return
-        root.masked(host.unit?.let { "systemctl restart ${quote(it)}" } ?: "rc-service strongswan restart")
+        root.masked(host.unit?.let { "systemctl restart ${quote(it)}" } ?: "rc-service strongswan restart && $CHARON_ANSWERS")
         missing().ifEmpty { null }?.let { throw DeviceException(ErrorCategory.Unsupported, "charon has no plugin ${it.joinToString(", ")}, which libcharon-extauth-plugins brings on Debian and Ubuntu") }
     }
 
@@ -894,6 +894,7 @@ private fun l2tpClientConf(name: String) = "/etc/swanctl/conf.d/$L2TP_PREFIX-$na
 
 private const val PREFIX = "networkhelm-"
 private const val USERS = "/etc/swanctl/conf.d/networkhelm-users.conf"
+private const val CHARON_ANSWERS = "for i in \$(seq 20); do swanctl --stats >/dev/null 2>&1 && break; sleep 1; done"
 private const val OFF = "#[disabled] "
 private const val PART = "--nh-part--"
 
