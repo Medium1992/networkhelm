@@ -733,7 +733,8 @@ internal class LinuxHost(private val ssh: SshSession, password: String? = null, 
             names.joinToString(" && ") { name ->
                 when (command) {
                     "enable" -> "rc-update add $name default"
-                    "disable" -> "rc-update -a del $name"
+                    // -a fails over each runlevel the service is not in
+                    "disable" -> "{ rc-update -a del $name || ! rc-update show | grep -q '^ *$name |'; }"
                     else -> "rc-service $name $command"
                 }
             }

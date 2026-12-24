@@ -470,7 +470,7 @@ class LinuxAdminTest {
         val host = Host(
             listOf(
                 "for t in" to ok("apt-get\nrc-service\n"), "id -u" to ok("0\n"), "DEBIAN_FRONTEND=noninteractive apt-get" to ok("Setting up rd-test (1.0) ...\n"),
-                "rc-service" to ok(), "rc-update" to ok(),
+                "rc-service" to ok(), "{ rc-update" to ok(),
             ),
         )
         val session = SshHostSession(host, device, linux = true)
@@ -485,7 +485,7 @@ class LinuxAdminTest {
 
         session.run(MenuPath.parse("system/service"), "restart", mapOf("numbers" to "sshd")).toList()
         session.run(MenuPath.parse("system/service"), "disable", mapOf("numbers" to "crond")).toList()
-        assertEquals(listOf("rc-service sshd restart", "rc-update -a del crond"), host.ran.takeLast(2))
+        assertEquals(listOf("rc-service sshd restart", "{ rc-update -a del crond || ! rc-update show | grep -q '^ *crond |'; }"), host.ran.takeLast(2))
     }
 
     @Test
