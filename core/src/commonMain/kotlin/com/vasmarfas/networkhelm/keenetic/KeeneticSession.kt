@@ -28,6 +28,7 @@ import com.vasmarfas.networkhelm.session.DeviceSession
 import com.vasmarfas.networkhelm.session.SafeMode
 import com.vasmarfas.networkhelm.session.Stage
 import com.vasmarfas.networkhelm.session.TextStore
+import com.vasmarfas.networkhelm.session.emptied
 import com.vasmarfas.networkhelm.session.keep
 import com.vasmarfas.networkhelm.session.outliving
 import com.vasmarfas.networkhelm.session.polled
@@ -177,7 +178,7 @@ class KeeneticSession(
     override suspend fun add(path: MenuPath, values: Map<String, String>): String = edit { node(path).add(values) }
 
     override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) {
-        edit { node(path).set(id, changes) }
+        edit { node(path).set(id, emptied(changes)) }
     }
 
     override suspend fun remove(path: MenuPath, ids: List<String>) {
@@ -189,7 +190,7 @@ class KeeneticSession(
     }
 
     override fun hostCommand(path: MenuPath, kind: EditKind, ids: List<String>, values: Map<String, String?>): String? =
-        find(path)?.let { node -> node.sent(kind, ids, values)?.takeIf { it.isNotEmpty() }?.let { keeneticCommand(address, it, node.context(ids)) } }
+        find(path)?.let { node -> node.sent(kind, ids, emptied(values))?.takeIf { it.isNotEmpty() }?.let { keeneticCommand(address, it, node.context(ids)) } }
 
     // the rates of interfaces each second, as the router works them out for show interface stat
     override fun run(path: MenuPath, command: String, arguments: Map<String, String>): Flow<Item> = flow {

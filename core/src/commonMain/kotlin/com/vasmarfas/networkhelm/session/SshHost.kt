@@ -80,7 +80,7 @@ class SshHostSession(
         val shown = (if (linux) host.tables[path.toString()]?.shown else null) ?: return null
         // a value the host would refuse, as a form half filled in has, makes no command yet
         return try {
-            shown(kind, ids, values, seen.value[path.toString()].orEmpty().filter { it.id in ids })
+            shown(kind, ids, emptied(values), seen.value[path.toString()].orEmpty().filter { it.id in ids })
         } catch (e: DeviceException) {
             null
         }
@@ -145,7 +145,7 @@ class SshHostSession(
     override suspend fun add(path: MenuPath, values: Map<String, String>): String = changing { (writable(path).add ?: throw readOnly(path))(values) }
 
     override suspend fun set(path: MenuPath, id: String?, changes: Map<String, String?>) {
-        changing { (writable(path).set ?: throw readOnly(path))(id, changes) }
+        changing { (writable(path).set ?: throw readOnly(path))(id, emptied(changes)) }
     }
 
     override suspend fun remove(path: MenuPath, ids: List<String>) {

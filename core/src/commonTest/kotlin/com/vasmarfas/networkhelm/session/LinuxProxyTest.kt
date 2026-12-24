@@ -163,6 +163,16 @@ class LinuxProxyTest {
         assertEquals("rm -f /etc/profile.d/networkhelm-proxy.sh", host.ran.last())
     }
 
+    // the form names a field taken off with null
+    @Test
+    fun aFieldTakenOffLeavesTheHostAsAnEmptyOneDoes() = runTest {
+        for (taken in listOf(null, "")) {
+            val host = host()
+            SshHostSession(host, device, linux = true).set(system, "system", mapOf("no-proxy" to taken))
+            assertTrue(host.given.isNotEmpty() && host.given.none { "no_proxy" in it.lowercase() }, "${host.given}")
+        }
+    }
+
     @Test
     fun aLoginInsideTheAddressIsRefusedAndAProgramTheHostLacksIsNamed() = runTest {
         val session = SshHostSession(host(), device, linux = true)

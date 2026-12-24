@@ -426,6 +426,10 @@ class KeeneticTest {
         session.set(clients, "02:00:5e:10:00:01", mapOf("static-ip" to ""))
         assertEquals(listOf("""{"ip":{"dhcp":{"host":{"no":true,"mac":"02:00:5e:10:00:01"}}}}"""), router.posted)
         router.posted.clear()
+        // the form names a field taken off with null
+        session.set(clients, "02:00:5e:10:00:01", mapOf("static-ip" to null))
+        assertEquals(listOf("""{"ip":{"dhcp":{"host":{"no":true,"mac":"02:00:5e:10:00:01"}}}}"""), router.posted)
+        router.posted.clear()
         session.remove(clients, listOf("02:00:5e:10:00:01"))
         assertEquals(listOf("""{"known":{"host":{"no":true,"mac":"02:00:5e:10:00:01"}}}""", """{"ip":{"dhcp":{"host":{"no":true,"mac":"02:00:5e:10:00:01"}}}}"""), router.posted)
         router.posted.clear()
