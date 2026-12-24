@@ -58,6 +58,13 @@ private const val LONGEST_WAIT_MILLIS = 30_000L
 private const val SHARED_MOST = 40
 private const val CRASHED = "Console has crashed"
 
+// numbers under a scale of which the schema says nothing
+private val SCALES = mapOf(
+    "/queue/tree" to mapOf("bucket-size" to 1_000),
+    "/routing/stats/memory" to mapOf("object-size" to 1_000, "page-slack" to 1_000),
+    "/tool/netwatch" to mapOf("loss-percent" to 10),
+)
+
 // every console is a login of its own, and a server of RADIUS may count them against the sessions it allows an account
 const val CONSOLES = 4
 
@@ -462,7 +469,7 @@ class ConsoleClient internal constructor(
             } catch (e: SerializationException) {
                 throw DeviceException(ErrorCategory.Api, "the router answered with something other than rows")
             }
-            ApiResult(asked(call, unscaled(call.menu, rows)), emptyMap())
+            ApiResult(asked(call, printed(call.menu.orEmpty(), rows)), emptyMap())
         }
         Reply.Records -> {
             val printed = records(text)
@@ -488,9 +495,10 @@ class ConsoleClient internal constructor(
         if (names.isNotEmpty()) switches.update { it + ("/" + menu.segments.joinToString("/") to names) }
     }
 
-    private fun unscaled(menu: String?, rows: List<Map<String, String>>): List<Map<String, String>> {
-        val fields = scales.value[menu] ?: return rows
-        return rows.map { row -> row.mapValues { (name, value) -> fields[name]?.let { scale -> unscaled(value, scale) } ?: value } }
+    private fun printed(menu: String, rows: List<Map<String, String>>): List<Map<String, String>> {
+        val fields = scales.value[menu].orEmpty() + SCALES[menu].orEmpty()
+        fun own(name: String, value: String) = fields[name]?.let { scale -> unscaled(value, scale) } ?: word(menu, name, value)
+        return rows.map { row -> if (row.all { (name, value) -> own(name, value) == null }) row else row.mapValues { (name, value) -> own(name, value) ?: value } }
     }
 
     private fun asked(call: ConsoleCall, rows: List<Map<String, String>>) =

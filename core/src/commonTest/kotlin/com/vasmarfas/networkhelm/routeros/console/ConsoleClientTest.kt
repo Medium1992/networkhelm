@@ -532,6 +532,31 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun aNumberThatStandsForAWordIsReadAsThePrintShowsIt() = runTest {
+        val client = client { command ->
+            when {
+                "/interface/eoip/print" in command -> """[{".id":"*1","name":"0","mtu":0,"dscp":256,"tunnel-id":0},{".id":"*2","name":"b","mtu":1400,"dscp":0,"tunnel-id":7}]"""
+                "/interface/wifi/configuration/print" in command -> """[{".id":"*1","datapath.vlan-id":0,"steering.transition-request-count":4294967295}]"""
+                "/interface/bridge/filter/print" in command -> """[{".id":"*1","vlan-id":0}]"""
+                "/queue/tree/print" in command -> """[{".id":"*1","bucket-size":100}]"""
+                "/system/clock/print" in command -> """{"time":"05:52:31","gmt-offset":7200}"""
+                "/system/clock/manual/print" in command -> """{"time-zone":-12600,"dst-delta":0}"""
+                else -> ""
+            }
+        }
+        suspend fun rows(menu: String) = client.call(listOf("$menu/print")).rows
+        assertEquals(
+            listOf(mapOf(".id" to "*1", "name" to "0", "mtu" to "auto", "dscp" to "inherit", "tunnel-id" to "0"), mapOf(".id" to "*2", "name" to "b", "mtu" to "1400", "dscp" to "0", "tunnel-id" to "7")),
+            rows("/interface/eoip"),
+        )
+        assertEquals(mapOf(".id" to "*1", "datapath.vlan-id" to "none", "steering.transition-request-count" to "unlimited"), rows("/interface/wifi/configuration").single())
+        assertEquals("0", rows("/interface/bridge/filter").single()["vlan-id"], "a rule of the bridge matches VLAN 0")
+        assertEquals("0.1", rows("/queue/tree").single()["bucket-size"])
+        assertEquals("+02:00", rows("/system/clock").single()["gmt-offset"])
+        assertEquals(mapOf("time-zone" to "-03:30", "dst-delta" to "+00:00"), rows("/system/clock/manual").single())
+    }
+
+    @Test
     fun eachRefusedBooleanOfOneCommandIsSentAgainAsYesOrNo() = runTest {
         val sent = mutableListOf<String>()
         val client = client { command ->

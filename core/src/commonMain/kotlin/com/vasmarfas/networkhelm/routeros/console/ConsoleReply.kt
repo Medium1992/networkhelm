@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.math.abs
 
 private val ESCAPES = Regex("\u001b(?:\\[[0-9;?]*[ -/]*[@-~]|[()*+][0-9A-Za-z]|[=>78DEHMNOZc])")
 private val SINCE_EPOCH = Regex("(19[7-9][0-9])-(\\d\\d)-(\\d\\d) (\\d\\d):(\\d\\d):(\\d\\d)")
@@ -122,6 +123,31 @@ internal fun unscaled(value: String, scale: Int): String = value.split(',').join
     val fraction = (number % scale).toString().removePrefix("-").padStart(scale.toString().length - 1, '0').trimEnd('0')
     val sign = if (number < 0 && number / scale == 0L) "-" else ""
     sign + (number / scale) + if (fraction.isEmpty()) "" else ".$fraction"
+}
+
+// :serialize gives the number the router keeps where print has a word for it, and an offset of the clock in seconds
+internal fun word(menu: String, name: String, value: String): String? = when (name.substringAfterLast('.')) {
+    "mtu", "max-mtu", "max-mru" -> "auto".takeIf { value == "0" }
+    "mrru", "sae-max-failure-rate" -> "disabled".takeIf { value == "0" }
+    "max-sessions" -> "unlimited".takeIf { value == "0" }
+    "horizon", "bridge-horizon" -> "none".takeIf { value == "0" }
+    "dscp" -> "inherit".takeIf { value == "256" }
+    "cpu" -> "auto".takeIf { value == LARGEST }
+    "compute-checksum-from-offset" -> "no-checksum".takeIf { value == LARGEST }
+    "sae-anti-clogging-threshold" -> "disabled".takeIf { value == LARGEST }
+    "transition-request-count" -> "unlimited".takeIf { value == LARGEST }
+    "ttl" -> "auto".takeIf { value == "0" && menu == "/interface/vxlan" }
+    "vlan-id" -> "none".takeIf { value == "0" && menu.startsWith("/interface/wifi") }
+    "src-port", "dst-port" -> "any".takeIf { value == "0" && menu == "/ip/ipsec/policy" }
+    "gmt-offset", "time-zone", "dst-delta" -> value.toIntOrNull()?.takeIf { menu.startsWith("/system/clock") }?.let(::offset)
+    else -> null
+}
+
+private const val LARGEST = "4294967295"
+
+private fun offset(seconds: Int): String {
+    val minutes = abs(seconds) / 60
+    return (if (seconds < 0) "-" else "+") + "${minutes / 60}".padStart(2, '0') + ":" + "${minutes % 60}".padStart(2, '0')
 }
 
 // :put writes the elements of an array one after another, each starting where a key comes again
