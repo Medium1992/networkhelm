@@ -401,7 +401,13 @@ internal class NativeWindows(
     // mirrors the table. A table that cannot be read leaves the field a line of text
     private suspend fun listsOf(fields: List<PackNativeField>): Map<String, Named> {
         val refs = fields.associate { field ->
-            field.name to (if (field.kind == "addr") null else (if (field.kind == "multi") field.parts else listOf(field) + field.members).firstNotNullOfOrNull { it.refers ?: it.choices })
+            val shapes = when (field.kind) {
+                "addr" -> emptyList()
+                // an interface of a list is chosen, an address of it is typed
+                "multi" -> field.parts.flatMap { listOf(it) + it.members }.filter { it.kind != "addr" }
+                else -> listOf(field) + field.members
+            }
+            field.name to shapes.firstNotNullOfOrNull { it.refers ?: it.choices }
         }
         val read = HashMap<PackNativeRef, Named>()
         for (ref in refs.values.filterNotNull().distinct()) {
@@ -458,12 +464,12 @@ internal class NativeWindows(
             field.kind == "fixedpoint" || field.kind == "decimal" || field.kind == "bigdecimal" -> ValueType.Decimal(unit = unit)
             // a list of a form is one line for each value, as WinBox shows it, and goes to the router as before, the values joined
             field.kind == "tags" -> ValueType.Many(if (choices.isEmpty()) ValueType.Text() else ValueType.Enumeration(), separator = "\n", prefixes = field.parts.drop(1).map { it.name })
-            field.kind == "multi" -> ValueType.Many(argument(field.parts.single(), edit).type, separator = ", ")
+            field.kind == "multi" -> field.parts.single().let { ValueType.Many(argument(it, edit, listed).type, separator = ", ", negatable = it.negation != null) }
             field.kind in manyOf -> ValueType.Many(if (choices.isEmpty()) manyOf.getValue(field.kind) else ValueType.Enumeration())
             else -> ValueType.Text()
         }
         val numbered = type is ValueType.Enumeration && (field.kind == "union" && field.members.size > 1 && field.members.drop(1).all { it.kind == "number" || it.kind == "integer" } || field.kind == "number" || field.kind == "integer")
-        val offered = if (field.kind == "multi") argument(field.parts.single(), edit).choices else choices
+        val offered = if (field.kind == "multi") argument(field.parts.single(), edit, listed).choices else choices
         return Argument(field.name, type, choices = if (type is ValueType.Enumeration || type is ValueType.Many) offered else emptyList(), readOnly = !edit || !field.writable, negatable = field.negation != null, optional = field.flag != null || field.optional && edit && field.writable, depends = field.depends, default = field.default, editable = numbered, labels = listed?.names.orEmpty().associateWith { it }, notes = listed?.notes.orEmpty())
     }
 

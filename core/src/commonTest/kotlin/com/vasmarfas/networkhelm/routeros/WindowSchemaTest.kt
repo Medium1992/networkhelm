@@ -75,6 +75,29 @@ class WindowSchemaTest {
     }
 
     @Test
+    fun aListOfReferencesOffersTheRowsOfItsTableAndAListOfAddressesIsTyped() = runTest {
+        fun list(name: String, element: PackNativeField) = PackNativeField(name, 0x10, "multi", parts = listOf(element), writable = true)
+        val interfaceOrNetwork = listOf(PackNativeField("target", 1, "network"), PackNativeField("target", 5, "enm", refers = interfaces))
+        val form = PackNative(
+            listOf(45, 1),
+            listOf(
+                list("interfaces", PackNativeField("interfaces", 2, "enm", names = mapOf(0L to "all"), refers = interfaces, negation = 1)),
+                list("target", PackNativeField("target", 3, "union", members = interfaceOrNetwork)),
+                list("networks", PackNativeField("networks", 4, "addr", refers = interfaces)),
+            ),
+            single = true,
+            edit = true,
+        )
+        val (several, target, networks) = windows(Names(), mirror).schema(MenuPath.parse("native/45/1"), form, lists = true).arguments
+        assertEquals(ValueType.Many(ValueType.Enumeration(closed = true), separator = ", ", negatable = true), several.type)
+        assertEquals(listOf("all", "ether1", "vlan5", "vlan10"), several.choices)
+        assertEquals(ValueType.Many(ValueType.Enumeration(), separator = ", "), target.type)
+        assertEquals(listOf("ether1", "vlan5", "vlan10"), target.choices)
+        assertEquals(ValueType.Many(ValueType.Text(), separator = ", "), networks.type)
+        assertTrue(networks.choices.isEmpty())
+    }
+
+    @Test
     fun aMirrorThatLacksFieldsOfTheFormTypesNothing() = runTest {
         assertTrue(windows(Names(), mirror.copy(partial = true)).typed(addresses).isEmpty())
         assertTrue(windows(Names(), mirror).typed(MenuPath.parse("ip/route")).isEmpty())

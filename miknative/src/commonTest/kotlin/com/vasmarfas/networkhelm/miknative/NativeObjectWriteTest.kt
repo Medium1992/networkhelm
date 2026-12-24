@@ -176,16 +176,33 @@ class NativeObjectWriteTest {
         )
     }
 
+    private val interfaces = PackNativeRef(listOf(20, 0), listOf(NAME))
+
     private val queue = PackNative(
         listOf(20, 9),
-        listOf(PackNativeField("parent", 0x73, "enm", letter = "u", refers = PackNativeRef(listOf(20, 0), listOf(NAME)), writable = true)),
+        listOf(
+            PackNativeField("target", 0x72, "multi", letter = "M", parts = listOf(target()), writable = true),
+            PackNativeField("parent", 0x73, "enm", letter = "u", refers = interfaces, writable = true),
+        ),
         edit = true,
     )
+
+    // a network or an interface, as the target of a simple queue
+    private fun target(): PackNativeField {
+        val network = PackNativeField("target", 0x1, "network", letter = "u", pair = 0x2, writable = true)
+        return PackNativeField("target", 0x1, "union", members = listOf(network, PackNativeField("target", 0x5, "enm", letter = "u", refers = interfaces, writable = true)), writable = true)
+    }
 
     @Test
     fun aRowCalledByDigitsIsWrittenByItsIdAndNotByThoseDigits() = session(Writer(interfaces = mapOf(1L to "ether1", 7L to "100"))) { model, writer ->
         model.change(queue, "*A", mapOf("parent" to "100"))
         assertEquals(M2Value.U32(7), writer.asked.single()[0x73])
+    }
+
+    @Test
+    fun theElementsOfAListAreWrittenByTheRowsTheyName() = session(Writer(interfaces = mapOf(1L to "ether1", 7L to "100"))) { model, writer ->
+        model.change(queue, "*A", mapOf("target" to "ether1, 192.0.2.0/24, 100"))
+        assertEquals(listOf(1L, null, 7L), writer.asked.single().messages(0x72)?.map { it.number(0x5) })
     }
 
     @Test
