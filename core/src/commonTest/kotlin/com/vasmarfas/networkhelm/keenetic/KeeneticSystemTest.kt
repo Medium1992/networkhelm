@@ -113,6 +113,17 @@ class KeeneticSystemTest {
         )
 
         router.posted.clear()
+        firewall.add(mapOf("interface" to "PPPoE0", "direction" to "out", "action" to "deny", "protocol" to "udp"))
+        assertEquals(
+            listOf(
+                """{"ipv6":{"access-list":{"acl":"_WEBADMIN_PPPoE0_out","action":"deny","protocol":"udp","source":"::/0","destination":"::/0"}}}""",
+                """{"interface":{"PPPoE0":{"ipv6":{"access-group":{"acl":"_WEBADMIN_PPPoE0_out","direction":"out"}}}}}""",
+            ),
+            router.posted,
+            "the list the interface has filters what comes in",
+        )
+
+        router.posted.clear()
         firewall.set("h1", mapOf("description" to "rd-test icmp", "disabled" to "no"))
         assertEquals(
             listOf(

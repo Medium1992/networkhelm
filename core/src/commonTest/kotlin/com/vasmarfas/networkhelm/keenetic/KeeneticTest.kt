@@ -524,6 +524,17 @@ class KeeneticTest {
         assertEquals("TCP/22 - Secure Shell (SSH)", session.describe(firewall).arguments.single { it.name == "protocol" }.labels["tcp/22"])
 
         router.posted.clear()
+        session.add(firewall, mapOf("interface" to "PPPoE0", "direction" to "out", "action" to "deny", "protocol" to "tcp", "destination-port" to "25"))
+        assertEquals(
+            listOf(
+                """{"access-list":{"acl":"_WEBADMIN_PPPoE0_out","action":"deny","protocol":"tcp","source":"0.0.0.0","source-mask":"0.0.0.0","destination":"0.0.0.0","destination-mask":"0.0.0.0","dst-port-operator":"eq","destination-port":"25"}}""",
+                """{"interface":{"PPPoE0":{"ip":{"access-group":{"acl":"_WEBADMIN_PPPoE0_out","direction":"out"}}}}}""",
+            ),
+            router.posted,
+            "the list the interface has filters what comes in",
+        )
+
+        router.posted.clear()
         session.set(firewall, "r1", mapOf("description" to "rd-test udp", "disabled" to "no"))
         assertEquals(
             listOf(
