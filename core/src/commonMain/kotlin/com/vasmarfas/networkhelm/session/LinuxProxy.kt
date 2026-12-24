@@ -241,7 +241,7 @@ internal class ProxyService(private val root: Root, private val tools: suspend (
     suspend fun start(line: String, ready: String? = null) {
         val systemd = "systemctl" in tools()
         val active = if (systemd) "systemctl is-active -q $name" else "rc-service $name status >/dev/null 2>&1"
-        val journal = log ?: if (systemd) "journalctl -u $name -n 12 --no-pager -o cat" else "tail -n 12 /var/log/messages"
+        val journal = log ?: if (systemd) "journalctl -u $name -n 12 --no-pager -o cat" else "grep -F $name /var/log/messages | tail -n 12"
         val wait = if (ready == null) "" else "n=0; while $active && ! $ready && [ \$n -lt 20 ]; do sleep 1; n=\$((n+1)); done; "
         val up = if (ready == null) active else "$active && $ready"
         val result = root.exec("$line >/dev/null 2>&1; sleep 3; ${wait}if $up; then exit 0; fi; $journal 2>/dev/null; exit 1")

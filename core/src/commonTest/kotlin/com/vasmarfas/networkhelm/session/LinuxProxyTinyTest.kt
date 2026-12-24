@@ -7,6 +7,7 @@ import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.model.Platform
 import com.vasmarfas.networkhelm.ssh.ExecResult
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -100,6 +101,15 @@ class LinuxProxyTinyTest {
         assertTrue(error.message.orEmpty().startsWith("tinyproxy did not start: ERROR: Unable to parse config"), error.message)
         assertTrue("rd-test-alice" !in error.message.orEmpty(), error.message)
         assertEquals(listOf("Port 8080", "Port 8888"), host.given.map { written -> written.lines().single { it.startsWith("Port ") } })
+    }
+
+    // under OpenRC the log is one for the whole host
+    @Test
+    fun theErrorOfAServiceOfOpenRcComesFromItsOwnLines() = runTest {
+        val host = host("for t in" to ok("tinyproxy\nrc-service\napk\n"), "rc-service tinyproxy start" to ExecResult("daemon.err /etc/init.d/tinyproxy[812]: ERROR: tinyproxy failed to start", "", 1))
+        val error = assertFailsWith<DeviceException> { SshHostSession(host, device, linux = true).run(tinyproxy, "up", emptyMap()).toList() }
+        assertEquals("tinyproxy did not start: daemon.err /etc/init.d/tinyproxy[812]: ERROR: tinyproxy failed to start", error.message)
+        assertTrue(host.ran.any { "grep -F tinyproxy /var/log/messages | tail -n 12" in it }, "${host.ran}")
     }
 
     @Test
