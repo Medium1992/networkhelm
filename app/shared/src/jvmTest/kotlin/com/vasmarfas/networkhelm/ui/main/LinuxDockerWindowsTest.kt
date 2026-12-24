@@ -51,17 +51,20 @@ import com.vasmarfas.networkhelm.transport.ByteStream
 import com.vasmarfas.networkhelm.ui.table.TableLayout
 import com.vasmarfas.networkhelm.ui.table.TableLayouts
 import com.vasmarfas.networkhelm.ui.theme.NetworkHelmTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
-import kotlin.test.assertFalse
 import java.io.File
 import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 // pictures of the windows of Docker and Podman in build/screenshots, to look at; the data are those the lab gave
@@ -612,6 +615,41 @@ class LinuxDockerWindowsTest {
         // an entry that fills a field of its window opens that window as before
         tab.open(MenuEntry("New Stack", "container/stack", window = "docker-stack-new", fill = mapOf("template" to "Redis")))
         assertEquals(2, tab.workspace.windows.size)
+    }
+
+    @Test
+    fun anInstallTellsThatItRunsAndStartsOnce() = runDesktopComposeUiTest(1400, 700) {
+        Locale.setDefault(Locale.ENGLISH)
+        val router = FakeRouter(
+            rows = mapOf("container-engine" to listOf(item("podman", "name" to "Podman", "installed" to "false", "version" to "", "packages" to "podman"))),
+            schemas = menus("container-engine" to schema("container-engine", listOf("install"))),
+            platform = Platform.Ssh,
+            ssh = Ssh,
+        )
+        val end = CompletableDeferred<Unit>()
+        val slow = object : DeviceSession by router {
+            override fun run(path: MenuPath, command: String, arguments: Map<String, String>): Flow<Item> = flow {
+                router.run(path, command, arguments).collect()
+                end.await()
+                emit(Item("", mapOf("output" to "Setting up podman")))
+            }
+        }
+        val tab = RouterTab(slow, "192.0.2.1", bundledPacks().values, MemoryStorage(), TableLayouts(MemoryStorage()))
+        screen(tab)
+        tab.open(MenuEntry("Overview", "container-engine"))
+        shown("Podman")
+        onAllNodesWithText("Podman").onFirst().performClick()
+        onNodeWithText("Install Now").performClick()
+        shown("Run Install Now?")
+        onAllNodesWithText("Install Now").onLast().performClick()
+        shown("Install Now is running…")
+        onNodeWithText("Install Now").performClick()
+        waitForIdle()
+        assertTrue(onAllNodesWithText("Run Install Now?").fetchSemanticsNodes().isEmpty())
+        end.complete(Unit)
+        shown("Setting up podman")
+        assertEquals(1, router.ran.size)
+        assertTrue(onAllNodesWithText("Install Now is running…").fetchSemanticsNodes().isEmpty())
     }
 
     // a layout of /container of a router with RouterOS under the bare path, as a copy of the app that knows such routers keeps it

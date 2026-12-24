@@ -524,6 +524,7 @@
     <string name="list_paused">Paused</string>
     <string name="list_select">Select</string>
     <string name="list_selected">%1$d selected</string>
+    <string name="list_acting">%1$s is running…</string>
     <string name="list_cancel">Cancel</string>
     <string name="list_new">New</string>
     <string name="list_comment">Comment</string>

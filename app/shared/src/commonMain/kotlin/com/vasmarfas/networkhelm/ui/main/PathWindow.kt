@@ -63,6 +63,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -230,6 +231,7 @@ import networkhelm.app.shared.generated.resources.filter_toggle
 import networkhelm.app.shared.generated.resources.form_actions
 import networkhelm.app.shared.generated.resources.form_configuration
 import networkhelm.app.shared.generated.resources.form_ok
+import networkhelm.app.shared.generated.resources.list_acting
 import networkhelm.app.shared.generated.resources.list_cached
 import networkhelm.app.shared.generated.resources.list_cancel
 import networkhelm.app.shared.generated.resources.list_categories
@@ -722,7 +724,8 @@ private fun ListView(
     var removing by remember { mutableStateOf<List<String>?>(null) }
     var commenting by remember { mutableStateOf<TextFieldState?>(null) }
     var confirming by remember { mutableStateOf<Pair<PackAction, List<String>>?>(null) }
-    var acting by remember(session, path) { mutableStateOf(false) }
+    // the title of the action that runs: a package manager takes minutes, and it must not be started again meanwhile
+    var acting by remember(session, path) { mutableStateOf<String?>(null) }
     var output by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pasting by remember { mutableStateOf<List<Map<String, String>>?>(null) }
     val clipboard = copyClipboard()
@@ -834,14 +837,18 @@ private fun ListView(
 
     // listen does not report all a command does to the table: after Flush Cache it sends the new entries and no removal of the flushed ones
     fun perform(action: PackAction, ids: List<String>) {
-        if (acting) return
-        acting = true
+        if (acting != null) return
+        acting = action.title
+        val property = action.output
         act {
             try {
-                for (arguments in action.runs(ids)) session.run(path, action.command, arguments).collect()
-                refresh++
+                if (property != null) output = action.title to session.output(path, action, ids, property)
+                else {
+                    for (arguments in action.runs(ids)) session.run(path, action.command, arguments).collect()
+                    refresh++
+                }
             } finally {
-                acting = false
+                acting = null
             }
         }
     }
@@ -1068,15 +1075,10 @@ private fun ListView(
             }, Modifier.testTag("filter"), active = lines.isNotEmpty())
             fun run(action: PackAction) {
                 val ids = state.selected.toList()
-                val property = action.output
-                when {
-                    action.confirm -> confirming = action to ids
-                    property != null -> act { output = action.title to session.output(path, action, ids, property) }
-                    else -> perform(action, ids)
-                }
+                if (action.confirm) confirming = action to ids else perform(action, ids)
             }
             fun available(action: PackAction): Boolean {
-                if (!canWrite || acting) return false
+                if (!canWrite || acting != null) return false
                 if (!action.selection) return true
                 if (state.selected.isEmpty()) return false
                 if (action.depends.isEmpty() && !action.arrayIds) return true
@@ -1394,7 +1396,10 @@ private fun ListView(
                             Text(stringResource(Res.string.command_total, named(property), formatted(pack, property, sum)), Modifier.testTag("total-$property"), style = Theme.type.small, color = palette.muted)
                         }
                     }
-                    Spacer(Modifier.weight(1f))
+                    Text(
+                        acting?.let { stringResource(Res.string.list_acting, it) }.orEmpty(), Modifier.weight(1f).testTag("list-acting"),
+                        style = Theme.type.small, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                     if (!session.capabilities.offline && !modernNative) LiveSwitch(!paused) { paused = !it }
                 }
             }
@@ -1501,8 +1506,7 @@ private fun ListView(
                         !selection.all { row -> action.depends.matchesRow(row.id, row::get) }
                     ) return@Confirm
                 }
-                val property = action.output
-                if (property != null) act { output = action.title to session.output(path, action, ids, property) } else perform(action, ids)
+                perform(action, ids)
             }
         }
         output?.let { (heading, reply) -> Output(heading, reply) { output = null } }

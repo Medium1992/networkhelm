@@ -524,6 +524,7 @@
     <string name="list_paused">На паузе</string>
     <string name="list_select">Выбрать</string>
     <string name="list_selected">выделено: %1$d</string>
+    <string name="list_acting">Выполняется %1$s…</string>
     <string name="list_cancel">Отмена</string>
     <string name="list_new">Создать</string>
     <string name="list_comment">Комментарий</string>
