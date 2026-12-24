@@ -35,6 +35,9 @@ internal val VIEW_WORDS = listOf(DETAIL, SENSITIVE, STATS_DETAIL, STATS, PROPLIS
 
 // not a word of the router: the plain view of the menu gave no column that detail lacks, so a big table is read without it
 internal const val PLAIN = "plain"
+internal const val ADVERTISEMENTS = "/routing bgp advertisements"
+private const val PEERS = "/routing bgp peer"
+private const val PEER = "peer"
 private val NAME = Regex("\\.?[A-Za-z0-9][A-Za-z0-9._-]*")
 private val ID = Regex("\\*[0-9A-Fa-f]+")
 private val NUMBER = Regex("-?[0-9]+(\\.[0-9]+)?")
@@ -153,6 +156,15 @@ internal fun classicCall(
             if (named.none { it.first == "address" && it.second.isNotBlank() }) throw ApiTrapException(1, "missing value(s) of argument(s) address")
             val command = if (call.command == "/ping") "/ping" else "/tool ping"
             ConsoleCall("$command${given()}", Reply.Ping)
+        }
+        // print gives these rows to as-value alone, on RouterOS 6 for a peer that is up
+        menu == ADVERTISEMENTS && verb == "print" -> when {
+            named.any { it.first == "count-only" } -> ConsoleCall(":put [:len [$menu find$select]]", Reply.Count, quick = true)
+            PEER in refused[menu].orEmpty() -> {
+                val rows = tableLine("$menu print peer=[$PEERS get \$p name] as-value$select")
+                ConsoleCall(":foreach p in=[$PEERS find where established] do={$rows}", Reply.Records, menu = menu, proplist = call.proplist, quick = true)
+            }
+            else -> ConsoleCall(tableLine("$menu print as-value$select"), Reply.Records, menu = menu, offered = setOf(PEER), proplist = call.proplist, quick = true)
         }
         // a command that takes print for its first value stops at count-only as a menu of settings does; :parse gives the code of a get
         // for the menu and the refusal itself for the command, and runs neither

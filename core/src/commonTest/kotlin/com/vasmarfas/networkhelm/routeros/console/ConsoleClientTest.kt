@@ -666,6 +666,32 @@ class ConsoleClientTest {
     }
 
     @Test
+    fun theAdvertisedRoutesAreAskedOfEachPeerOnRouterOs6() = runTest {
+        val sent = mutableListOf<String>()
+        fun client(peers: Boolean) = classic { line ->
+            sent += line
+            when {
+                ":len" in line -> "1"
+                peers && "print as-value" in line -> "!input does not match any value of peer"
+                else -> "\u0001peer\u0002str\u0002office\n\u0001prefix\u0002ip-prefix\u0002198.51.100.0/24\n\u0003"
+            }
+        }
+        val print = "/routing/bgp/advertisements/print"
+        val row = mapOf("peer" to "office", "prefix" to "198.51.100.0/24")
+        val whole = tableLine("/routing bgp advertisements print as-value")
+        for (peers in listOf(false, true)) {
+            sent.clear()
+            val console = client(peers)
+            assertEquals("1", console.call(listOf(print, "=count-only=")).done["ret"])
+            assertEquals(listOf(row), console.call(listOf(print)).rows)
+            assertEquals(listOf(row), console.call(listOf(print)).rows)
+            val each = ":foreach p in=[/routing bgp peer find where established] do={" +
+                tableLine("/routing bgp advertisements print peer=[/routing bgp peer get \$p name] as-value") + "}"
+            assertEquals(listOf(":put [:len [/routing bgp advertisements find]]", whole) + if (peers) listOf(each, each) else listOf(whole), sent)
+        }
+    }
+
+    @Test
     fun aWordWithoutAValueIsLearntWhereTheConsoleStopsAtItsSign() = runTest {
         val sent = mutableListOf<String>()
         val client = classic { line ->

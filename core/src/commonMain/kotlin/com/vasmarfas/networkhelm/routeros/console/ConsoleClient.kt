@@ -46,7 +46,7 @@ import kotlinx.serialization.SerializationException
 import kotlin.random.Random
 
 private val BOOLEAN = Regex("invalid value of (\\S+), must be either yes or no")
-private val REFUSAL = Regex("^bad (?:parameter|command name) (\\S+)")
+private val REFUSAL = Regex("^(?:bad (?:parameter|command name)|input does not match any value of) (\\S+)")
 private const val UNKNOWN_FIELD = "input does not match any value of value-name"
 internal const val LINE_LIMIT = 16_000
 
@@ -100,10 +100,10 @@ class ConsoleClient internal constructor(
     // the states of the rows of each menu that this router prints only by their names
     private val states = MutableStateFlow(emptyMap<String, Set<String>>())
 
-    // a settings menu has no rows to find
+    // a settings menu has no rows to find, and an advertised route found gives nothing but its id
     private val refused = MutableStateFlow(
         if (dialect == Dialect.Classic) {
-            listOf("/system resource", "/system identity", "/system clock", "/system license", "/system device-mode", "/system package update", "/ip dns").associateWith { setOf(FIND) }
+            listOf("/system resource", "/system identity", "/system clock", "/system license", "/system device-mode", "/system package update", "/ip dns", ADVERTISEMENTS).associateWith { setOf(FIND) }
         } else emptyMap(),
     )
     private val tables = BigTables(earlyPreview = dialect == Dialect.Classic, shortPages = shortPages && dialect == Dialect.Classic)
