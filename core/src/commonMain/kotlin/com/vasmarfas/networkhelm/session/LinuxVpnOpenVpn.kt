@@ -239,7 +239,9 @@ internal class LinuxVpnOpenVpn(
         }
         val changes = values.filterKeys { it in CLIENT_SETTINGS }
         changes["address"]?.takeIf { it.isNotEmpty() }?.let { checkAddress(conf, it) }
-        root.masked(easyrsa(pki, "build-client-full ${quote(name)} nopass"))
+        // since 3.2 easy-rsa leaves the request and the key of a revoked certificate in place, and refuses its name for them
+        val old = if (conf.certificates().any { it.name == name }) "rm -f ${quote("$pki/reqs/$name.req")} ${quote("$pki/private/$name.key")}; " else ""
+        root.masked(old + easyrsa(pki, "build-client-full ${quote(name)} nopass"))
         ccd(conf, name, changes)
         return "${conf.name}/$name"
     }
@@ -884,12 +886,13 @@ private fun OvpnConf.backup(systemd: Boolean): LinuxGuard.Backup {
 
 // easy-rsa 3 wherever the distribution puts it, in batch mode on one PKI: keys of EC, certificates and the CRL good for ten years, as a
 // CRL that runs out locks every client out. Version 3.0 looks for its x509-types beside its script, which is off the path there. The
-// name of the CA goes as --req-cn to build-ca alone: 3.1 refuses build-server-full and build-client-full with EASYRSA_REQ_CN set
+// name of the CA goes as --req-cn to build-ca alone: 3.1 refuses build-server-full and build-client-full with EASYRSA_REQ_CN set. What
+// it fails with is printed among all else it prints, by 3.2 even on stdout
 private fun easyrsa(pki: String, vararg steps: String) =
     "umask 077; e=\$(command -v easyrsa 2>/dev/null || ls /usr/share/easy-rsa/easyrsa /usr/share/easy-rsa/3/easyrsa 2>/dev/null | head -n 1); " +
         "[ -n \"\$e\" ] || { echo 'the host has no easy-rsa' >&2; exit 1; }; case \"\$e\" in /usr/share/*) export EASYRSA=\"\${e%/*}\";; esac; " +
         "export EASYRSA_BATCH=1 EASYRSA_PKI=${quote(pki)} EASYRSA_ALGO=ec EASYRSA_CURVE=prime256v1 EASYRSA_CERT_EXPIRE=3650 EASYRSA_CRL_DAYS=3650 && " +
-        steps.joinToString(" && ") { "\"\$e\" $it >/dev/null" }
+        "r() { o=\$(\"\$e\" \"\$@\" 2>&1) || { echo \"\$o\" >&2; exit 1; }; } && " + steps.joinToString(" && ") { "r $it" }
 
 // a line of index.txt: status, expiry, revocation with its reason, serial, file name and subject, by tabs
 private fun certificate(line: String): OvpnCertificate? {

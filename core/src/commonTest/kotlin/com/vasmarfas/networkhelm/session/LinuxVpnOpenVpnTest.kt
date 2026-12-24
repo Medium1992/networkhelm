@@ -87,8 +87,8 @@ class LinuxVpnOpenVpnTest {
         val pki = host.ran.single { it.startsWith("d=") }
         assertTrue("EASYRSA_PKI='/etc/openvpn/server/srv/pki'" in pki, pki)
         assertTrue(
-            "\"\$e\" init-pki >/dev/null && \"\$e\" --req-cn='srv CA' build-ca nopass >/dev/null && \"\$e\" build-server-full server nopass >/dev/null && " +
-                "\"\$e\" gen-crl >/dev/null && install -m 644" in pki,
+            "r init-pki && r --req-cn='srv CA' build-ca nopass && r build-server-full server nopass && " +
+                "r gen-crl && install -m 644" in pki,
             pki,
         )
         assertTrue("EASYRSA_REQ_CN" !in pki, "easy-rsa 3.1 refuses build-server-full with a name of the request in its environment: $pki")
@@ -242,7 +242,7 @@ class LinuxVpnOpenVpnTest {
         assertTrue(wanted in 0 until host.ran.indexOf(host.ran.single { it.startsWith("B=") }), "the unit of NAT is wanted by the server before it starts: ${host.ran}")
         val started = host.ran.indexOf("kill 4242; rm '/tmp/networkhelm-vpn.Ab12Cd/armed' && rm -rf '/tmp/networkhelm-vpn.Ab12Cd'")
         assertEquals("systemctl enable 'openvpn-server@srv'", host.ran[started + 1], "it starts at boot once the guard let it start")
-        assertTrue(host.ran.drop(started).any { it.startsWith("umask 077; e=") && it.endsWith("\"\$e\" build-client-full 'client1' nopass >/dev/null") }, "${host.ran}")
+        assertTrue(host.ran.drop(started).any { it.startsWith("umask 077; e=") && it.endsWith("r build-client-full 'client1' nopass") }, "${host.ran}")
     }
 
     @Test
@@ -287,7 +287,7 @@ class LinuxVpnOpenVpnTest {
             host.ran.any {
                 it.startsWith("umask 077; e=") && it.endsWith(
                     "export EASYRSA_BATCH=1 EASYRSA_PKI='/etc/openvpn/server/srv/pki' EASYRSA_ALGO=ec EASYRSA_CURVE=prime256v1 EASYRSA_CERT_EXPIRE=3650 " +
-                        "EASYRSA_CRL_DAYS=3650 && \"\$e\" build-client-full 'tablet' nopass >/dev/null",
+                        "EASYRSA_CRL_DAYS=3650 && r() { o=\$(\"\$e\" \"\$@\" 2>&1) || { echo \"\$o\" >&2; exit 1; }; } && r build-client-full 'tablet' nopass",
                 )
             },
             "${host.ran}",
@@ -305,11 +305,21 @@ class LinuxVpnOpenVpnTest {
         val revoked = host.ran.single { "revoke" in it }
         assertTrue(
             revoked.endsWith(
-                "\"\$e\" revoke 'phone' >/dev/null && \"\$e\" gen-crl >/dev/null && install -m 644 '/etc/openvpn/server/srv/pki/crl.pem' '/etc/openvpn/server/srv/crl.pem' && " +
+                "r revoke 'phone' && r gen-crl && install -m 644 '/etc/openvpn/server/srv/pki/crl.pem' '/etc/openvpn/server/srv/crl.pem' && " +
                     "rm -f '/etc/openvpn/server/srv/ccd/phone'",
             ),
             revoked,
         )
+    }
+
+    @Test
+    fun aRevokedNameIsIssuedAgainWithoutTheRequestAndTheKeyEasyRsaKeepsOfIt() = runTest {
+        val revoked = files.lines().filterNot { it.startsWith("V") && it.endsWith("/CN=phone") }.joinToString("\n")
+        val host = VpnHost(listOf(tools, login, "full=1" to ok(revoked), "rm -f" to ok()))
+        assertEquals("srv/phone", SshHostSession(host, device, linux = true).add(clients, mapOf("server" to "srv", "name" to "phone")))
+        val issued = host.ran.last()
+        assertTrue(issued.startsWith("rm -f '/etc/openvpn/server/srv/pki/reqs/phone.req' '/etc/openvpn/server/srv/pki/private/phone.key'; umask 077; e="), issued)
+        assertTrue(issued.endsWith("r build-client-full 'phone' nopass"), issued)
     }
 
     @Test

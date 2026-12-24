@@ -81,7 +81,7 @@ class LinuxVpnUsersTest {
         val host = host()
         val session = SshHostSession(host, device, linux = true)
         assertEquals("tv", session.add(users, mapOf("name" to "tv", "servers" to "openvpn/srv")))
-        assertTrue(host.ran.any { it.endsWith("\"\$e\" build-client-full 'tv' nopass >/dev/null") }, "${host.ran}")
+        assertTrue(host.ran.any { it.endsWith("r build-client-full 'tv' nopass") }, "${host.ran}")
         val twice = assertFailsWith<DeviceException> { session.add(users, mapOf("name" to "laptop", "servers" to "openvpn/srv")) }
         assertEquals("the host has a VPN user laptop already", twice.message)
         val unknown = assertFailsWith<DeviceException> { session.add(users, mapOf("name" to "tv2", "servers" to "openvpn/none")) }
@@ -124,7 +124,7 @@ class LinuxVpnUsersTest {
         SshHostSession(host, device, linux = true).remove(users, listOf("phone", "tablet"))
         assertTrue(host.given.any { "# Name = laptop" in it && "# Name = phone" !in it }, "${host.given}")
         assertTrue(host.ran.any { it.startsWith("wg set 'wg0' peer '$phoneKey' remove") }, "${host.ran}")
-        assertTrue(host.ran.any { "\"\$e\" revoke 'tablet' >/dev/null && \"\$e\" gen-crl >/dev/null" in it }, "${host.ran}")
+        assertTrue(host.ran.any { "r revoke 'tablet' && r gen-crl" in it }, "${host.ran}")
     }
 
     @Test
