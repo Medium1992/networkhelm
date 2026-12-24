@@ -81,6 +81,8 @@ class LinuxVpnL2tpTest {
             listOf("version = 1", "mode = transport", "local_ts = dynamic[udp/1701]", "aes256-sha1-modp1024", "secret = \"rdTestMade\"").all { it in ipsec },
             ipsec,
         )
+        // the proposal RouterOS 7.25 comes with has PFS by modp1024, and a server without it answered NO_PROPOSAL_CHOSEN
+        assertTrue("aes256-sha1-modp1024" in ipsec.substringAfter("esp_proposals = ").substringBefore('\n').split(','), ipsec)
         assertTrue(host.ran.any { it.startsWith("umask 077; mkdir -p '/etc/swanctl/conf.d'") && it.endsWith("\nswanctl --load-all 2>&1") }, "${host.ran}")
         assertTrue("systemctl restart xl2tpd" in host.ran, "${host.ran}")
         assertTrue(host.sent.none { "rdTestMade" in it }, "the key is on no command line")

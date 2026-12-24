@@ -196,7 +196,7 @@ internal class LinuxVpnIpsec(private val ssh: SshSession, private val root: Root
     suspend fun startAtBoot() = autostart(state(), true)
 
     // the IPsec of L2TP: IKEv1 with a preshared key in transport mode for UDP 1701, with the proposals of the clients built into Windows,
-    // macOS and iOS, modp1024 and 3DES among them
+    // macOS and iOS, modp1024 and 3DES among them, and those of RouterOS, which asks for PFS
     suspend fun setL2tp(psk: String) {
         if (psk.any { it == '\n' || it == '\r' }) throw DeviceException(ErrorCategory.ArgumentValue, "the password may hold no line break")
         running(state())
@@ -204,7 +204,7 @@ internal class LinuxVpnIpsec(private val ssh: SshSession, private val root: Root
             "# the IPsec of the L2TP server of NetworkHelm", "connections {", "    networkhelm-l2tp {", "        version = 1", "        proposals = $L2TP_PROPOSALS",
             "        dpd_delay = 30s", "        local {", "            auth = psk", "        }", "        remote {", "            auth = psk", "        }",
             "        children {", "            l2tp {", "                mode = transport", "                local_ts = dynamic[udp/1701]",
-            "                esp_proposals = $L2TP_ESP", "                dpd_action = clear", "            }", "        }",
+            "                esp_proposals = $L2TP_ESP,$L2TP_ESP_PFS", "                dpd_action = clear", "            }", "        }",
             "    }", "}", "secrets {", "    ike-networkhelm-l2tp {", "        secret = ${swanQuoted(psk)}", "    }", "}",
         )
         load(L2TP_IPSEC, text.joinToString("\n"))
@@ -895,6 +895,7 @@ internal const val L2TP_PREFIX = "networkhelm-l2tp"
 
 private const val L2TP_PROPOSALS = "aes256-sha256-modp2048,aes256-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024,default"
 private const val L2TP_ESP = "aes256-sha256,aes256-sha1,aes128-sha1,3des-sha1,default"
+private const val L2TP_ESP_PFS = "aes256-sha256-modp2048,aes256-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024"
 
 private fun l2tpClientConf(name: String) = "/etc/swanctl/conf.d/$L2TP_PREFIX-$name.conf"
 
