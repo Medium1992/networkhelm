@@ -5,6 +5,7 @@ import com.vasmarfas.networkhelm.packs.NATIVE_WRITABLE_KINDS
 import com.vasmarfas.networkhelm.packs.PRESENCE
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackNativeRef
+import com.vasmarfas.networkhelm.packs.PackNativeRows
 
 private val nativeKinds = setOf(
     "string", "number", "integer", "bignumber", "bool", "flag", "enm", "interval", "age", "fixedpoint", "decimal", "bigdecimal", "multistring", "multinumber", "macaddr",
@@ -66,7 +67,7 @@ private fun UiNode.optional() = flag("opt") || keyed()
 
 internal fun UiNode.handler(): List<Long>? = (attrs["path"] as? JgList)?.items?.map { (it as? JgNumber)?.value?.toLong() ?: return null }?.takeIf { it.isNotEmpty() }
 
-internal class UiReference(val names: PackNativeRef, val hidden: Boolean = false)
+internal class UiReference(val names: PackNativeRef, val window: UiNode, val hidden: Boolean = false)
 
 internal typealias UiReferences = Map<List<Long>, Lazy<UiReference?>>
 
@@ -175,13 +176,13 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
     val values = described.attrs["values"] as? JgObject
     val dynamic = dynamicOf(values)
     // the rows of a window behind a name for all or a list of names stand where the router describes it, and a window it does not describe leaves the names alone
-    val behind = dynamic != null && dynamic !== values
-    val lookup = dynamic?.let { reference(it.fields["path"], windows) }
-    val missing = dynamic != null && !behind && lookup == null && kind != "string" && kind != "multistring"
+    val behind = dynamic.isNotEmpty() && dynamic.first() !== values
+    val lookup = dynamic.mapNotNull { reference(it, windows) }.reduceRightOrNull { one, next -> UiReference(one.names.copy(also = next.names), one.window, one.hidden || next.hidden) }
+    val missing = dynamic.isNotEmpty() && !behind && lookup == null && kind != "string" && kind != "multistring"
     if (missing && !(inside && kind == "enm" && id.startsWith('u'))) return null
     val refers = when {
         // a string already holds the text, the other window is only where the choices of the dropdown come from
-        dynamic != null && kind != "string" && kind != "multistring" -> lookup?.names
+        dynamic.isNotEmpty() && kind != "string" && kind != "multistring" -> lookup?.names
         kind == "hyperlink" -> reference(node.attrs["path"], windows)?.names
         kind == "addr" -> INTERFACE_NAMES
         else -> null
@@ -211,7 +212,7 @@ internal fun nativeField(field: UiField, name: String, windows: UiReferences, in
     return PackNativeField(
         name, key, shown, names, (described.number("scale") ?: node.number("scale"))?.toInt(), postfix, refers, id.take(1), flag, pair,
         described.flag("range"), negation, separator = intervals?.text("sep"), writable = editable && shown in writing && !missing && lookup?.hidden != true,
-        offered = dynamic != null && (kind == "string" || kind == "multistring"),
+        offered = dynamic.isNotEmpty() && (kind == "string" || kind == "multistring"),
         optional = optional,
         default = if (flag == null && !optional) defaultOf(node.attrs["def"], kind, names, postfix) else null,
         choices = if (kind == "string" || kind == "multistring") lookup?.names else null,
@@ -243,14 +244,14 @@ private fun flagLetters(node: UiNode): Map<Long, String> = (node.attrs["c"] as? 
 }.toMap()
 
 // enumfilter and defenum wrap the list a field names, and defenum adds a member of its own
-// the dynamic list of the values of a node, whether it stands alone, behind the names of a default or a filter, or beside static names
-private fun dynamicOf(values: JgObject?, depth: Int = 0): JgObject? {
-    if (values == null || depth > MAX_WRAPPERS) return null
+// the dynamic lists of the values of a node, whether one stands alone, behind the names of a default or a filter, or beside static names or another list
+private fun dynamicOf(values: JgObject?, depth: Int = 0): List<JgObject> {
+    if (values == null || depth > MAX_WRAPPERS) return emptyList()
     return when ((values.fields["type"] as? JgString)?.text) {
-        "dynamic" -> values
+        "dynamic" -> listOf(values)
         "enumfilter", "defenum" -> dynamicOf(values.fields["values"] as? JgObject, depth + 1)
-        "pair" -> (values.fields["c"] as? JgList)?.items.orEmpty().firstNotNullOfOrNull { dynamicOf(it as? JgObject, depth + 1) }
-        else -> null
+        "pair" -> (values.fields["c"] as? JgList)?.items.orEmpty().flatMap { dynamicOf(it as? JgObject, depth + 1) }
+        else -> emptyList()
     }
 }
 
@@ -274,6 +275,21 @@ private fun staticNames(map: JgValue?): Map<Long, String> = when (map) {
     else -> emptyMap()
 }
 
+// the rows of a window a dynamic list names, without those the router leaves out of the dropdown
+private fun reference(list: JgObject, windows: UiReferences): UiReference? {
+    val all = reference(list.fields["path"], windows) ?: return null
+    return UiReference(all.names.copy(only = rowsOf(list.fields["pred"], all.window)), all.window, all.hidden)
+}
+
+// the condition asks a field of the row, as the type of an interface; one the client cannot read leaves every row
+private fun rowsOf(pred: JgValue?, window: UiNode): PackNativeRows? {
+    val asked = (pred as? JgObject)?.fields?.takeIf { (it["type"] as? JgString)?.text == "slot" } ?: return null
+    val slot = (asked["slot"] as? JgString)?.text ?: return null
+    val node = window.children.firstOrNull { it.name == slot && it.text("id") != null }
+    val field = (if (node == null) ELEMENT_FIELDS.firstOrNull { it.name == slot } else nativeField(UiField(slot, node.kind.orEmpty(), true, null, node), slot, emptyMap())) ?: return null
+    return answers(asked["pred"], field, node?.attrs?.get("def"))?.let { PackNativeRows(field.key, field.letter, it) }
+}
+
 private fun reference(path: JgValue?, windows: UiReferences): UiReference? {
     val handler = (path as? JgList)?.items?.map { (it as? JgNumber)?.value?.toLong() ?: return null } ?: return null
     return windows[handler]?.value
@@ -287,10 +303,10 @@ private fun reference(handler: List<Long>, target: UiNode): UiReference? {
     }
     val fields = uiForm(target).tabs.flatMap { tab -> tab.items.filterNotNull() }
     val keys = titles.mapNotNull { title -> fields.firstOrNull { it.label == title && it.kind == "string" }?.node?.text("id")?.let(::idKey) }
-    if (keys.isNotEmpty()) return UiReference(PackNativeRef(handler, keys, separator))
+    if (keys.isNotEmpty()) return UiReference(PackNativeRef(handler, keys, separator), target)
     // Resources/Hardware names a device by std_descr, which has no place on its tabs
     val title = target.text("nameval") ?: return null
     val field = target.children.singleOrNull { it.name == title && it.flag("nonpublic") && it.kind == "string" } ?: return null
     val key = field.text("id")?.takeIf { it.startsWith('s') }?.let(::idKey) ?: return null
-    return UiReference(PackNativeRef(handler, listOf(key)), hidden = true)
+    return UiReference(PackNativeRef(handler, listOf(key)), target, hidden = true)
 }

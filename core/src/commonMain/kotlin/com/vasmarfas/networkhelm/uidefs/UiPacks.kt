@@ -513,7 +513,7 @@ private fun inherited(generic: UiNode, window: UiNode): UiNode {
 private const val KIND_FIELD = ".kind"
 
 // the fields every element of the object model has, which a window does not list
-private val ELEMENT_FIELDS = listOf(
+internal val ELEMENT_FIELDS = listOf(
     PackNativeField("comment", 0xFE0009, "string", letter = "s"),
     PackNativeField("disabled", 0xFE000A, "bool", letter = "b"),
     PackNativeField("dynamic", 0xFE0007, "bool", letter = "b"),
@@ -856,10 +856,10 @@ internal fun dependsOn(needs: List<UiRule>, native: Map<UiNode, PackNativeField>
     return alternatives.takeIf { it.any { known -> known.isNotEmpty() } }.orEmpty()
 }
 
-// what a rule asks of the text of its field, as conditionHolds reads it: a list of values, "!a|b" none of them, "&mask=bits" the bits of a number; a field the
+// what a rule asks of the text of its field, as conditionHolds reads it: a list of values, "!a|b" none of them, "&mask=bits" the bits of a number, behind "!" other bits; a field the
 // record does not hold has the default of its description, and the text "" stands for it in the list. A field behind a flag that is down is no value at all: the
 // default is what it starts with when it is set, and the flag asks about it
-private fun answers(pred: JgValue?, controller: PackNativeField, default: JgValue?): List<String>? {
+internal fun answers(pred: JgValue?, controller: PackNativeField, default: JgValue?): List<String>? {
     val fields = (pred as? JgObject)?.fields ?: return null
     val absent = when {
         controller.flag != null -> null
@@ -868,7 +868,7 @@ private fun answers(pred: JgValue?, controller: PackNativeField, default: JgValu
     }
     return when ((fields["type"] as? JgString)?.text) {
         "not" -> {
-            val inner = answers(fields["pred"], controller, default)?.takeIf { values -> values.none { it.startsWith("!") || it.startsWith("&") } } ?: return null
+            val inner = answers(fields["pred"], controller, default)?.takeIf { values -> values.none { it.startsWith("!") || it.startsWith("&") && values.size > 1 } } ?: return null
             listOf("!" + inner.joinToString("|"))
         }
         "or" -> (fields["pred"] as? JgList)?.items?.map { answers(it, controller, default) ?: return null }?.flatten()

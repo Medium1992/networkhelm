@@ -253,8 +253,17 @@ val NATIVE_WRITABLE_KINDS = setOf(
     "multinetwork", "multinetwork6", "multiintervalrange", "multitristatearray", "bignumberrange", "as", "multilinestring", "raw", "multiraw", "multimacaddr",
 )
 
+// only: the rows of the table a dropdown offers, the interfaces that can be ports of a bridge; also: one more table the value may name a row of, the lists
+// of interfaces beside the interfaces
 @Serializable
-data class PackNativeRef(val handler: List<Long>, val keys: List<Int>, val separator: String = "")
+data class PackNativeRef(val handler: List<Long>, val keys: List<Int>, val separator: String = "", val only: PackNativeRows? = null, val also: PackNativeRef? = null) {
+    // each table by itself
+    fun tables(): List<PackNativeRef> = generateSequence(this) { it.also }.map { it.copy(also = null) }.toList()
+}
+
+// the rows whose field under this key holds one of the values, which read as those of a PackCondition
+@Serializable
+data class PackNativeRows(val key: Int, val letter: String?, val values: List<String>)
 
 fun MenuSchema.withDefaults(defaults: Map<String, String>): MenuSchema = if (defaults.isEmpty()) this else MenuSchema(
     path, kind, children, commands,
@@ -386,9 +395,10 @@ class PackCondition(val fields: List<String>, val where: Map<String, List<String
     }
 }
 
-// a value a condition of the router's descriptions names for a field of a form: "a|b" one of these, "!a|b" none of them, "&mask=bits" the bits of a number;
-// the empty value is a field the record does not hold, and a trailing "|" of the bits lets such a field through
+// a value a condition of the router's descriptions names for a field of a form: "a|b" one of these, "!a|b" none of them, "&mask=bits" the bits of a number and
+// "!&mask=bits" any other bits; the empty value is a field the record does not hold, and a trailing "|" of the bits lets such a field through
 fun conditionHolds(wanted: String, value: String): Boolean = when {
+    wanted.startsWith("!&") -> !conditionHolds(wanted.drop(1), value)
     wanted.startsWith("!") -> wanted.drop(1).split('|').none { it == value }
     wanted.startsWith("&") -> {
         val test = wanted.drop(1).removeSuffix("|")

@@ -895,7 +895,15 @@ class NativeObjectModel(
     // a tuple has no key of its own: it is there when one of its parts is
     private fun M2Message.holds(field: PackNativeField): Boolean = if (field.kind == "tuple") field.parts.any { holds(it) } else fieldOf(field.key, field.letter) != null
 
+    // every row names a value, also one the dropdown leaves out; the next table is asked only for a number this one does not name
     private suspend fun named(ref: PackNativeRef, wanted: Set<Long>): Map<Long, String> {
+        val own = rowsOf(ref.copy(only = null, also = null), wanted)
+        val left = wanted - own.keys
+        val next = ref.also?.takeIf { wanted.isEmpty() || left.isNotEmpty() } ?: return own
+        return own + named(next, left)
+    }
+
+    private suspend fun rowsOf(ref: PackNativeRef, wanted: Set<Long>): Map<Long, String> {
         val table = lock.withLock { kept.getOrPut(ref) { Names() } }
         return table.lock.withLock {
             if (table.read?.let { it.elapsedNow() < NAMES_FRESH } == true && wanted.all { it in table.names || it in table.asked }) return@withLock table.names

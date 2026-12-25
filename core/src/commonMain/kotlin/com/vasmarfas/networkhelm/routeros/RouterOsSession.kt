@@ -873,7 +873,7 @@ class RouterOsSession(
     }
 
     private companion object {
-        const val UI_PACKS = 49
+        const val UI_PACKS = 50
         const val WALK_REST = 4
         // the way the windows are checked: the verdicts kept before it changed are made again
         const val UI_VERDICTS = 2

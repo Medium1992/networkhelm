@@ -152,5 +152,8 @@ class UiInheritTest {
         assertFalse(conditionHolds("&8=8", "4"))
         assertFalse(conditionHolds("&8=8", ""))
         assertTrue(conditionHolds("&8=0|", ""))
+        assertTrue(conditionHolds("!&6=0|", "12"))
+        assertFalse(conditionHolds("!&6=0|", "8"))
+        assertFalse(conditionHolds("!&6=0|", ""))
     }
 }

@@ -20,6 +20,7 @@ import com.vasmarfas.networkhelm.packs.PackLookup
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackNativeRef
+import com.vasmarfas.networkhelm.packs.PackNativeRows
 import com.vasmarfas.networkhelm.packs.PackPath
 import com.vasmarfas.networkhelm.packs.PackWindow
 import com.vasmarfas.networkhelm.packs.QUERY_NO_COMMAND
@@ -32,6 +33,7 @@ import com.vasmarfas.networkhelm.session.QUERY_PASS
 import com.vasmarfas.networkhelm.session.RouterFacts
 import com.vasmarfas.networkhelm.session.keepsWindow
 import com.vasmarfas.networkhelm.transport.RequestOutcomeUnknownException
+import com.vasmarfas.networkhelm.uidefs.ELEMENT_FIELDS
 import com.vasmarfas.networkhelm.uidefs.TYPE_FIELD
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -410,14 +412,24 @@ internal class NativeWindows(
             field.name to shapes.firstNotNullOfOrNull { it.refers ?: it.choices }
         }
         val read = HashMap<PackNativeRef, Named>()
-        for (ref in refs.values.filterNotNull().distinct()) {
+        for (ref in refs.values.filterNotNull().flatMap { it.tables() }.distinct()) {
             read[ref] = try {
-                written { objects -> commented(objects, ref) ?: Named(objects.names(ref).values) }
+                written { objects -> (if (ref.only == null) commented(objects, ref) else limited(objects, ref, ref.only)) ?: sorted(objects.names(ref).values) }
             } catch (e: DeviceException) {
-                Named(emptyList())
+                sorted(emptyList())
             }
         }
-        return refs.mapNotNull { (name, ref) -> ref?.let { read[it] }?.takeIf { it.names.isNotEmpty() }?.let { name to it } }.toMap()
+        return refs.mapNotNull { (name, ref) -> ref?.tables()?.mapNotNull { read[it] }?.reduce(Named::plus)?.takeIf { it.names.isNotEmpty() }?.let { name to it } }.toMap()
+    }
+
+    // the router names the field its rows are chosen by, the type of an interface for one, which the names alone do not hold
+    private suspend fun limited(objects: NativeObjects, ref: PackNativeRef, only: PackNativeRows): Named? {
+        val titles = ref.keys.map { PackNativeField("title-$it", it, "string", letter = "s") }
+        val asked = PackNativeField("asked", only.key, "number", letter = only.letter)
+        val rows = objects.read(PackNative(ref.handler, titles + asked + ELEMENT_FIELDS.first { it.name == "comment" })) ?: return null
+        val named = rows.filter { PackCondition.matches(only.values, it[asked.name].orEmpty()) }
+            .map { row -> titles.mapNotNull { title -> row[title.name]?.ifEmpty { null } }.joinToString(ref.separator) to row["comment"].orEmpty() }
+        return sorted(named.map { it.first }, named.filter { it.second.isNotEmpty() }.toMap())
     }
 
     // the mirror of the table names its rows by the key the field refers to them by, and gives their comments as well
@@ -427,12 +439,15 @@ internal class NativeWindows(
             mirror.handler == ref.handler && mirror.only.isEmpty() && mirror.fields.any { it.name == "name" && it.key == key } && mirror.fields.any { it.name == "comment" }
         } ?: return null
         val rows = objects.read(table) ?: return null
-        return Named(rows.mapNotNull { it["name"] }, rows.mapNotNull { row -> row["comment"]?.takeIf { it.isNotEmpty() }?.let { comment -> row["name"]?.let { it to comment } } }.toMap())
+        return sorted(rows.mapNotNull { it["name"] }, rows.mapNotNull { row -> row["comment"]?.takeIf { it.isNotEmpty() }?.let { comment -> row["name"]?.let { it to comment } } }.toMap())
     }
 
     // in the order WinBox shows them, vlan5 before vlan10, and not in the order the rows were made
-    private class Named(names: Collection<String>, val notes: Map<String, String> = emptyMap()) {
-        val names = names.filter { it.isNotEmpty() }.distinct().sortedWith(naturalOrder)
+    private fun sorted(names: Collection<String>, notes: Map<String, String> = emptyMap()) = Named(names.filter { it.isNotEmpty() }.distinct().sortedWith(naturalOrder), notes)
+
+    private class Named(val names: List<String>, val notes: Map<String, String>) {
+        // the lists of interfaces stand after the interfaces
+        operator fun plus(next: Named) = Named((names + next.names).distinct(), next.notes + notes)
     }
 
     // the kinds of a list of values the router describes and the element of each, a multi field names its element itself

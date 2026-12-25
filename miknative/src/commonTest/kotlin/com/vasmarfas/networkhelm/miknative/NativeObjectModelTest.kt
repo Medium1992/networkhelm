@@ -8,6 +8,7 @@ import com.vasmarfas.networkhelm.packs.NATIVE_NO_KEY
 import com.vasmarfas.networkhelm.packs.PackNative
 import com.vasmarfas.networkhelm.packs.PackNativeField
 import com.vasmarfas.networkhelm.packs.PackNativeRef
+import com.vasmarfas.networkhelm.packs.PackNativeRows
 import com.vasmarfas.networkhelm.session.RouterFacts
 import com.vasmarfas.networkhelm.uidefs.TYPE_FIELD
 import kotlinx.coroutines.CoroutineScope
@@ -680,6 +681,37 @@ class NativeObjectModelTest {
                 pages[DEVICES] = listOf(listOf(device(1, "gw-1"), device(2, "cap-1")))
                 assertEquals(listOf("gw-1", "cap-1"), checkNotNull(model.read(resources)).map { it["device"] })
                 assertEquals(2, asked(DEVICES))
+            }
+        } finally {
+            connection.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun aNumberTheFirstTableDoesNotNameIsLookedUpInTheNextOne() = runTest {
+        val lists = 77L
+        fun member(id: Int, of: Long) = M2Message.of(0xFE0001 to M2Value.U8(id), 1 to M2Value.U32(of))
+        val pages = mutableMapOf(
+            RESOURCES to listOf(listOf(member(1, 1))), DEVICES to listOf(listOf(device(1, "gw-1"))),
+            lists to listOf(listOf(M2Message.of(0xFE0001 to M2Value.U32(0x2000011), 0xFE0010 to M2Value.Text("LAN")))),
+        )
+        val router = ControllerRouter(pages)
+        fun asked(handler: Long) = router.asked.count { checkNotNull(it.numbers(M2Key.To)).last() == handler }
+        val (client, server) = pipe()
+        val fake = FakeRouter(this, server, "admin", "secret") { with(router) { handle(it) } }
+        val connection = NativeConnection.open(client, "admin", "secret", this)
+        try {
+            val model = NativeObjectModel(connection)
+            // the dropdown leaves gw-1 out, a row that holds it is called by its name all the same
+            val either = PackNativeRef(listOf(167, DEVICES), listOf(0x2009), only = PackNativeRows(3, "u", listOf("70")), also = PackNativeRef(listOf(167, lists), listOf(0xFE0010)))
+            val members = PackNative(listOf(167, RESOURCES), listOf(PackNativeField("device", 1, "enm", letter = "u", refers = either)))
+            withTimeout(30_000) {
+                assertEquals(listOf("gw-1"), checkNotNull(model.read(members)).map { it["device"] })
+                assertEquals(0, asked(lists))
+                pages[RESOURCES] = listOf(listOf(member(1, 1), member(2, 0x2000011)))
+                assertEquals(listOf("gw-1", "LAN"), checkNotNull(model.read(members)).map { it["device"] })
+                assertEquals(mapOf(1L to "gw-1", 0x2000011L to "LAN"), model.names(either))
             }
         } finally {
             connection.close()

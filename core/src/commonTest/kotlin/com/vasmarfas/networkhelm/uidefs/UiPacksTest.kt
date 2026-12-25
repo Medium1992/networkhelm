@@ -10,6 +10,7 @@ import com.vasmarfas.networkhelm.packs.PRESENCE
 import com.vasmarfas.networkhelm.packs.PackCondition
 import com.vasmarfas.networkhelm.packs.PackLookup
 import com.vasmarfas.networkhelm.packs.PackNativeRef
+import com.vasmarfas.networkhelm.packs.PackNativeRows
 import com.vasmarfas.networkhelm.packs.bundledPacks
 import com.vasmarfas.networkhelm.packs.withTablesAsTabs
 import com.vasmarfas.networkhelm.packs.worded
@@ -813,6 +814,26 @@ class UiPacksTest {
         assertEquals(PackNativeRef(listOf(167, 1), listOf(0x2009, 0x200a), "@"), native.fields.first().refers)
         assertEquals(listOf("%", "%", "%"), native.fields.drop(1).map { it.postfix })
         assertEquals(listOf("device", "cpu", "memory", "hdd"), pack.paths.getValue("native/167/44").columns)
+    }
+
+    @Test
+    fun aListKeepsTheConditionOfItsRowsAndTheRowsOfItsSecondWindow() = runTest {
+        fun rows(path: String, slot: String, pred: String) = "{type:'dynamic',path:[$path],pred:{type:'slot',pred:$pred,slot:'$slot'}}"
+        val interfaces = "{name:'Interface',title:'Interface',type:'map',path:[20,0],nameval:'Name',c:[{name:'type',type:'number',id:'u10001',nonpublic:1},{name:'caps',type:'number',id:'u10002',nonpublic:1},{name:'Name',type:'string',id:'s10006'}]}"
+        val lists = "{name:'Interface List',title:'Interface Lists',type:'map',path:[20,90],nameval:'Name',c:[{name:'Name',type:'string',id:'sfe0010'},{type:'dynamic'}]}"
+        val members = "{name:'Members',title:'Members',type:'map',path:[167,9],c:[" +
+            "{name:'Tunnel',type:'enm',id:'u1',values:${rows("20,0", "type", "{type:'number',value:[70]}")}}," +
+            "{name:'Port',type:'enm',id:'u2',values:{type:'pair',c:[${rows("20,0", "caps", "{type:'bitmap',mask:64,value:64}")},${rows("20,90", "dynamic", "{type:'bool',value:0}")}]}}," +
+            "{name:'Trunk',type:'enm',id:'u3',values:${rows("20,0", "caps", "{type:'not',pred:{type:'bitmap',mask:6,value:0}}")}}," +
+            "{name:'Other',type:'enm',id:'u4',values:${rows("20,0", "colour", "{type:'number',value:[1]}")}}]}"
+        val packs = uiPacks(entries("[{name:'Members',section:'Controller',c:[$members,$interfaces,$lists]}]"), controller, emptyMap(), natively = true)
+        val fields = assertNotNull(packs.firstNotNullOf { it.paths["native/167/9"] }.native).fields.associate { it.name to it.refers }
+        fun interfaces(only: PackNativeRows?, also: PackNativeRef? = null) = PackNativeRef(listOf(20, 0), listOf(0x10006), only = only, also = also)
+        assertEquals(interfaces(PackNativeRows(0x10001, "u", listOf("70"))), fields["tunnel"])
+        val still = PackNativeRef(listOf(20, 90), listOf(0xFE0010), only = PackNativeRows(0xFE0007, "b", listOf("false", "")))
+        assertEquals(interfaces(PackNativeRows(0x10002, "u", listOf("&64=64")), still), fields["port"])
+        assertEquals(interfaces(PackNativeRows(0x10002, "u", listOf("!&6=0|"))), fields["trunk"])
+        assertEquals(interfaces(null), fields["other"], "a condition on a field the window does not describe leaves every row")
     }
 
     private val ports = "{name:'CMR Ports',dname:'Ports',section:'Controller',c:[{name:'Ports',title:'Ports',type:'map',path:[167,32],ro:1,c:[" +
