@@ -72,7 +72,7 @@ class Snippets(private val storage: Storage, clock: HlcClock = HlcClock()) {
                 return@match null
             }
         }
-        entries(list.value)
+        records.unread(Snippet.serializer()) + entries(list.value)
     }
 
     private suspend fun write(snippets: List<Snippet>) {

@@ -1594,7 +1594,7 @@ A page served by a gateway or a router has no synchronisation: it works with the
 
 Synchronisation came in 1.4.0. Named workspaces and tunnels saved before it go to other devices after the tab of their router is opened in 1.4.0 or later. An open tab shows their change from another device after it is opened again.
 
-A version that does not know a kind of data from a newer one passes it on untouched. A vault that needs a newer version stops and asks to update the program.
+A version that does not know a kind of data from a newer one passes it on untouched, and so it does with a setting or a protocol it does not know. The versions 1.4 to 2.0.0 take these for removed: one of 1.4 to 1.6 in the vault removes a saved SwOS switch from every device, so update all devices before you save one. A vault that needs a newer version stops and asks to update the program.
 
 The gateway gives each device that logs in its own token, but revokes them only all at once, with a new gateway password. Git keeps each write as a commit, so the repository grows by the size of the state every time.
 

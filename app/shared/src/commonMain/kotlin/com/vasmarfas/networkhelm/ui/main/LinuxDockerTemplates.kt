@@ -83,7 +83,7 @@ internal class DockerTemplates(private val storage: Storage, clock: HlcClock = H
                 return@match null
             }
         }
-        list.value.associate { recordId(it.name) to recordJson.encodeToJsonElement(StackTemplate.serializer(), it).jsonObject }
+        records.unread(StackTemplate.serializer()) + list.value.associate { recordId(it.name) to recordJson.encodeToJsonElement(StackTemplate.serializer(), it).jsonObject }
     }
 
     private suspend fun change(edit: (List<StackTemplate>) -> List<StackTemplate>) = lock.withLock {

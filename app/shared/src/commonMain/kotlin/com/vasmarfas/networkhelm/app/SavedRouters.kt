@@ -95,7 +95,7 @@ class SavedRouters(private val storage: Storage, clock: HlcClock = HlcClock()) {
                 return@match null
             }
         }
-        entries(list.value)
+        records.unread(SavedRouter.serializer()) + entries(list.value)
     }
 
     private suspend fun update(change: (List<SavedRouter>) -> List<SavedRouter>) = lock.withLock {

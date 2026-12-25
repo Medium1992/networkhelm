@@ -35,6 +35,8 @@ private class Memory : TextStore {
 private class Stores(private val clock: HlcClock, override val kinds: Set<String>, var out: Set<String>, private val kept: Set<String>) : SyncLocal {
     var all = emptyList<Record>()
 
+    override val lasting = setOf("setting")
+
     override fun leftOut(kind: String) = kind in out
 
     override suspend fun records() = all.filter { it.kind in kinds && it.kind !in out }
@@ -302,6 +304,23 @@ class SynchronizerTest {
         b.sync.round()
         assertEquals("a", b.stores.value("snippet", "sa"))
         assertEquals(0, b.sync.round().read)
+    }
+
+    // a version that does not know the setting finds none in its file and writes a tombstone for it
+    @Test
+    fun aSettingAnOlderVersionTakesForRemovedStays() = runTest {
+        vault()
+        val a = Device(FIRST_DEVICE, kinds = setOf("setting"))
+        val older = Device(SECOND_DEVICE, kinds = setOf("setting"))
+        a.stores.edit("setting", "limit", "80")
+        a.sync.round()
+        older.sync.round()
+        time += 1000
+        older.stores.delete("setting", "limit")
+        older.sync.round()
+        assertEquals(1, a.sync.round().read)
+        assertEquals("80", a.stores.value("setting", "limit"))
+        assertFalse(a.sync.round().wrote)
     }
 
     // a device that lost its memory, reinstalled over the same data, writes on from the version the service holds from it

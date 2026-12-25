@@ -16,6 +16,9 @@ interface SyncLocal {
     // the kinds of records the stores keep; a record of another kind that is not left out goes through the state untouched
     val kinds: Set<String>
 
+    // the kinds whose records are never removed, as the settings: a version that does not know one takes it for removed
+    val lasting: Set<String> get() = emptySet()
+
     // a kind the user keeps on this device alone: its records neither leave the device nor come in
     fun leftOut(kind: String): Boolean
 
@@ -147,7 +150,7 @@ class Synchronizer(
                 seen = seen.with(path, read.header.version)
                 val (kept, taken) = read.content.records.partition { local.leftOut(it.kind) }
                 kept.mapTo(leftOut) { it.kind }
-                others += taken
+                others += taken.filterNot(::unfounded)
                 listed[path]?.let { tags[path] = it }
             } catch (e: KeyChangedException) {
                 throw e
@@ -160,7 +163,7 @@ class Synchronizer(
         // what the device merged last in its other places brings the kinds the stores do not keep from one place to another; a place it
         // has been away from for longer than tombstones live brings nothing, as records removed meanwhile would come back from it
         val elsewhere = besides.map { remembered(memory, it) }.filter { (it.lastMerge ?: 0) >= now - TOMBSTONE_LIFE }.flatMap { kept(it.state) }
-        val own = held + kept(remembered.state) + elsewhere
+        val own = held + (kept(remembered.state) + elsewhere).filterNot(::unfounded)
         val merged = merged(own.filterNot { local.leftOut(it.kind) }, others, remembered.lastMerge, now)
         val stores = merged.filter { it.kind in local.kinds }
         val applied = stores != merge(listOf(held.filter { it.kind in local.kinds && !local.leftOut(it.kind) }))
@@ -186,6 +189,8 @@ class Synchronizer(
         remember(SyncMemory(seen, tags, version, if (wrote) hash else remembered.written, now, state, devices, self, keys.epoch, leftOut))
         return Round(others.size, refused, applied, wrote)
     }
+
+    private fun unfounded(record: Record) = record.deleted && record.kind in local.lasting
 
     private suspend fun remember(next: SyncMemory) = memory.write(memoryFile, fileJson.encodeToString(SyncMemory.serializer(), next))
 

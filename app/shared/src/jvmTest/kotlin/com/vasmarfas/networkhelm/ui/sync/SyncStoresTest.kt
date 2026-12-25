@@ -21,6 +21,7 @@ import com.vasmarfas.networkhelm.sync.Synchronizer
 import com.vasmarfas.networkhelm.sync.VAULT
 import com.vasmarfas.networkhelm.sync.createVault
 import com.vasmarfas.networkhelm.sync.newDevice
+import com.vasmarfas.networkhelm.sync.readState
 import com.vasmarfas.networkhelm.sync.recordId
 import com.vasmarfas.networkhelm.sync.recordJson
 import com.vasmarfas.networkhelm.sync.statePath
@@ -35,10 +36,12 @@ import com.vasmarfas.networkhelm.ui.main.SavedWindow
 import com.vasmarfas.networkhelm.ui.main.SavedWorkspaces
 import com.vasmarfas.networkhelm.ui.main.StackTemplate
 import com.vasmarfas.networkhelm.ui.main.envNames
+import com.vasmarfas.networkhelm.ui.table.CommentMode
 import com.vasmarfas.networkhelm.ui.theme.ThemeFile
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -253,6 +256,54 @@ class SyncStoresTest {
         val kept = b.routers.records.all.single()
         assertEquals(JsonPrimitive("red"), kept.data["colour"])
         assertEquals("newer", kept.hlc.device)
+    }
+
+    // a newer version added a protocol, a setting and a choice of another one: this version shows none of them, and removes none
+    @Test
+    fun whatANewerVersionAddedIsNeitherShownNorRemoved() = runTest {
+        vault()
+        val b = Device().start()
+        val newer = newDevice()
+        fun came(kind: String, id: String, vararg data: Pair<String, JsonElement>) = Record(kind, id, Hlc(1_700_000_000_000, 0, "newer"), data = JsonObject(mapOf(*data)))
+        val added = listOf(
+            came("router", recordId("192.0.2.9", "admin"), "address" to JsonPrimitive("192.0.2.9"), "user" to JsonPrimitive("admin"), "protocol" to JsonPrimitive("Telepathy")),
+            came("theme", "Glass", "name" to JsonPrimitive("Glass"), "font" to JsonPrimitive("Runes")),
+            came("setting", "hologram", "value" to JsonPrimitive(true)),
+            came("setting", "comments", "value" to JsonPrimitive("Sideways")),
+        )
+        service.write(statePath(newer), writeState(keys, newer, 1, added + came("setting", "hidePasswords", "value" to JsonPrimitive(false))))
+        repeat(2) { b.sync.round() }
+        assertTrue(b.routers.routers.value.isEmpty() && b.settings.themes.isEmpty())
+        assertEquals(CommentMode.Above, b.settings.current.comments)
+        assertFalse(b.settings.current.hidePasswords)
+        b.settings.change { it.copy(checkUpdates = false) }
+        b.sync.round()
+        val (id, stored) = service.list().map { it.path }.filter { it.startsWith("state/") && it != statePath(newer) }.map { it.substringAfter('/') to service.read(it) }.single()
+        val state = readState(keys, id, assertNotNull(stored).bytes).content.records.associateBy { it.kind to it.id }
+        for (record in added) assertEquals(record, state[record.kind to record.id])
+    }
+
+    // the version a device had did not know the limit of the fleet: what it takes for removed stays, and its update brings only a default
+    @Test
+    fun aNewSettingChosenOnOneDeviceOutlivesTheVersionThatDidNotKnowItAndItsUpdate() = runTest {
+        vault()
+        val a = Device().start()
+        a.settings.change { it.copy(fleetLimit = 80) }
+        a.sync.round()
+        val folder = createTempDirectory("networkhelm-older").toFile()
+        val tombstone = Record("setting", "fleetLimit", Hlc(System.currentTimeMillis() + 60_000, 0, "older"), deleted = true)
+        val older = newDevice()
+        service.write(statePath(older), writeState(keys, older, 1, listOf(tombstone)))
+        a.sync.round()
+        assertEquals(80, a.settings.current.fleetLimit)
+        assertFalse(a.sync.round().wrote)
+
+        File(folder, "settings.json").writeText("{}")
+        File(folder, "settings.records.json").writeText(JsonObject(mapOf("records" to recordJson.encodeToJsonElement(ListSerializer(Record.serializer()), listOf(tombstone)))).toString())
+        val b = Device(folder).start()
+        b.sync.round()
+        a.sync.round()
+        assertEquals(listOf(80, 80), listOf(a, b).map { it.settings.current.fleetLimit })
     }
 
     @Test

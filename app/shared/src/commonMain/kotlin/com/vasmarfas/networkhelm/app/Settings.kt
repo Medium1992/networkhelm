@@ -13,6 +13,7 @@ import com.vasmarfas.networkhelm.session.peek
 import com.vasmarfas.networkhelm.sync.FileRecords
 import com.vasmarfas.networkhelm.sync.HlcClock
 import com.vasmarfas.networkhelm.sync.Record
+import com.vasmarfas.networkhelm.sync.readable
 import com.vasmarfas.networkhelm.sync.recordJson
 import com.vasmarfas.networkhelm.ui.kit.UiDensity
 import com.vasmarfas.networkhelm.ui.table.CommentMode
@@ -113,7 +114,7 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
     var loaded by mutableStateOf(false)
         private set
     private var themesUnread = false
-    val settingRecords = FileRecords(storage, SETTINGS, "setting", clock)
+    val settingRecords = FileRecords(storage, SETTINGS, "setting", clock, lasting = true)
     val themeRecords = FileRecords(storage, THEMES, "theme", clock)
 
     // an edit of the user and the settings of other devices go into the files one after the other
@@ -196,7 +197,7 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
     // the records of the settings and themes as the files hold them now
     suspend fun records(): List<Record> = lock.withLock {
         settingRecords.match { stored(storage.read(SETTINGS))?.let { settingEntries(it) } }
-        themeRecords.match { storage.read(THEMES)?.let(::listed)?.let(::themeEntries) }
+        themeRecords.match { storage.read(THEMES)?.let(::listed)?.let { themeEntries(it) } }
         settingRecords.take() + themeRecords.take()
     }
 
@@ -207,19 +208,19 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
         if (settingRecords.edited) return@withLock
         val fields = recordJson.encodeToJsonElement(Settings.serializer(), stored(storage.read(SETTINGS)) ?: current).jsonObject
         val shared = merged.filterNot { it.id in DEVICE_SETTINGS }
-        val values = shared.filter { !it.deleted && it.id in fields }.mapNotNull { record -> record.data["value"]?.let { record.id to it } }
+        val values = shared.filter { !it.deleted && it.id in fields && readable(it) }.mapNotNull { record -> record.data["value"]?.let { record.id to it } }
         val settings = recordJson.decodeFromJsonElement(Settings.serializer(), JsonObject(fields + values))
         use(settings)
         storage.write(SETTINGS, json.encodeToString(Settings.serializer(), settings))
         val encoded = recordJson.encodeToJsonElement(Settings.serializer(), settings).jsonObject
-        val normalized = shared.map { record -> encoded[record.id]?.takeUnless { record.deleted }?.let { record.copy(data = JsonObject(record.data + ("value" to it))) } ?: record }
+        val normalized = shared.map { record -> encoded[record.id]?.takeIf { !record.deleted && readable(record) }?.let { record.copy(data = JsonObject(record.data + ("value" to it))) } ?: record }
         settingRecords.keep(settingRecords.all.filter { it.id in DEVICE_SETTINGS } + normalized)
     }
 
     // the themes merged with those of the other devices: those here keep their places, those from elsewhere come after them
     suspend fun applyThemes(merged: List<Record>) = lock.withLock {
         check(!themesUnread) { "$THEMES could not be read, not overwriting it" }
-        themeRecords.match { storage.read(THEMES)?.let(::listed)?.let(::themeEntries) }
+        themeRecords.match { storage.read(THEMES)?.let(::listed)?.let { themeEntries(it) } }
         themeRecords.put(merged, ThemeFile.serializer()) { kept ->
             val stored = storage.read(THEMES)?.let(::listed) ?: themes.toList()
             val ordered = stored.mapNotNull { theme -> kept.firstOrNull { it.name == theme.name } } + kept.filter { theme -> stored.none { it.name == theme.name } }
@@ -238,6 +239,16 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
             null
         }
     }
+
+    // every setting is an entry of its own, so that two devices changing two settings keep both; a setting or a value that a newer version
+    // added stays as it came
+    private suspend fun settingEntries(settings: Settings): Map<String, JsonObject> {
+        val own = recordJson.encodeToJsonElement(Settings.serializer(), settings).jsonObject.mapValues { (_, value) -> JsonObject(mapOf("value" to value)) }
+        return own + settingRecords.stored().filter { !it.deleted && (it.id !in own || !readable(it)) }.associate { it.id to it.data }
+    }
+
+    private suspend fun themeEntries(themes: List<ThemeFile>) =
+        themeRecords.unread(ThemeFile.serializer()) + themes.distinctBy { it.name }.associate { it.name to recordJson.encodeToJsonElement(ThemeFile.serializer(), it).jsonObject }
 
     // the language goes to the platform before the shell reads the new settings, so that it composes in it
     private fun use(settings: Settings) {
@@ -292,10 +303,6 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
             ignoreUnknownKeys = true
         }
 
-        // every setting is an entry of its own, so that two devices changing two settings keep both
-        private fun settingEntries(settings: Settings) =
-            recordJson.encodeToJsonElement(Settings.serializer(), settings).jsonObject.mapValues { (_, value) -> JsonObject(mapOf("value" to value)) }
-
-        private fun themeEntries(themes: List<ThemeFile>) = themes.distinctBy { it.name }.associate { it.name to recordJson.encodeToJsonElement(ThemeFile.serializer(), it).jsonObject }
+        private fun readable(record: Record): Boolean = readable(Settings.serializer(), JsonObject(record.data["value"]?.let { mapOf(record.id to it) }.orEmpty()))
     }
 }

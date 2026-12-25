@@ -7,6 +7,7 @@ import com.vasmarfas.networkhelm.session.keep
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.MissingFieldException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -45,9 +46,21 @@ fun recordId(vararg key: String): String = hex(sha256(JsonArray(key.map(::JsonPr
 
 fun recordsFile(file: String) = file.removeSuffix(".json") + ".records.json"
 
+// whether this version knows the values of an entry; it does not know the protocol of a router that a newer version added. An entry that
+// only lost fields counts as read
+@OptIn(ExperimentalSerializationApi::class)
+fun readable(serializer: KSerializer<*>, data: JsonObject): Boolean = try {
+    recordJson.decodeFromJsonElement(serializer, data)
+    true
+} catch (e: MissingFieldException) {
+    true
+} catch (e: IllegalArgumentException) {
+    false
+}
+
 // an entry that is new or changed since the records were matched last takes the stamp, each changed field with it, and an entry that is
 // gone a tombstone; an entry back after its tombstone starts above it
-internal fun List<Record>.matched(kind: String, entries: Map<String, JsonObject>, stamp: Hlc): List<Record> {
+internal fun List<Record>.matched(kind: String, entries: Map<String, JsonObject>, stamp: Hlc, added: Hlc = stamp): List<Record> {
     val known = mapTo(HashSet()) { it.id }
     return map { record ->
         val entry = entries[record.id]
@@ -60,12 +73,20 @@ internal fun List<Record>.matched(kind: String, entries: Map<String, JsonObject>
                 record.copy(hlc = stamp, data = JsonObject(record.data + entry), stamps = kept.associateWith(record::stamp))
             }
         }
-    } + entries.filterKeys { it !in known }.map { (id, data) -> Record(kind, id, stamp, data = data) }
+    } + entries.filterKeys { it !in known }.map { (id, data) -> Record(kind, id, added, data = data) }
 }
 
 // the ids, stamps and tombstones of the entries of a file lie in a file of their own beside it, so that the file keeps the form the
-// versions before 1.4.0 read; whoever changed the file, this copy of the app, another one or an older version, is matched here
-class FileRecords(private val store: TextStore, private val file: String, private val kind: String, private val clock: HlcClock) {
+// versions before 1.4.0 read; whoever changed the file, this copy of the app, another one or an older version, is matched here. Lasting
+// entries, as the settings, are never removed: a tombstone is of a version that did not know the entry, and one an update brings holds
+// its default, which is no edit
+class FileRecords(
+    private val store: TextStore,
+    private val file: String,
+    private val kind: String,
+    private val clock: HlcClock,
+    private val lasting: Boolean = false,
+) {
     private val name = recordsFile(file)
 
     var all: List<Record> = emptyList()
@@ -84,13 +105,14 @@ class FileRecords(private val store: TextStore, private val file: String, privat
     // copy removed or added meanwhile is neither brought back nor removed with a new stamp
     suspend fun match(read: suspend (existing: Boolean) -> Map<String, JsonObject>?) {
         val source = store.read(name)
-        val kept = source?.let(::decode)
+        val kept = source?.let(::decode)?.filterNot { lasting && it.deleted }
         val entries = read(source != null) ?: return
         kept?.maxOfOrNull { it.hlc }?.let(clock::observe)
         if (kept == null) keepOlder()
         // what the file held before its records were kept is older than any edit a device has stamped
-        val stamp = if (kept == null) Hlc(0, 0, clock.device) else clock.now()
-        val matched = kept.orEmpty().matched(kind, entries, stamp)
+        val old = Hlc(0, 0, clock.device)
+        val stamp = if (kept == null) old else clock.now()
+        val matched = kept.orEmpty().matched(kind, entries, stamp, if (lasting) old else stamp)
         if (matched != kept) {
             stamps++
             store.keep(name, recordJson.encodeToString(RecordList.serializer(), RecordList(matched)))
@@ -106,6 +128,10 @@ class FileRecords(private val store: TextStore, private val file: String, privat
 
     // the records as their file holds them, before they are matched
     suspend fun stored(): List<Record> = store.read(name)?.let(::decode).orEmpty()
+
+    // the entries this version cannot read: a store gives them to its match as they are, or they would pass for removed
+    suspend fun unread(serializer: KSerializer<*>): Map<String, JsonObject> =
+        stored().filter { !it.deleted && !readable(serializer, it.data) }.associate { it.id to it.data }
 
     // records merged with those of other devices, kept as they are, after the store wrote its file from them
     suspend fun keep(records: List<Record>) {
