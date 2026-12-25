@@ -1945,6 +1945,7 @@
     <string name="error_native_no_processes">у канала TCP 8291 нет процессов</string>
     <string name="error_native_no_tunnels">у канала TCP 8291 нет туннелей</string>
     <string name="error_native_no_console">роутер отказался открыть консоль</string>
+    <string name="error_native_no_telnet_right">консоли по порту WinBox нужно право telnet, а у группы этого пользователя его нет. Добавьте право группе или подключитесь по API</string>
     <string name="error_native_console_radius">консоль не открылась%1$s. По TCP 8291 консоль входит ещё раз, и сервер RADIUS, который разрешает учётной записи одну сессию, этот вход отклоняет. Разрешите учётной записи две сессии или подключайтесь по API или SSH</string>
     <string name="error_field_unset">%1$s нельзя снять</string>
     <string name="error_field_out_of_range">%1$s: %2$s вне допустимого диапазона</string>

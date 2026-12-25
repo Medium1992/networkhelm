@@ -231,7 +231,7 @@ The services are listed in WinBox and in the console: `/ip service print`. Any o
 
 | Way | Port | Notes |
 | --- | --- | --- |
-| TCP 8291 (the WinBox port) | 8291 | the whole interface works through it, API, REST and SSH are not needed. The program picks it first if the port answers. The login over it does not work on RouterOS 6.42, pick the API there. Torch, Profile and Traceroute of RouterOS 6 need the API too |
+| TCP 8291 (the WinBox port) | 8291 | the whole interface works through it, API, REST and SSH are not needed. The program picks it first if the port answers. The group of the user needs the `winbox` and `telnet` rights (`telnet` is for the console, the Telnet service may stay off). The login over it does not work on RouterOS 6.42, pick the API there. Torch, Profile and Traceroute of RouterOS 6 need the API too |
 | API-SSL | 8729 | encrypted. It needs a certificate: without one RouterOS answers with anonymous TLS, which the program does not use |
 | API | 8728 | not encrypted |
 | REST over HTTPS and HTTP | 443 and 80 | RouterOS 7.1 and later only, the `www-ssl` and `www` services |
@@ -252,7 +252,7 @@ The steps of the window, each can be ticked or unticked:
 
 - Issue a self-signed certificate and turn on API-SSL (8729).
 - Allow the API through an SSH tunnel (`forwarding-enabled=local`).
-- Add the user group `networkhelm` with the rights the program needs. You can make a separate user in it instead of `admin`.
+- Add the user group `networkhelm` with the rights the program needs. You can make a separate user in it instead of `admin`. A group that is already there is left as it is. If the group comes from version 2.0.0 or earlier, add `winbox` and `telnet` to its rights, the login over TCP 8291 needs them.
 - Turn off the plain API (8728) and Telnet. While the connection itself goes over API 8728, this step is not available, otherwise the connection would close.
 
 #### Fast login over TCP 8291

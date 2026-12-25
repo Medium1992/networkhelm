@@ -1931,6 +1931,7 @@
     <string name="error_native_no_processes">the native channel has no processes</string>
     <string name="error_native_no_tunnels">the native channel has no tunnels</string>
     <string name="error_native_no_console">the router refused to open a console</string>
+    <string name="error_native_no_telnet_right">the console over the WinBox port needs the telnet right, which the group of this user lacks. Add it to the group or connect over the API</string>
     <string name="error_native_console_radius">the console did not open%1$s. Over TCP 8291 the console logs in once more, and a RADIUS server that allows the account one session refuses that login. Allow the account two sessions or connect over the API or SSH</string>
     <string name="error_field_unset">%1$s cannot be taken off</string>
     <string name="error_field_out_of_range">%1$s does not take %2$s: out of range</string>

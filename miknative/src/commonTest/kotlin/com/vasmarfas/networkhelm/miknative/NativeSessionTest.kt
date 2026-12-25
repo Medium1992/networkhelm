@@ -258,6 +258,17 @@ class NativeSessionTest {
     }
 
     @Test
+    fun aConsoleRefusedToTheGroupOfTheUserNamesTheRightItLacks() = session({ message ->
+        if (message.numbers(M2Key.To) == listOf(76L)) reply(message, M2Key.ErrorCode to M2Value.U32(0xFE0009)) else reply(message, 5 to M2Value.Text("info"))
+    }) { connection, _ ->
+        val local = assertFailsWith<DeviceException> { NativeSsh.open({ connection }, "secret").shell("xterm", 80, 24) }
+        assertEquals(ErrorCategory.PermissionDenied, local.category)
+        assertEquals(NO_TELNET_RIGHT, local.message)
+        val radius = assertFailsWith<DeviceException> { NativeSsh.open({ connection }, "secret", radius = true).shell("xterm", 80, 24) }
+        assertTrue(NO_TELNET_RIGHT in radius.message.orEmpty(), radius.message)
+    }
+
+    @Test
     fun aConsoleRefusedToAnAccountOfRadiusSaysWhyAndKeepsTheWordsOfTheRouter() = session({ message ->
         when (message.numbers(M2Key.To)) {
             listOf(76L) -> reply(message, M2Key.ErrorCode to M2Value.U32(0xFE0009), M2Key.Error to M2Value.Text("simultaneous user session limit reached"))

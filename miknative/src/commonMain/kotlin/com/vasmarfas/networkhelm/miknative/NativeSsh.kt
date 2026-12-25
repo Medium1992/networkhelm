@@ -53,7 +53,7 @@ class NativeSsh private constructor(
             // the console logs in once more, and a RADIUS server that allows the account one session refuses that login.
             // A refusal without words is the router giving no console, a refusal in words is the text of the router; the category stays
             if (!radius || e.category != ErrorCategory.PermissionDenied && e.category != ErrorCategory.General) throw e
-            val words = if (e.category == ErrorCategory.PermissionDenied) "" else ": ${e.message}"
+            val words = if (e.category == ErrorCategory.PermissionDenied && e.message != NO_TELNET_RIGHT) "" else ": ${e.message}"
             throw DeviceException(e.category, "the console did not open$words. Over TCP 8291 the console logs in once more, and a RADIUS server that allows the account one session refuses that login. Allow the account two sessions or connect over the API or SSH", e)
         }
     }
