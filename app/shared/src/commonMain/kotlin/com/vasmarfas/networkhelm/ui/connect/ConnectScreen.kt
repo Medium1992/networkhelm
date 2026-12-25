@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -114,6 +115,7 @@ import com.vasmarfas.networkhelm.ui.kit.LabelWidth
 import com.vasmarfas.networkhelm.ui.kit.Labeled
 import com.vasmarfas.networkhelm.ui.kit.LocalCompact
 import com.vasmarfas.networkhelm.ui.kit.LocalSubmit
+import com.vasmarfas.networkhelm.ui.kit.LocalWindowKeys
 import com.vasmarfas.networkhelm.ui.kit.SecretField
 import com.vasmarfas.networkhelm.ui.kit.Segments
 import com.vasmarfas.networkhelm.ui.kit.Select
@@ -122,6 +124,7 @@ import com.vasmarfas.networkhelm.ui.kit.TabStrip
 import com.vasmarfas.networkhelm.ui.kit.TextField
 import com.vasmarfas.networkhelm.ui.kit.ToolbarButton
 import com.vasmarfas.networkhelm.ui.kit.VerticalSplit
+import com.vasmarfas.networkhelm.ui.kit.WindowKeyHandler
 import com.vasmarfas.networkhelm.ui.kit.dialogPanel
 import com.vasmarfas.networkhelm.ui.kit.hand
 import com.vasmarfas.networkhelm.ui.kit.scrim
@@ -374,6 +377,7 @@ fun ConnectScreen(
     onPicked: () -> Unit = {},
     onLogin: ((String, Long) -> Unit)? = null,
     onAssistant: (() -> Unit)? = null,
+    active: Boolean = true,
     onConnected: (DeviceSession, String, RouterOsLogin?) -> Unit,
 ) {
     val state = remember { ConnectState(services, saved, scope, questions) }
@@ -417,12 +421,17 @@ fun ConnectScreen(
         }
     }
     val find = remember { FocusRequester() }
+    val asked = state.sealing != null || state.winBox != null || state.renewing != null || questions.question != null
+    val searchable = active && !asked && state.listTab == 0
+    val shortcut: (KeyEvent) -> Boolean = { event ->
+        searchable && event.type == KeyEventType.KeyDown && event.key == Key.F &&
+            (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed && !event.isShiftPressed && find.requestFocus()
+    }
+    // no field has the focus after the start, and then the keys reach only the handlers of the window
+    WindowKeyHandler(LocalWindowKeys.current, searchable, shortcut)
     val screen = Modifier.fillMaxSize().background(palette.workspace)
         .fileDrop { files -> ui.launch { state.openFiles(files, onConnected) } }
-        .onPreviewKeyEvent { event ->
-            state.listTab == 0 && event.type == KeyEventType.KeyDown && event.key == Key.F &&
-                (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed && !event.isShiftPressed && find.requestFocus()
-        }
+        .onPreviewKeyEvent(shortcut)
     BoxWithConstraints(screen, contentAlignment = Alignment.TopCenter) {
         val margin = if (compact) 8.dp else 16.dp
         val wide = !compact && maxWidth >= SIDE_BY_SIDE
