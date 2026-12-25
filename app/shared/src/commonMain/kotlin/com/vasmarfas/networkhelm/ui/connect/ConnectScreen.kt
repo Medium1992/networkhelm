@@ -1080,11 +1080,11 @@ internal class SavedLabels(val apiKey: String, val kinds: Map<DeviceKind, String
     ).joinToString("\n").lowercase()
 }
 
+// of every platform and protocol: a table that sorts its rows draws a router once more after it was removed
 @Composable
-internal fun savedLabels(routers: List<SavedRouter>): SavedLabels {
-    val used = remember(routers) { routers.mapTo(mutableSetOf()) { it.protocol } }
-    val kinds = used.mapTo(mutableSetOf()) { it.kind }.associateWith { kindLabel(it) }
-    val protocols = used.associateWith { protocolLabel(it) }
+internal fun savedLabels(): SavedLabels {
+    val kinds = DeviceKind.entries.associateWith { kindLabel(it) }
+    val protocols = Access.entries.associateWith { protocolLabel(it) }
     val apiKey = stringResource(Res.string.firewall_login_key)
     return remember(apiKey, kinds, protocols) { SavedLabels(apiKey, kinds, protocols) }
 }
@@ -1099,7 +1099,7 @@ private fun SavedTable(
     find: FocusRequester,
 ) {
     var selected by remember { mutableStateOf<SavedRouter?>(null) }
-    val labels = savedLabels(routers)
+    val labels = savedLabels()
     val words = remember(routers, labels) { routers.map(labels::words) }
     val text = state.savedFilter.text.toString().trim()
     val visible = remember(routers, words, text) {

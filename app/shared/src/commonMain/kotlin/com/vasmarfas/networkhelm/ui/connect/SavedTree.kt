@@ -211,7 +211,7 @@ internal fun SavedTree(
     val ui = rememberCoroutineScope()
     val routers by saved.routers.collectAsState()
     val order = LocalSettings.current.savedOrder
-    val labels = savedLabels(routers)
+    val labels = savedLabels()
     val store = LocalAppSettings.current
     val folders = remember(routers, order, labels) { SavedFolders(routers, order, labels::words) }
     val query = state.savedFilter
