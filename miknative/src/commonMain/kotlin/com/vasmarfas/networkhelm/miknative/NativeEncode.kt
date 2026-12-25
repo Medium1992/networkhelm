@@ -122,21 +122,33 @@ private fun valued(field: PackNativeField, text: String, resolved: Map<Long, Str
 private fun shared(field: PackNativeField, parts: List<PackNativeField>, text: String, resolved: Map<Long, String>?): List<Pair<Int, M2Value>> {
     val part = parts.first()
     if (parts.size == 1) return valued(part, text, resolved.of(part))
-    val mark = field.separator?.trim()?.ifEmpty { null } ?: " "
     var failure: DeviceException? = null
-    var at = text.indexOf(mark, 1)
-    while (at > 0 && at + mark.length < text.length) {
-        try {
-            return valued(part, text.take(at).trim(), resolved.of(part)) + shared(field, parts.drop(1), text.drop(at + mark.length).trim(), resolved)
-        } catch (e: DeviceException) {
-            if (e.category != ErrorCategory.ArgumentValue) throw e
-            failure = failure ?: e
+    for (mark in marks(field)) {
+        var at = text.indexOf(mark, 1)
+        while (at > 0 && at + mark.length < text.length) {
+            try {
+                return valued(part, text.take(at).trim(), resolved.of(part)) + shared(field, parts.drop(1), text.drop(at + mark.length).trim(), resolved)
+            } catch (e: DeviceException) {
+                if (e.category != ErrorCategory.ArgumentValue) throw e
+                failure = failure ?: e
+            }
+            at = text.indexOf(mark, at + mark.length)
         }
-        at = text.indexOf(mark, at + mark.length)
     }
     // the last parts may be left out, as Sub AS of an AS
     if (failure == null && parts.drop(1).all { it.optional }) return valued(part, text, resolved.of(part))
     throw failure ?: rejected(field, "takes ${field.parts.size} values, not \"$text\"")
+}
+
+// a blank alone does not tell how to write the pair, so it is also taken as the console writes it: 12M/30M of a queue and 2,1 of Nth
+private fun marks(field: PackNativeField): List<String> {
+    val own = field.separator?.trim()
+    return when {
+        !own.isNullOrEmpty() -> listOf(own)
+        own != null -> listOf(" ", "/")
+        field.parts.all { it.kind == "number" } -> listOf(" ", ",")
+        else -> listOf(" ")
+    }
 }
 
 // the names are of the table a shape refers to: the address that stands beside a pool in one field takes none of them

@@ -431,6 +431,23 @@ class NativeEncodeTest {
     }
 
     @Test
+    fun aPairIsTakenAsTheConsoleWritesItToo() {
+        fun pair(kind: String, letter: String, separator: String?, names: Map<Long, String> = emptyMap()) = PackNativeField(
+            "x", NATIVE_NO_KEY, "tuple", separator = separator, parts = listOf(PackNativeField("x", 1, kind, names, letter = letter), PackNativeField("x", 2, kind, names, letter = letter)), writable = true,
+        )
+        val limit = pair("bigunit", "q", " ")
+        assertEquals(listOf(1 to M2Value.U64(12_000_000), 2 to M2Value.U64(30_000_000)), encoded(limit, "12M/30M", null))
+        assertEquals(encoded(limit, "12M 30M", null), encoded(limit, "12 M / 30 M", null))
+        val types = pair("enm", "u", " ", mapOf(1L to "up/down", 2L to "default small"))
+        assertEquals(listOf(1 to M2Value.U32(1), 2 to M2Value.U32(2)), encoded(types, "up/down/default small", null))
+        val nth = pair("number", "u", null)
+        assertEquals(listOf(1 to M2Value.U32(2), 2 to M2Value.U32(1)), encoded(nth, "2,1", null))
+        // a comma may stand for a decimal point in a rate, and a range of rates has no mark to go by
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { encoded(limit, "12,5M", null) }.category)
+        assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { encoded(pair("bigunit", "q", null), "12M/30M", null) }.category)
+    }
+
+    @Test
     fun aRateTakesBothNamedAndNumericPeriodsInsideTheTuple() {
         val rate = PackNativeField("rate", 54, "unit", letter = "u")
         val names = PackNativeField("period", 57, "enm", mapOf(1L to "sec", 60L to "min"), letter = "u")
