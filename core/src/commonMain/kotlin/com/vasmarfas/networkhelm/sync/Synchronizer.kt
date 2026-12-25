@@ -27,8 +27,8 @@ interface SyncLocal {
 }
 
 // what a device remembers of the vault between rounds: the versions and tags of the files it read, the version it wrote last, a hash
-// of what it wrote and the file itself, encrypted as it went to the service, the devices as each named itself, and the highest epoch of
-// the key it saw in a file of the vault
+// of what it wrote and the file itself, encrypted as it went to the service, the devices as each named itself, the highest epoch of the
+// key it saw in a file of the vault, and the kinds it left out of the files it read, null in a memory written before they were kept
 @Serializable
 data class SyncMemory(
     val seen: Seen = Seen(),
@@ -40,6 +40,7 @@ data class SyncMemory(
     val devices: Map<String, DeviceContent> = emptyMap(),
     val self: DeviceContent? = null,
     val epoch: Int = 0,
+    val leftOut: Set<String>? = null,
 )
 
 // a round read files of other devices, refused those that failed their checks, and may have changed the stores and written the state;
@@ -104,8 +105,11 @@ class Synchronizer(
         var version = if (recovered) remembered.version else maxOf(remembered.version, written(listed))
         recovered = true
 
-        // a device that last merged before the tombstones it missed were collected reads every file again
-        val stale = remembered.lastMerge?.let { it < now - TOMBSTONE_LIFE } ?: true
+        // a device that last merged before the tombstones it missed were collected reads every file again, and so does one that lets in
+        // a kind it left out of them
+        val letIn = remembered.leftOut?.any { !local.leftOut(it) } ?: true
+        val stale = letIn || remembered.lastMerge?.let { it < now - TOMBSTONE_LIFE } ?: true
+        val leftOut = if (stale) HashSet() else remembered.leftOut.orEmpty().toHashSet()
         fun changed(path: String) = path in listed && (stale || listed[path] != remembered.tags[path])
         val tags = remembered.tags.toMutableMap()
         val refused = HashMap<String, DeviceException>()
@@ -141,7 +145,9 @@ class Synchronizer(
                 val read = readState(keys, id, stored.bytes)
                 seen.check(path, read.header.version, devices[id]?.state)
                 seen = seen.with(path, read.header.version)
-                others += read.content.records.filterNot { local.leftOut(it.kind) }
+                val (kept, taken) = read.content.records.partition { local.leftOut(it.kind) }
+                kept.mapTo(leftOut) { it.kind }
+                others += taken
                 listed[path]?.let { tags[path] = it }
             } catch (e: KeyChangedException) {
                 throw e
@@ -177,7 +183,7 @@ class Synchronizer(
             self = about.copy(state = version, at = now)
             service.write(devicePath(device), writeDevice(keys, device, version, self))
         }
-        remember(SyncMemory(seen, tags, version, if (wrote) hash else remembered.written, now, state, devices, self, keys.epoch))
+        remember(SyncMemory(seen, tags, version, if (wrote) hash else remembered.written, now, state, devices, self, keys.epoch, leftOut))
         return Round(others.size, refused, applied, wrote)
     }
 
