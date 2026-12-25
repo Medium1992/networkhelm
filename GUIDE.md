@@ -1473,7 +1473,7 @@ On Linux it is the keyring of the desktop, GNOME Keyring or KWallet. While it is
 
 On a computer you can run several copies of the program, like WinBox, a window per router. Before each write a copy reads the file again and puts its change over what is in it now. A router saved in one copy does not disappear because of a save in another. The same goes for settings, themes, snippets, tables, tunnels and passwords. Routers and passwords that another copy saved appear when the connection window opens. Settings changed by another copy show in this one after a restart.
 
-Beside the saved routers, snippets, themes, Docker templates and settings lies a file `*.records.json` with the same entries. If the file of a list disappears or a power cut leaves it empty, the list comes back from there.
+Beside the saved routers, snippets, themes, Docker templates and settings lies a file `*.records.json` with the same entries. If the file of a list disappears or a power cut leaves it empty, the list comes back from there. A file that is there but cannot be read stays as it is, and the connection window says so in place of the list. To get the list back, move `routers.json` out of the data folder and start the program again.
 
 Versions up to and including 1.4 do not read the list of routers if a router in it has "RADIUS account" ticked, and the snippets if a snippet lies in a folder or has "Keys" ticked. Before going back to 1.4 with the same data folder, untick these and take the snippets out of folders.
 

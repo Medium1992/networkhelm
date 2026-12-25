@@ -1,6 +1,10 @@
 package com.vasmarfas.networkhelm.app
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
+import com.vasmarfas.networkhelm.session.failureOf
 import com.vasmarfas.networkhelm.session.filled
 import com.vasmarfas.networkhelm.session.keep
 import com.vasmarfas.networkhelm.snmp.AuthProtocol
@@ -56,10 +60,11 @@ class SavedRouters(private val storage: Storage, clock: HlcClock = HlcClock()) {
     // an edit of the user and the routers of other devices go into the file one after the other
     private val lock = Mutex()
 
-    var failure: Exception? = null
+    var failure by mutableStateOf<Exception?>(null)
         private set
 
-    suspend fun load() = lock.withLock { read() }
+    // a file the system does not give is told as a damaged one
+    suspend fun load() = lock.withLock { failureOf { read() }?.let { failure = it } }
 
     suspend fun save(router: SavedRouter) = update { routers -> routers.filterNot { it.address == router.address && it.user == router.user } + router }
 

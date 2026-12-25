@@ -275,7 +275,7 @@ internal fun SavedTree(
                 SavedOrder.User to stringResource(Res.string.connect_user),
             )
             Hint(stringResource(Res.string.connect_tree_order)) {
-                Select(order, SavedOrder.entries, { orders.getValue(it) }, { chosen -> ui.launch { store?.change { it.copy(savedOrder = chosen) } } }, Modifier.width(108.dp).testTag("tree-order"))
+                Select(order, SavedOrder.entries, { orders.getValue(it) }, { chosen -> ui.launch { store?.arrange { it.copy(savedOrder = chosen) } } }, Modifier.width(108.dp).testTag("tree-order"))
             }
         }
         renaming?.let { (folder, name) ->

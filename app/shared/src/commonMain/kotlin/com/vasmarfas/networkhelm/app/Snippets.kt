@@ -1,6 +1,7 @@
 package com.vasmarfas.networkhelm.app
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.vasmarfas.networkhelm.session.failureOf
 import com.vasmarfas.networkhelm.session.filled
 import com.vasmarfas.networkhelm.session.keep
 import com.vasmarfas.networkhelm.sync.FileRecords
@@ -42,7 +43,8 @@ class Snippets(private val storage: Storage, clock: HlcClock = HlcClock()) {
     var failure: Exception? = null
         private set
 
-    suspend fun load() = lock.withLock { read() }
+    // a file the system does not give is told as a damaged one
+    suspend fun load() = lock.withLock { failureOf { read() }?.let { failure = it } }
 
     // the editor changes the list it opened with; what another copy of the app added or removed since stays so
     suspend fun save(opened: List<Snippet>, edited: List<Snippet>) = lock.withLock {

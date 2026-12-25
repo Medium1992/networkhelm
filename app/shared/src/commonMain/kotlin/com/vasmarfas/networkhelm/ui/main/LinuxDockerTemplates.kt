@@ -6,6 +6,7 @@ import com.vasmarfas.networkhelm.app.Storage
 import com.vasmarfas.networkhelm.model.Item
 import com.vasmarfas.networkhelm.model.MenuPath
 import com.vasmarfas.networkhelm.session.DeviceSession
+import com.vasmarfas.networkhelm.session.failureOf
 import com.vasmarfas.networkhelm.session.filled
 import com.vasmarfas.networkhelm.session.hub
 import com.vasmarfas.networkhelm.session.keep
@@ -49,7 +50,8 @@ internal class DockerTemplates(private val storage: Storage, clock: HlcClock = H
 
     private var failure: Exception? = null
 
-    suspend fun load() = lock.withLock { read() }
+    // a file the system does not give is told as a damaged one
+    suspend fun load() = lock.withLock { failureOf { read() }?.let { failure = it } }
 
     // the hosts whose login was told it is root through the group docker; the list stays on this device
     suspend fun firstNotice(host: String): Boolean = lock.withLock {

@@ -1059,12 +1059,13 @@ private fun Lists(
                 tab == 2 && scan != null -> ScanTable(scan, services, tables, state)
                 else -> NeighborTable(services, tables, state)
             }
-            // an empty list tells what Import takes in its own body, where the words have room
+            // an empty list tells what Import takes in its own body, where the words have room, or why the saved routers are not in it
             if (tab == 0 && routers.isEmpty() && state.imported == null && state.savedFilter.text.isBlank()) {
+                val failure = saved.failure
                 Text(
-                    stringResource(Res.string.connect_import_hint),
+                    if (failure == null) stringResource(Res.string.connect_import_hint) else stringResource(Res.string.error_saved_list, savedListReason(failure)),
                     Modifier.align(Alignment.Center).widthIn(max = 420.dp).padding(16.dp).testTag("import-hint"),
-                    color = palette.muted,
+                    color = if (failure == null) palette.muted else palette.danger,
                     style = Theme.type.small,
                     textAlign = TextAlign.Center,
                 )

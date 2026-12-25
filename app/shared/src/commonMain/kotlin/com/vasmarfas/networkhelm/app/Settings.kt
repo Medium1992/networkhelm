@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.vasmarfas.networkhelm.session.failureOf
 import com.vasmarfas.networkhelm.session.filled
 import com.vasmarfas.networkhelm.session.keep
 import com.vasmarfas.networkhelm.session.peek
@@ -144,21 +145,23 @@ class AppSettings(private val storage: Storage, clock: HlcClock = HlcClock()) {
     suspend fun load() = lock.withLock {
         failure = null
         var firstRun = false
-        settingRecords.match { existing ->
-            val text = storage.filled(SETTINGS)
-            val settings = try {
-                text?.let { json.decodeFromString(Settings.serializer(), it) }
-            } catch (e: IllegalArgumentException) {
-                failure = "$SETTINGS: ${e.message}"
-                null
+        failureOf {
+            settingRecords.match { existing ->
+                var settings: Settings? = null
+                failureOf {
+                    settings = storage.filled(SETTINGS)?.let { json.decodeFromString(Settings.serializer(), it) }
+                    firstRun = settings == null && !loaded && !existing
+                }?.let { failure = "$SETTINGS: ${it.message}" }
+                // a file that is lost or cannot be read has its settings in the records
+                (settings ?: if (existing) current.with(settingRecords.stored()) else null)?.let(::use)
+                // a file this version cannot read is written over with the next change and matched then
+                if (failure == null) settingEntries(current) else null
             }
-            // a file that is lost or cannot be read has its settings in the records
-            if (settings != null) use(settings) else if (existing) use(current.with(settingRecords.stored()))
-            firstRun = text == null && !loaded && !existing
-            // a file this version cannot read is written over with the next change and matched then
-            if (failure == null) settingEntries(current) else null
+        }?.let { failure = "$SETTINGS: ${it.message}" }
+        failureOf { readThemes() }?.let {
+            themesUnread = true
+            failure = "$THEMES: ${it.message}"
         }
-        readThemes()
         loaded = true
         firstRun && failure == null
     }
