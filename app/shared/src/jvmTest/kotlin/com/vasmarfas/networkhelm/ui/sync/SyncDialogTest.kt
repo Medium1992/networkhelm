@@ -195,7 +195,13 @@ class SyncDialogTest {
         // the status line says why the rounds stopped and what to do, and nothing repeats it
         assertEquals(1, onAllNodes(hasText("the key of the vault was changed on another device", substring = true, ignoreCase = true)).fetchSemanticsNodes().size)
         picture("key-changed-en")
-        onNodeWithTag("sync-new-key").performTextInput(phrase)
+        // the round a switch to another window and back brings leaves what is typed
+        onNodeWithTag("sync-new-key").performTextInput(phrase.take(8))
+        val failed = second.running.value?.status?.value
+        second.now()
+        waitUntil(timeoutMillis = 10_000) { second.running.value?.status?.value.let { it is SyncStatus.Failed && it !== failed } }
+        waitForIdle()
+        onNodeWithTag("sync-new-key").performTextInput(phrase.drop(8))
         onNodeWithTag("sync-open").performClick()
         waitUntil(timeoutMillis = 30_000) { second.setup.value?.epoch == 2 }
 
