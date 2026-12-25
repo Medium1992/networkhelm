@@ -853,7 +853,13 @@ private fun Form(
             ) { buttons() }
             Box(Modifier.padding(start = indent)) { Status(state) }
         } else {
-            Row(Modifier.padding(start = indent, top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // a message too long for the rest of the line goes under the buttons
+            FlowRow(
+                Modifier.padding(start = indent, top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 buttons()
                 Status(state)
             }
