@@ -133,7 +133,7 @@ class NativeTerminal private constructor(
                     TERMINAL_TYPE to M2Value.Text(term),
                     CONNECTION_TYPE to M2Value.U32(0),
                     SETTINGS to M2Value.Message(M2Message.of(SETTING to M2Value.U32(0))),
-                    PASSWORD to M2Value.Text(password),
+                    PASSWORD to connection.credential(password),
                 )
                 if (reply.number(M2Key.ErrorCode) == NOT_PERMITTED && reply.text(M2Key.Error) == null) throw DeviceException(ErrorCategory.PermissionDenied, NO_TELNET_RIGHT)
                 reply.refusal()?.let { throw it }

@@ -4,6 +4,7 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.LINK_LOST
 import com.vasmarfas.networkhelm.packs.PackNative
+import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 import com.vasmarfas.networkhelm.ssh.ShellChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -255,6 +256,31 @@ class NativeSessionTest {
     }) { connection, _ ->
         val error = assertFailsWith<DeviceException> { NativeTerminal.open(connection, "secret", "vt102", 80, 24) }
         assertEquals(ErrorCategory.PermissionDenied, error.category)
+    }
+
+    @Test
+    fun aCommentAnOldWinBoxLeftInWindows1251IsReadable() = session({ message -> reply(message, 5 to M2Value.Text("Уплинк")) }) { connection, router ->
+        router.encode = ApiEncoding.Windows1251::encode
+        assertEquals("Уплинк", connection.newSource().request(listOf(13, 4), M2Value.U8(7)).text(5))
+    }
+
+    @Test
+    fun aConnectionInWindows1251WritesItsTextsSoAndItsPasswordAsTheLoginDid() = runTest {
+        val (client, server) = pipe()
+        val router = FakeRouter(this, server, "admin", "пароль", consoleRouter())
+        val connection = NativeConnection.open(client, "admin", "пароль", this, encoding = ApiEncoding.Windows1251)
+        try {
+            NativeTerminal.open(connection, "пароль", "vt102", 80, 24)
+            assertEquals("пароль", router.received.single { it.number(M2Key.Command) == MEPTY_LOGIN }.text(1))
+            router.decode = ApiEncoding.Windows1251::decode
+            val source = connection.newSource()
+            source.send(listOf(13, 4), 5 to M2Value.Text("Уплинк"))
+            until { router.received.last().text(5) == "Уплинк" }
+            assertEquals(ErrorCategory.ArgumentValue, assertFailsWith<DeviceException> { source.send(listOf(13, 4), 5 to M2Value.Text("中")) }.category)
+        } finally {
+            connection.close()
+            router.close()
+        }
     }
 
     @Test

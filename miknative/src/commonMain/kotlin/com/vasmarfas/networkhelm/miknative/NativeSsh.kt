@@ -4,6 +4,7 @@ import com.vasmarfas.networkhelm.model.DeviceException
 import com.vasmarfas.networkhelm.model.ErrorCategory
 import com.vasmarfas.networkhelm.model.LINK_LOST
 import com.vasmarfas.networkhelm.packs.PackNative
+import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
 import com.vasmarfas.networkhelm.session.Backoff
 import com.vasmarfas.networkhelm.session.NativeObjects
 import com.vasmarfas.networkhelm.session.NativeSide
@@ -142,9 +143,10 @@ suspend fun connectNative(
     port: Int = DEFAULT_PORT,
     via: RomonTarget? = null,
     radius: Boolean = false,
+    encoding: ApiEncoding = ApiEncoding.Utf8,
 ): NativeSsh = NativeSsh.open(
     {
-        val connection = NativeConnection.open(host, user, password, scope, port, radius)
+        val connection = NativeConnection.open(host, user, password, scope, port, radius, encoding)
         try {
             via?.let { connection.relay(it) }
         } catch (e: Exception) {
