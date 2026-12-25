@@ -295,11 +295,14 @@ class NativeSessionTest {
             "secret",
         )
         try {
-            assertEquals("banner> ", ssh.shell("xterm", 80, 24).readText(8))
+            val first = ssh.shell("xterm", 80, 24)
+            assertEquals("banner> ", first.readText(8))
             routers.single().close()
             delay(100)
-            assertEquals("banner> ", ssh.shell("xterm", 80, 24).readText(8))
+            val second = ssh.shell("xterm", 80, 24)
+            assertEquals("banner> ", second.readText(8))
             assertEquals(2, routers.size)
+            assertTrue(second.connected && !first.connected, "a console stays with the connection it was opened on")
             ssh.close()
             assertEquals(ErrorCategory.ConnectionLost, assertFailsWith<DeviceException> { ssh.shell("xterm", 80, 24) }.category)
             assertEquals(2, routers.size)

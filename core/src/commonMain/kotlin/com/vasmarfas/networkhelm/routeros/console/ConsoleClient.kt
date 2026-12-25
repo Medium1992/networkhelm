@@ -298,7 +298,8 @@ class ConsoleClient internal constructor(
     internal suspend fun keep() {
         var wait = ROUND_MILLIS
         while (withTimeoutOrNull(wait) { link.first { it == LinkState.Closed } } == null) {
-            if (!alive()) held.value?.let(::forget)
+            // the connection may have been opened again since the last round, and the console of Safe Mode stayed with the old one
+            held.value?.let { if (!alive() || !it.connected) forget(it) }
             if (link.value == LinkState.Up) {
                 wait = ROUND_MILLIS
                 if (!alive()) lost(ApiConnectionClosedException("the connection went down"))

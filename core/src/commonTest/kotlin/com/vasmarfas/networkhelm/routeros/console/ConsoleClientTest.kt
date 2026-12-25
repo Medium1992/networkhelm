@@ -61,6 +61,9 @@ private class FakeConsole(stale: String = "", banner: Boolean = true, private va
     private val out = Channel<ByteArray>(Channel.UNLIMITED)
     var closed = false
 
+    override var connected = true
+    var safe = false
+
     val answers = mutableListOf<String>()
 
     val history = mutableListOf<String>()
@@ -95,6 +98,7 @@ private class FakeConsole(stale: String = "", banner: Boolean = true, private va
             return
         }
         if (bytes.contentEquals(byteArrayOf(0x18))) {
+            safe = !safe
             out.trySend(bytesOf("\r\n[tester@CHR] <SAFE> "))
             return
         }
@@ -1502,6 +1506,19 @@ class ConsoleClientTest {
     fun aPortionThatIsNotRowsIsAnErrorOfTheDevice() = runTest {
         val client = client { command -> if ("count-only" in command) "3000" else "the console printed something else" }
         assertEquals(ErrorCategory.Api, assertFailsWith<DeviceException> { client.call(addresses) }.category)
+    }
+
+    @Test
+    fun safeModeEndsWithTheConnectionItWasTakenOnThoughAnotherOneIsOpenByThen() = runTest {
+        val client = client(size = 2) { "[]" }
+        client.warm(backgroundScope)
+        assertTrue(client.safeMode.enter())
+        val holder = consoles.first { it.safe }
+        consoles.forEach { it.connected = false }
+        withTimeout(5_000) { client.safeMode.active.first { !it } }
+        assertTrue(holder.closed)
+        assertEquals(emptyList(), client.call(listOf("/ip/address/print")).rows)
+        client.close()
     }
 
     @Test

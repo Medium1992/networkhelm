@@ -38,6 +38,8 @@ class NativeTerminal private constructor(
     private var sent = 0L
     private var ended = false
 
+    override val connected get() = connection.alive
+
     override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         while (pendingOffset == pending.size) {
             if (ended) return -1

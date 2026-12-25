@@ -39,6 +39,9 @@ class ExecResult(val output: String, val error: String, val exitStatus: Int)
 class RemoteFile(val name: String, val size: Long, val directory: Boolean, val modifiedEpochSeconds: Long, val link: Boolean = false)
 
 interface ShellChannel : ByteStream {
+    // a console nobody reads does not notice by itself that its connection went down
+    val connected: Boolean get() = true
+
     fun resize(columns: Int, rows: Int)
 }
 

@@ -96,6 +96,8 @@ class MacTelnetSession internal constructor(
     val readyDeferred = CompletableDeferred<Unit>()
     val closedDeferred = CompletableDeferred<Unit>()
 
+    override val connected get() = !closedDeferred.isCompleted
+
     private val retransmitJob = scope.launch {
         retransmissionLoop()
     }
