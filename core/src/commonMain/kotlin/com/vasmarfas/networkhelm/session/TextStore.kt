@@ -20,6 +20,9 @@ suspend fun TextStore.keep(name: String, text: String): Boolean = try {
     false
 }
 
+// a power cut leaves a file whose text had not reached the disk empty or full of zeros: it holds as little as one that is missing
+suspend fun TextStore.filled(name: String): String? = read(name)?.takeUnless { text -> text.all { it == '\u0000' || it.isWhitespace() } }
+
 // for what is read only to merge a change into: a store that refuses it now leaves the change to go alone
 suspend fun TextStore.peek(name: String): String? = try {
     read(name)

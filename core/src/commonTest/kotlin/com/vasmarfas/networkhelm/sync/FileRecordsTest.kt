@@ -37,6 +37,12 @@ class FileRecordsTest {
     @Serializable
     private class Switch(val name: String, val port: Port = Port.First)
 
+    @Serializable
+    private enum class NewerPort { First, Second, Third }
+
+    @Serializable
+    private data class NewerSwitch(val name: String, val port: NewerPort = NewerPort.First)
+
     private fun entry(vararg fields: Pair<String, String>) = JsonObject(fields.associate { (key, value) -> key to JsonPrimitive(value) })
 
     @Test
@@ -180,9 +186,30 @@ class FileRecordsTest {
         val known = entry("name" to "a", "port" to "Second")
         val newer = entry("name" to "b", "port" to "Third")
         records.keep(listOf("a" to known, "b" to newer, "c" to entry("port" to "First")).map { (id, data) -> Record("switch", id, Hlc(1, 0, "other"), data = data) })
-        records.match { records.unread(Switch.serializer()) + ("a" to known) }
+        records.match { records.beside(Switch.serializer(), setOf("a")).unread + ("a" to known) }
         assertEquals(listOf(false, false, true), records.all.map { it.deleted })
         assertEquals(Record("switch", "b", Hlc(1, 0, "other"), data = newer), records.all[1])
+    }
+
+    @Test
+    fun anEntryThatWasNotReadComesIntoTheFileWithTheUpdateAndAllOfThemIntoALostOne() = runTest {
+        val store = Kept()
+        val records = FileRecords(store, "switches.json", "switch", HlcClock("me"))
+        val known = entry("name" to "a", "port" to "Second")
+        val newer = entry("name" to "b", "port" to "Third")
+        records.keep(listOf("a" to known, "b" to newer).map { (id, data) -> Record("switch", id, Hlc(1, 0, "other"), data = data) })
+        records.match { records.beside(Switch.serializer(), setOf("a")).unread + ("a" to known) }
+        val updated = FileRecords(store, "switches.json", "switch", HlcClock("me"))
+        updated.match {
+            val beside = updated.beside(NewerSwitch.serializer(), setOf("a"))
+            assertEquals(listOf(NewerSwitch("b", NewerPort.Third)), beside.entries)
+            assertTrue(beside.unread.isEmpty())
+            mapOf("a" to known, "b" to newer)
+        }
+        assertEquals(listOf("a", "b"), updated.beside(NewerSwitch.serializer(), null).entries.map { it.name })
+        // the file has it now: what it lacks from here on is removed
+        updated.match { updated.beside(NewerSwitch.serializer(), setOf("a")).unread + ("a" to known) }
+        assertEquals(listOf(false, true), updated.all.map { it.deleted })
     }
 
     // the version before the update did not know the limit, and wrote a tombstone where another device of the vault had one

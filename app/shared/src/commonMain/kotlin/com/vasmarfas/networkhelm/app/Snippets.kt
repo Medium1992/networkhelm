@@ -1,6 +1,8 @@
 package com.vasmarfas.networkhelm.app
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.vasmarfas.networkhelm.session.filled
+import com.vasmarfas.networkhelm.session.keep
 import com.vasmarfas.networkhelm.sync.FileRecords
 import com.vasmarfas.networkhelm.sync.HlcClock
 import com.vasmarfas.networkhelm.sync.Record
@@ -63,16 +65,20 @@ class Snippets(private val storage: Storage, clock: HlcClock = HlcClock()) {
     }
 
     private suspend fun read() = records.match {
-        storage.read(FILE)?.let { text ->
-            try {
-                list.value = json.decodeFromString(serializer, text)
-                failure = null
-            } catch (e: IllegalArgumentException) {
-                failure = e
-                return@match null
-            }
+        val text = storage.filled(FILE)
+        try {
+            text?.let { list.value = json.decodeFromString(serializer, it) }
+            failure = null
+        } catch (e: IllegalArgumentException) {
+            failure = e
+            return@match null
         }
-        records.unread(Snippet.serializer()) + entries(list.value)
+        val beside = records.beside(Snippet.serializer(), text?.let { entries(list.value).keys })
+        if (beside.entries.isNotEmpty()) {
+            list.value = if (text == null) beside.entries else list.value + beside.entries
+            if (!storage.keep(FILE, json.encodeToString(serializer, list.value))) return@match null
+        }
+        beside.unread + entries(list.value)
     }
 
     private suspend fun write(snippets: List<Snippet>) {

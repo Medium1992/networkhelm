@@ -1,6 +1,8 @@
 package com.vasmarfas.networkhelm.app
 
 import com.vasmarfas.networkhelm.routeros.api.ApiEncoding
+import com.vasmarfas.networkhelm.session.filled
+import com.vasmarfas.networkhelm.session.keep
 import com.vasmarfas.networkhelm.snmp.AuthProtocol
 import com.vasmarfas.networkhelm.snmp.PrivProtocol
 import com.vasmarfas.networkhelm.sync.FileRecords
@@ -86,16 +88,20 @@ class SavedRouters(private val storage: Storage, clock: HlcClock = HlcClock()) {
     }
 
     private suspend fun read() = records.match {
-        storage.read(FILE)?.let { text ->
-            try {
-                list.value = json.decodeFromString(serializer, text)
-                failure = null
-            } catch (e: IllegalArgumentException) {
-                failure = e
-                return@match null
-            }
+        val text = storage.filled(FILE)
+        try {
+            text?.let { list.value = json.decodeFromString(serializer, it) }
+            failure = null
+        } catch (e: IllegalArgumentException) {
+            failure = e
+            return@match null
         }
-        records.unread(SavedRouter.serializer()) + entries(list.value)
+        val beside = records.beside(SavedRouter.serializer(), text?.let { entries(list.value).keys })
+        if (beside.entries.isNotEmpty()) {
+            list.value = sorted(if (text == null) beside.entries else list.value + beside.entries)
+            if (!storage.keep(FILE, json.encodeToString(serializer, list.value))) return@match null
+        }
+        beside.unread + entries(list.value)
     }
 
     private suspend fun update(change: (List<SavedRouter>) -> List<SavedRouter>) = lock.withLock {
@@ -108,10 +114,12 @@ class SavedRouters(private val storage: Storage, clock: HlcClock = HlcClock()) {
     }
 
     private suspend fun write(routers: List<SavedRouter>) {
-        val sorted = routers.sortedWith(compareBy({ it.group }, { it.address }))
+        val sorted = sorted(routers)
         storage.write(FILE, json.encodeToString(serializer, sorted))
         list.value = sorted
     }
+
+    private fun sorted(routers: List<SavedRouter>) = routers.sortedWith(compareBy({ it.group }, { it.address }))
 
     companion object {
         const val FILE = "routers.json"

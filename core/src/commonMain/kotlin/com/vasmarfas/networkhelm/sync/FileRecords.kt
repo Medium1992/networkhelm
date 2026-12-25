@@ -32,8 +32,13 @@ data class Record(
     fun stamp(field: String) = stamps[field] ?: hlc
 }
 
+// unread names the records whose entries this version could not read and so could not put into the file of the store
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-private class RecordList(val records: List<Record>)
+private class RecordList(val records: List<Record>, @EncodeDefault(EncodeDefault.Mode.NEVER) val unread: Set<String> = emptySet())
+
+// what the records of a store hold and its file does not: entries that belong into the file, and those this version cannot read, by id
+class Beside<T>(val entries: List<T>, val unread: Map<String, JsonObject>)
 
 val recordJson = Json {
     prettyPrint = true
@@ -92,6 +97,8 @@ class FileRecords(
     var all: List<Record> = emptyList()
         private set
 
+    private var unread = emptySet<String>()
+
     // the edits matches stamped so far, and how many of them there were when the round took the records
     private var stamps = 0
     private var taken = 0
@@ -105,7 +112,8 @@ class FileRecords(
     // copy removed or added meanwhile is neither brought back nor removed with a new stamp
     suspend fun match(read: suspend (existing: Boolean) -> Map<String, JsonObject>?) {
         val source = store.read(name)
-        val kept = source?.let(::decode)?.filterNot { lasting && it.deleted }
+        val list = source?.let(::decode)
+        val kept = list?.records?.filterNot { lasting && it.deleted }
         val entries = read(source != null) ?: return
         kept?.maxOfOrNull { it.hlc }?.let(clock::observe)
         if (kept == null) keepOlder()
@@ -113,10 +121,8 @@ class FileRecords(
         val old = Hlc(0, 0, clock.device)
         val stamp = if (kept == null) old else clock.now()
         val matched = kept.orEmpty().matched(kind, entries, stamp, if (lasting) old else stamp)
-        if (matched != kept) {
-            stamps++
-            store.keep(name, recordJson.encodeToString(RecordList.serializer(), RecordList(matched)))
-        }
+        if (matched != kept) stamps++
+        if (matched != kept || unread != list?.unread.orEmpty()) write(matched)
         all = matched
     }
 
@@ -127,17 +133,25 @@ class FileRecords(
     }
 
     // the records as their file holds them, before they are matched
-    suspend fun stored(): List<Record> = store.read(name)?.let(::decode).orEmpty()
+    suspend fun stored(): List<Record> = store.read(name)?.let(::decode)?.records.orEmpty()
 
-    // the entries this version cannot read: a store gives them to its match as they are, or they would pass for removed
-    suspend fun unread(serializer: KSerializer<*>): Map<String, JsonObject> =
-        stored().filter { !it.deleted && !readable(serializer, it.data) }.associate { it.id to it.data }
+    // for the match of a store, which would take what its file lacks for removed: held names the entries of the file, null where it was
+    // lost. All of them belong into a lost file, and otherwise only what this version reads since its update; what it does not read
+    // goes to the match as it is
+    suspend fun <T> beside(serializer: KSerializer<T>, held: Set<String>?): Beside<T> {
+        val list = store.read(name)?.let(::decode) ?: RecordList(emptyList())
+        val (known, foreign) = list.records.filter { !it.deleted && (held == null || it.id !in held) }.partition { readable(serializer, it.data) }
+        unread = foreign.mapTo(HashSet()) { it.id }
+        return Beside(known.filter { held == null || it.id in list.unread }.mapNotNull { entry(serializer, it) }, foreign.associate { it.id to it.data })
+    }
 
     // records merged with those of other devices, kept as they are, after the store wrote its file from them
     suspend fun keep(records: List<Record>) {
-        store.keep(name, recordJson.encodeToString(RecordList.serializer(), RecordList(records)))
+        write(records)
         all = records
     }
+
+    private suspend fun write(records: List<Record>) = store.keep(name, recordJson.encodeToString(RecordList.serializer(), RecordList(records, unread)))
 
     // merged records of a store of entries, after the store matched its file once more under the lock its edits take: write puts the live
     // ones into the file of the store, then the records are kept with their known fields as this platform encodes them, so that matching the file stamps nothing,
@@ -146,20 +160,21 @@ class FileRecords(
         if (edited) return
         // a record that lost fields to a removal on another device, as an edit made meanwhile leaves it, makes no entry: the store goes
         // without it, and its next match removes it on every device
-        val live = merged.filterNot { it.deleted }.mapNotNull { record ->
-            try {
-                record to recordJson.decodeFromJsonElement(serializer, record.data)
-            } catch (e: IllegalArgumentException) {
-                null
-            }
-        }.toMap()
+        val live = merged.filterNot { it.deleted }.mapNotNull { record -> entry(serializer, record)?.let { record to it } }.toMap()
         write(live.values.toList())
+        unread = merged.filter { !it.deleted && !readable(serializer, it.data) }.mapTo(HashSet()) { it.id }
         keep(merged.map { record -> live[record]?.let { record.copy(data = JsonObject(record.data + recordJson.encodeToJsonElement(serializer, it).jsonObject)) } ?: record })
     }
 
+    private fun <T> entry(serializer: KSerializer<T>, record: Record): T? = try {
+        recordJson.decodeFromJsonElement(serializer, record.data)
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+
     // damaged records are made again from the file; its entries then count as old as those of a version before
-    private fun decode(text: String): List<Record>? = try {
-        recordJson.decodeFromString(RecordList.serializer(), text).records
+    private fun decode(text: String): RecordList? = try {
+        recordJson.decodeFromString(RecordList.serializer(), text)
     } catch (e: IllegalArgumentException) {
         null
     }
