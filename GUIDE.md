@@ -1469,6 +1469,8 @@ Passwords and keys you asked to remember lie in the protected storage of the sys
 
 If there is no system storage, the program encrypts the passwords itself, and such protection is weaker. Everything is described in detail in [privacy-policy.md](privacy-policy.md).
 
+On Linux it is the keyring of the desktop, GNOME Keyring or KWallet. While it is locked, the program neither fills in the saved passwords nor keeps new ones, and synchronisation waits. The passwords stay in the storage: unlock the keyring and start the program again.
+
 On a computer you can run several copies of the program, like WinBox, a window per router. Before each write a copy reads the file again and puts its change over what is in it now. A router saved in one copy does not disappear because of a save in another. The same goes for settings, themes, snippets, tables, tunnels and passwords. Routers and passwords that another copy saved appear when the connection window opens. Settings changed by another copy show in this one after a restart.
 
 Versions up to and including 1.4 do not read the list of routers if a router in it has "RADIUS account" ticked, and the snippets if a snippet lies in a folder or has "Keys" ticked. Before going back to 1.4 with the same data folder, untick these and take the snippets out of folders.

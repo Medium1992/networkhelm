@@ -215,6 +215,7 @@
     <string name="winbox_import">Импортировать (%1$d)</string>
     <string name="winbox_unusable">Без адреса, пропущено: %1$d</string>
     <string name="error_secrets">Хранилище паролей не ответило: %1$s</string>
+    <string name="error_secrets_locked">защищённое хранилище этого устройства заперто или его ключ остался на другом компьютере: отоприте его и перезапустите программу</string>
     <string name="connect_export">Экспорт</string>
     <string name="connect_lists_below">Списки под формой</string>
     <string name="connect_lists_beside">Списки справа от формы</string>

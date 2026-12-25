@@ -1449,7 +1449,7 @@ internal fun problemText(problem: Problem): String = when (problem) {
     Problem.NoRest -> stringResource(Res.string.error_no_rest)
     is Problem.Other -> stringResource(Res.string.error_other, problem.host, deviceMessage(problem.message))
     is Problem.SavedList -> stringResource(Res.string.error_saved_list, problem.message)
-    is Problem.Secrets -> stringResource(Res.string.error_secrets, problem.message)
+    is Problem.Secrets -> stringResource(Res.string.error_secrets, deviceMessage(problem.message))
     Problem.BookPassword -> stringResource(Res.string.error_book_password)
     Problem.BookInvalid -> stringResource(Res.string.error_book_invalid)
     is Problem.BookFile -> stringResource(Res.string.error_book_file, problem.message)

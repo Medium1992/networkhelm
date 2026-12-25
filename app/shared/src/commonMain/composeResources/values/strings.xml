@@ -215,6 +215,7 @@
     <string name="winbox_import">Import (%1$d)</string>
     <string name="winbox_unusable">Without an address, left out: %1$d</string>
     <string name="error_secrets">The password store did not answer: %1$s</string>
+    <string name="error_secrets_locked">the protected store of this device is locked or its key is on another computer: unlock it and start the app again</string>
     <string name="connect_export">Export</string>
     <string name="connect_lists_below">Lists under the form</string>
     <string name="connect_lists_beside">Lists beside the form</string>

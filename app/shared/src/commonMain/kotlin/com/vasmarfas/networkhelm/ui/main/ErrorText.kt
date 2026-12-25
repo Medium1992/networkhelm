@@ -444,6 +444,7 @@ import networkhelm.app.shared.generated.resources.error_rules_lost_detail
 import networkhelm.app.shared.generated.resources.error_rules_not_back
 import networkhelm.app.shared.generated.resources.error_rules_not_back_kept
 import networkhelm.app.shared.generated.resources.error_rules_rollback
+import networkhelm.app.shared.generated.resources.error_secrets_locked
 import networkhelm.app.shared.generated.resources.error_server_closed_no_answer
 import networkhelm.app.shared.generated.resources.error_session_closed
 import networkhelm.app.shared.generated.resources.error_session_over
@@ -1143,6 +1144,7 @@ internal val errorTemplates: List<Pair<String, StringResource>> = listOf(
     "%1\$s is no security the app sets on a Wi-Fi connection" to Res.string.error_keenetic_wisp_security,
     "the Wi-Fi network needs its key" to Res.string.error_keenetic_wisp_key,
     "after the change the host let no new SSH session in: what it had is back" to Res.string.error_linux_new_login_refused,
+    "the protected store of this device is locked or its key is on another computer: unlock it and start the app again" to Res.string.error_secrets_locked,
 )
 
 private val part = Regex("""%\d+[$]s""")
