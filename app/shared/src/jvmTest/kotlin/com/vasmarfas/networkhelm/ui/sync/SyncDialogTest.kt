@@ -48,7 +48,6 @@ import javax.imageio.ImageIO
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -248,7 +247,8 @@ class SyncDialogTest {
         picture("place-failed-en")
         onNodeWithTag("sync-remove-place-$id").performScrollTo().performClick()
         waitUntil(timeoutMillis = 30_000) { first.setup.value?.more?.isEmpty() == true }
-        assertFalse(File(second, "$SYNC_FOLDER/state/$device").exists())
+        // the files of the device go after the place is left
+        waitUntil(timeoutMillis = 5_000) { !File(second, "$SYNC_FOLDER/state/$device").exists() }
         onNodeWithTag("sync-remove-place-").assertDoesNotExist()
     }
 
